@@ -656,11 +656,11 @@ const path = require('node:path');
   assert.equal(await page.locator('#btnVideoSilence:not(.hidden)').count(),1);
   await page.locator('#timelineContainer .clip[aria-label*="songtwo"]').click();
   await page.locator('#btnSelSilence:not(.hidden)').waitFor();
-  // Ducking: 20% music at 50% ducking dips to 10% under voice, rises to 30% in silence.
+  // Ducking: 20% music at 50% ducking dips to 10% under voice and restores cleanly to 20% (never over-boosting) in silence.
   await showPanel('audio');await showSub('music');
   for (const v of ['60','70','80']) assert.ok(await page.locator('#duckingLevel option[value="'+v+'"]').count(),v);
   assert.equal(await page.evaluate(()=>window.VoiceCutCore.duckedGain(20,50,true,true)),0.1);
-  assert.ok(Math.abs(await page.evaluate(()=>window.VoiceCutCore.duckedGain(20,50,false,true))-0.3)<1e-9);
+  assert.ok(Math.abs(await page.evaluate(()=>window.VoiceCutCore.duckedGain(20,50,false,true))-0.2)<1e-9);
   await page.locator('#duckingLevel').selectOption('50');
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Ducking level set to 50 percent'));
   await page.locator('#duckingSilenceWait').selectOption('2');
@@ -1309,6 +1309,170 @@ const path = require('node:path');
   await page.unroute('**/api/studio/jobs**');
   await page.unroute('**/api/generate-video**');
   await page.unroute('**/api/tts**');
+
+  // --- Comprehensive v2.42 Regression Suite ---
+  // 1. Studio partial-failure reporting: if narration/music fails, Studio MUST warn explicitly instead of pretending full success
+  await page.locator('#navStudio').click();
+  await page.locator('#studioScreen:not(.hidden)').waitFor();
+  await page.route('**/api/studio/jobs**', async (routeReq) => {
+    const reqUrl = routeReq.request().url();
+    const method = routeReq.request().method();
+    if (method === 'POST' && reqUrl.endsWith('/api/studio/jobs')) {
+      return routeReq.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({ jobId: 'e2e_partial_job', status: 'queued' }),
+      });
+    }
+    if (reqUrl.endsWith('/video')) {
+      return routeReq.fulfill({
+        status: 200,
+        contentType: 'video/mp4',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: sampleVideoBytes,
+      });
+    }
+    return routeReq.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      body: JSON.stringify({
+        jobId: 'e2e_partial_job',
+        status: 'completed',
+        stage: 'ready',
+        stageLabel: 'Completed with warnings',
+        durationSec: 10,
+        completedSceneNumbers: [1],
+        hasNarrationAudio: false,
+        hasMusicAudio: false,
+        hasSfxAudio: false,
+        missingComponents: ['narration', 'music'],
+        warnings: ['Voice narration could not be generated.', 'Background music could not be generated.'],
+        scenes: [{ index: 0, sceneNumber: 1, durationSec: 10 }],
+        analysis: { title: 'Partial Test', narrationRequested: true, narrationLanguage: 'en', narrationScript: 'Hello world', musicRequested: true, sfxRequested: false },
+      }),
+    });
+  });
+  await page.locator('#studioDuration').selectOption('10');
+  await page.locator('#studioPromptInput').fill('Create a 10s ocean video with English voiceover and background music.');
+  await page.locator('#btnStudioGenerate').click();
+  await page.waitForFunction(() => document.querySelector('#studioCurrentStageBadge')?.textContent?.includes('Warnings'), {}, { timeout: 20000 });
+  assert.match(await text('#studioActionStatus'), /voice narration.*background music.*omitted/i);
+  assert.doesNotMatch(await text('#studioPlanSummaryBadge'), /Voice|Music/, 'omitted components must not appear in summary badge');
+  await page.unroute('**/api/studio/jobs**');
+
+  // 2. Dialog focus restoration: opening Help from #homeHelp and closing restores focus to #homeHelp
+  await page.goto('http://127.0.0.1:3099');
+  await page.locator('#homeScreen:not(.hidden)').waitFor();
+  await page.locator('#homeHelp').focus();
+  await page.locator('#homeHelp').click();
+  await page.waitForFunction(() => document.querySelector('#helpDialog').open === true);
+  await page.locator('#btnCloseHelp').click();
+  await page.waitForFunction(() => document.querySelector('#helpDialog').open === false);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'homeHelp', 'closing dialog restores focus to opener');
+
+  // 3. Video to Audio on a silent/no-audio video reports clear plain-language message without crashing
+  const silentVideoPath = path.join(dir, 'silent-only.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=navy:s=320x240:r=24:d=1.5', '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-y', silentVideoPath]);
+  await page.locator('#homeVideoToAudio').click();
+  await page.locator('#videoToAudioPanel:not(.hidden)').waitFor();
+  await page.setInputFiles('#v2aVideoInput', silentVideoPath);
+  await page.locator('#btnRunVideoToAudio').click();
+  await page.waitForFunction(() => document.querySelector('#v2aStatus').textContent.includes('no audio track'), {}, { timeout: 15000 });
+  await page.locator('#btnCloseVideoToAudio').click();
+
+  // 4. Audio to Video converts WAV audio into playable video in editor with untouched duration
+  await page.locator('#homeAudioToVideo').click();
+  await page.locator('#audioToVideoPanel:not(.hidden)').waitFor();
+  await page.setInputFiles('#a2vAudioInput', audioPath);
+  await page.locator('#a2vAspect').selectOption('16:9');
+  await page.locator('#a2vTitle').fill('A2V Verification');
+  await page.locator('#btnRunAudioToVideo').click();
+  await page.locator('#editorScreen:not(.hidden)').waitFor({ timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('#mainVideo').duration > 2.4, {}, { timeout: 20000 });
+  await showPanel('clips');
+  await page.locator('#btnDeleteProject').click(); await page.locator('#btnConfirmApply').click();
+  await page.waitForFunction(() => document.querySelector('#statusText').textContent === 'Project deleted.');
+
+  // 5. Auto-ducking real export verification:
+  // Create a 3.0s video where speech (240 Hz voice tone) is active ONLY in [0.0s .. 1.3s] and silent in [1.5s .. 3.0s],
+  // add a steady 1000 Hz music bed at 80% volume, enable Auto-Ducking at 70%, and verify exported MP4 audio:
+  // - 1000 Hz music energy during [0.3s .. 1.1s] is significantly ducked vs [1.9s .. 2.8s]
+  // - 1000 Hz music during silence never exceeds user volume or clips (peak <= 0.99)
+  const speechPauseVid = path.join(dir, 'speech-then-silence.mp4');
+  execFileSync('ffmpeg', [
+    '-v', 'error',
+    '-f', 'lavfi', '-i', 'color=c=darkslategray:s=320x240:r=24:d=3',
+    '-f', 'lavfi', '-i', 'sine=frequency=240:sample_rate=48000:duration=3',
+    '-af', "volume='if(lt(t,1.25),0.45,0)':eval=frame",
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-y', speechPauseVid,
+  ]);
+  const music1kPath = path.join(dir, 'music1k.wav');
+  execFileSync('ffmpeg', [
+    '-v', 'error',
+    '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=3.2',
+    '-af', 'volume=0.45',
+    '-c:a', 'pcm_s16le', '-y', music1kPath,
+  ]);
+  await page.goto('http://127.0.0.1:3099');
+  await page.setInputFiles('#fileVideo', speechPauseVid);
+  await page.waitForFunction(() => document.querySelector('#mainVideo').duration > 2.5, {}, { timeout: 30000 });
+  await page.setInputFiles('#fileAudio', music1kPath);
+  await page.waitForFunction(() => document.querySelector('#statusText').textContent.includes('Track 1 added'), {}, { timeout: 30000 });
+
+  // Also verify Append Another Video Clip preserves the music track we just added!
+  const shortTailVid = path.join(dir, 'tail-silent.mp4');
+  execFileSync('ffmpeg', [
+    '-v', 'error',
+    '-f', 'lavfi', '-i', 'color=c=black:s=320x240:r=24:d=1',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-t', '1', '-shortest', '-y', shortTailVid,
+  ]);
+  await showPanel('edit');
+  await page.setInputFiles('#fileAppendVideo', shortTailVid);
+  await page.waitForFunction(() => document.querySelector('#mainVideo').duration > 3.5, {}, { timeout: 60000 });
+  const preservedMusicCount = await page.evaluate(() => [...document.querySelectorAll('#timelineContainer .clip')].filter(el => el.getAttribute('aria-label')?.includes('Music Track')).length);
+  assert.equal(preservedMusicCount, 1, 'Append Another Video Clip must preserve existing timeline music clips');
+
+  // Enable Auto-Ducking at 70% with 0s silence wait and export MP4
+  await showPanel('audio'); await showSub('music');
+  await page.locator('#duckingToggle').check();
+  await page.locator('#duckingLevel').selectOption('70');
+  await page.locator('#duckingSilenceWait').selectOption('0');
+  await showPanel('export');
+  await page.locator('#exportResolution').selectOption('720');
+  await page.locator('#btnDoExport').click();
+  await page.locator('#btnDownloadExported:not(.hidden)').waitFor({ timeout: 90000 });
+  {
+    const dlEv = page.waitForEvent('download');
+    await page.locator('#btnDownloadExported').click();
+    const dl = await dlEv;
+    const duckedOut = path.join(dir, 'ducked-export.mp4');
+    await dl.saveAs(duckedOut);
+    const pcmDuck = execFileSync('ffmpeg', ['-v', 'error', '-i', duckedOut, '-vn', '-ac', '1', '-ar', '16000', '-f', 'f32le', '-']);
+    const s32 = new Float32Array(pcmDuck.buffer, pcmDuck.byteOffset, Math.floor(pcmDuck.byteLength / 4));
+    const goertzelAt = (tStart, tEnd, freq) => {
+      const i0 = Math.max(0, Math.floor(tStart * 16000));
+      const i1 = Math.min(s32.length, Math.floor(tEnd * 16000));
+      const N = Math.max(1, i1 - i0);
+      const w = 2 * Math.PI * freq / 16000;
+      const coeff = 2 * Math.cos(w);
+      let q0 = 0, q1 = 0, q2 = 0;
+      for (let i = i0; i < i1; i++) { q0 = coeff * q1 - q2 + s32[i]; q2 = q1; q1 = q0; }
+      return Math.sqrt(Math.max(0, q1 * q1 + q2 * q2 - coeff * q1 * q2)) / N;
+    };
+    const musicDuringSpeech = goertzelAt(0.35, 1.05, 1000);
+    const musicDuringSilence = goertzelAt(1.85, 2.75, 1000);
+    let maxAbsSample = 0;
+    for (let i = 0; i < s32.length; i++) { const a = Math.abs(s32[i]); if (a > maxAbsSample) maxAbsSample = a; }
+    console.log(`ducking export 1kHz: speech=${musicDuringSpeech.toFixed(4)} silence=${musicDuringSilence.toFixed(4)} peak=${maxAbsSample.toFixed(4)}`);
+    assert.ok(musicDuringSilence > musicDuringSpeech * 1.8, `music during silence (${musicDuringSilence.toFixed(4)}) must be >1.8x louder than ducked speech window (${musicDuringSpeech.toFixed(4)})`);
+    assert.ok(maxAbsSample <= 1.0, 'exported audio must never clip above 0 dBFS');
+  }
+  await showPanel('clips');
+  await page.locator('#btnDeleteProject').click(); await page.locator('#btnConfirmApply').click();
+  await page.waitForFunction(() => document.querySelector('#statusText').textContent === 'Project deleted.');
 
   assert.deepEqual(errors,[]);
   console.log('PASS: home/library/settings router, no-project editor guard, rename/reopen, reload/project restore, prefs, in-app back/forward, section navigation, delete+undo, microphone recording with preview+apply, Voice Focus and Ultra NR, typed delete-range, on-device neural cleanup with scan, mocked cloud captions with consent and friendly Retry, mocked isolation then local-NN denoise auto-selection, reviewed SRT/VTT, caption overlay, crop/rotate/freeze export verification, plain export with burn-in, cancel, keyboard, filename escaping, delete storage, caption counter/prev/next/read-all with language warning, notifications pref plus hidden-tab bridge, silence gap preview plus removal with progress, buried-voice rescue notify on failure, clip reverse, audio merge with undo, video reverse download, marked-range split/delete/keep, noise/voice balance sliders, camera video recording, text size, large-file on-device routing, on-device silence cut, large-file captions, 30-minute part-based cleanup, retained duration displays, chunked app file transfer, clarity plus ultra finish, simple editor panels, voice changer, video looks, smart ducking, talkback cursor, ducking levels, ducking wait, sound effects, retained export, record rescue, mic fallback, audio-only export, mp4 h264 direct, mvhd durations, voice filter dsp, clip export audio, vo record effect, processing opt-in, speed ranges, speed position buttons, export ended guard, export audio fidelity, merge videos, time steppers, music re-upload track numbers, export shapes, original orientation, rotated merge');

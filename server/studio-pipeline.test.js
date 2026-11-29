@@ -415,6 +415,29 @@ test('Scene checkpointing preserves completed scenes on failed request retry and
       }
       assert.equal(st3.status, 'completed');
       assert.equal(generatedScenePrompts.length, 4, 'Only Scene 1 regenerated while Scene 2 remained cached');
+
+      // Partial-failure reporting: if TTS or Music fails during a Studio job, missingComponents & warnings MUST be reported explicitly
+      const partialRes = await fetch(baseUrl + '/api/studio/generate', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Cinematic ocean waves with English voiceover saying "Welcome to the sea" and ambient music.',
+          mode: 'text-to-video',
+          aspectRatio: '16:9',
+          duration: 8,
+          voicePreference: 'on',
+          musicPreference: 'on',
+          sfxPreference: 'off',
+        }),
+      });
+      assert.equal(partialRes.status, 200);
+      const hdrMissing = (partialRes.headers.get('x-missing-components') || '').split(',').map(s => s.trim()).filter(Boolean);
+      // Mock server above had tts: false and musicGen: false, so both must be explicitly surfaced in X-Missing-Components!
+      assert.ok(hdrMissing.includes('narration'), 'missing narration reported in X-Missing-Components');
+      assert.ok(hdrMissing.includes('music'), 'missing music reported in X-Missing-Components');
+      const planHdr = JSON.parse(Buffer.from(partialRes.headers.get('x-studio-plan'), 'base64').toString('utf8'));
+      assert.ok(Array.isArray(planHdr.missingComponents) && planHdr.missingComponents.includes('narration'));
+      assert.ok(Array.isArray(planHdr.warnings) && planHdr.warnings.length >= 2);
     } finally {
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
@@ -422,5 +445,63 @@ test('Scene checkpointing preserves completed scenes on failed request retry and
     }
   } finally {
     fx.cleanup();
+  }
+});
+
+test('15-second multi-beat Himalayan fantasy trailer prompt executes end-to-end with zero upstream keys (3 distinct visual scenes, verbatim male storytelling narration, non-looping orchestral flute score, and synchronized nature SFX)', async () => {
+  const { createProviders } = require('./providers');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-himalaya-e2e-'));
+  try {
+    // Force offline/keyless fallback path via rejecting fetch + rejecting Gradio mock to prove zero-RuntimeError resilience!
+    const offlineProviders = createProviders({
+      fetchImpl: async () => { throw new Error('Simulated upstream outage'); },
+      gradioClientImpl: {
+        Client: {
+          async connect() { throw new Error('RuntimeError: Simulated Space GPU error'); },
+        },
+      },
+      edgeTtsImpl: {
+        MsEdgeTTS: class {
+          async setMetadata() { throw new Error('Simulated Edge outage'); }
+        },
+        OUTPUT_FORMAT: { AUDIO_24KHZ_96KBITRATE_MONO_MP3: 'audio-24khz-96kbitrate-mono-mp3' },
+      },
+      googleTtsImpl: {
+        async getAllAudioBase64() { throw new Error('Simulated Google TTS outage'); },
+      },
+    });
+
+    const pipeline = createStudioPipeline({ providers: offlineProviders });
+    const prompt = 'Create a breathtaking 15-second cinematic fantasy adventure trailer set in a mystical ancient kingdom in the Himalayas at sunrise. Show golden sunlight breaking through snow-covered mountain peaks, a lone eagle soaring over cascading waterfalls, camera smoothly gliding forward into floating emerald islands connected by glowing crystal bridges, warm golden clouds drifting past, transitioning into a majestic ancient golden castle reveal. Add a deep, calm, inspiring English male storytelling voice narration saying: "Beyond the frozen peaks lies a forgotten realm where legends awaken with the rising sun." Include gentle rising cinematic orchestral background music with soft strings and flute, and subtle realistic nature sound effects of mountain wind, distant eagle wings, and flowing water.';
+
+    const out = await pipeline.executeStudioJob({
+      input: { prompt, mode: 'text-to-video', aspectRatio: '16:9', durationSec: 15 },
+      workdir: tmpDir,
+    });
+
+    assert.equal(out.analysis.narrationRequested, true);
+    assert.equal(out.analysis.narrationLanguage, 'en');
+    assert.equal(out.analysis.voiceGender, 'male');
+    assert.equal(out.analysis.voiceStyle, 'storytelling');
+    assert.equal(out.analysis.narrationScript, 'Beyond the frozen peaks lies a forgotten realm where legends awaken with the rising sun.');
+    assert.equal(out.analysis.musicRequested, true);
+    assert.equal(out.analysis.sfxRequested, true);
+    assert.equal(out.plan.scenes.length, 3, '3 distinct visual progression scenes planned for 15s');
+    assert.match(out.plan.scenes[0].visualPrompt, /eagle soaring over cascading waterfalls/i);
+    assert.match(out.plan.scenes[1].visualPrompt, /floating emerald islands connected by glowing crystal bridges/i);
+    assert.match(out.plan.scenes[2].visualPrompt, /ancient golden castle reveal/i);
+    assert.deepEqual(out.missingComponents, [], 'zero missing audio/visual layers even during upstream Space outage');
+
+    const meta = probeMp4(out.bytes, tmpDir, 'himalaya-15s.mp4');
+    assert.equal(meta.hasVideo, true);
+    assert.equal(meta.hasAudio, true);
+    assert.equal(meta.width, 1280);
+    assert.equal(meta.height, 720);
+    assert.ok(meta.duration >= 14.5 && meta.duration <= 15.6, `expected ~15s MP4, got ${meta.duration}s`);
+    assert.ok(out.narrationAudioBytes && out.narrationAudioBytes.length > 1000, 'spoken narration audio generated');
+    assert.ok(out.musicAudioBytes && out.musicAudioBytes.length > 10000, 'full-length music stem generated');
+    assert.ok(out.sfxAudioBytes && out.sfxAudioBytes.length > 10000, 'synchronized SFX stem generated');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

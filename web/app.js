@@ -197,8 +197,14 @@
       await saveQueue.catch(() => {});
       const saved = id ? await VoiceCutStorage.get(id) : await VoiceCutStorage.load();
       if (!saved) { announce('No saved project. Upload a video to begin.'); return; }
+      const sessionUrls = [
+        project.videoUrl,
+        ...(project.clips || []).flatMap(c => [c.url, c.originalUrl]),
+      ].filter(u => typeof u === 'string' && u.startsWith('blob:'));
       pauseAllAudio();
       currentRequest?.abort(); mediaEpoch++;
+      for (const u of new Set(sessionUrls)) { try { URL.revokeObjectURL(u); } catch {} }
+      clipVoiceCurves.clear();
       project = saved; captionDefaults();
       // One-time migration: projects saved with untouched automatic
       // processing (old pristine defaults) go back to the pure original.
@@ -212,7 +218,10 @@
       project.videoUrl = project.videoFile ? URL.createObjectURL(project.videoFile) : null;
       project.clips.forEach(c => { c.url = c.file ? URL.createObjectURL(c.file) : null; c.originalUrl = c.originalFile ? URL.createObjectURL(c.originalFile) : null; });
       video.src = project.videoUrl || '';
-      for (const c of project.clips) createAudioNodeForClip(c);
+      for (const c of project.clips) {
+        createAudioNodeForClip(c);
+        if (c.type === 'voiceover' && !c.isEnhancedOriginal) ensureClipVoiceCurve(c);
+      }
       applyOriginalNR();
       selectedClipId = null;
       historyStack = []; historyIndex = -1;
@@ -226,9 +235,15 @@
     } catch(e) { announce('Cannot open project: ' + e.message, true); }
   }
   function resetProjectState() {
+    const sessionUrls = [
+      project.videoUrl,
+      ...(project.clips || []).flatMap(c => [c.url, c.originalUrl]),
+    ].filter(u => typeof u === 'string' && u.startsWith('blob:'));
     pauseAllAudio();
     currentRequest?.abort(); mediaEpoch++;
     clearTimeout(autoSaveTimeout); dirty = false;
+    for (const u of new Set(sessionUrls)) { try { URL.revokeObjectURL(u); } catch {} }
+    clipVoiceCurves.clear();
     project = { id:'proj_'+Date.now(), name:'Untitled Project', videoFile:null, videoUrl:null, duration:0, trimStart:0, trimEnd:0, markStart:null, markEnd:null, crop:{preset:'original',x:0,y:0,w:100,h:100}, rotation:0, freezes:[], segments:[], captions:[], captionSettings:{preview:true,burnIn:true}, originalAudio:{volume:100, muted:false, fadeIn:0, fadeOut:0, noiseReduction:'off'}, clips:[], speedRanges:[], videoFilter:'normal', ducking:{enabled:false, level:30, silenceWait:0}, playbackSpeed:1, skipAmount:5, resolution:'1080', fps:30, format:'mp4', exportShape:'original', created:Date.now(), modified:Date.now() };
     applyPrefsToProject(true);
     selectedClipId = null;
@@ -509,9 +524,14 @@
     pauseAllAudio();
     currentRequest?.abort(); mediaEpoch++;
     project = structuredClone(snap);
+    if (!project.videoUrl && project.videoFile) project.videoUrl = URL.createObjectURL(project.videoFile);
     if (video.src !== project.videoUrl) { video.src = project.videoUrl || ''; video.load(); }
     applyOriginalNR();
-    for (const clip of project.clips) if (clip.url) createAudioNodeForClip(clip);
+    for (const clip of project.clips) {
+      if (!clip.url && clip.file) clip.url = URL.createObjectURL(clip.file);
+      if (clip.url) createAudioNodeForClip(clip);
+      if (clip.type === 'voiceover' && !clip.isEnhancedOriginal) ensureClipVoiceCurve(clip);
+    }
     renderAll(); updateUndoRedoButtons(); autoSave();
   }
   function pauseAllAudio() {
@@ -658,7 +678,7 @@
               <div class="clip-meta">Start ${formatTime(c.startTime)} End ${formatTime(c.startTime + (c.duration - c.trimStart - c.trimEnd))} Dur ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | ${c.muted?'Muted':''} NR ${c.noiseReduction}</div>
               <div class="clip-controls">
                 <button aria-label="Play ${escapeHTML(c.name)}, button" data-action="play" data-id="${c.id}">Play</button>
-                <button aria-label="Mute ${escapeHTML(c.name)}, button" data-action="mute" data-id="${c.id}">${c.muted?'Unmute':'Mute'}</button>
+                <button aria-label="${c.muted?'Unmute':'Mute'} ${escapeHTML(c.name)}, button" data-action="mute" data-id="${c.id}">${c.muted?'Unmute':'Mute'}</button>
                 <button aria-label="Delete ${escapeHTML(c.name)}, button" data-action="delete" data-id="${c.id}">Delete</button>
               </div>
             </div>
@@ -689,7 +709,7 @@
               <div class="clip-meta">Start ${formatTime(c.startTime)} End ${formatTime(c.startTime + (c.duration - c.trimStart - c.trimEnd))} Dur ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | NR ${c.noiseReduction}</div>
               <div class="clip-controls">
                 <button aria-label="Play ${escapeHTML(c.name)}, button" data-action="play" data-id="${c.id}">Play</button>
-                <button aria-label="Mute ${escapeHTML(c.name)}, button" data-action="mute" data-id="${c.id}">${c.muted?'Unmute':'Mute'}</button>
+                <button aria-label="${c.muted?'Unmute':'Mute'} ${escapeHTML(c.name)}, button" data-action="mute" data-id="${c.id}">${c.muted?'Unmute':'Mute'}</button>
                 <button aria-label="Delete ${escapeHTML(c.name)}, button" data-action="delete" data-id="${c.id}">Delete</button>
               </div>
             </div>
@@ -721,7 +741,7 @@
               <div class="clip-meta">Start ${formatTime(c.startTime)} End ${formatTime(c.startTime + (c.duration - c.trimStart - c.trimEnd))} Dur ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | NR ${c.noiseReduction}</div>
               <div class="clip-controls">
                 <button aria-label="Play ${escapeHTML(c.name)}, button" data-action="play" data-id="${c.id}">Play</button>
-                <button aria-label="Mute ${escapeHTML(c.name)}, button" data-action="mute" data-id="${c.id}">${c.muted?'Unmute':'Mute'}</button>
+                <button aria-label="${c.muted?'Unmute':'Mute'} ${escapeHTML(c.name)}, button" data-action="mute" data-id="${c.id}">${c.muted?'Unmute':'Mute'}</button>
                 <button aria-label="Delete ${escapeHTML(c.name)}, button" data-action="delete" data-id="${c.id}">Delete</button>
               </div>
             </div>
@@ -1055,16 +1075,22 @@
       el.after(group);
     }
   }
-  function loadVideoFile(file, onLoaded) {
+  function loadVideoFile(file, onLoaded, options = {}) {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024 * 1024) { announce('Use a video under 2 GB. Larger files can exhaust device memory.',true); return; }
+    const preserveClips = Boolean(options.preserveClips);
     currentRequest?.abort(); mediaEpoch++;
     pauseAllAudio();
-    project.captions = [];
+    if (!preserveClips) {
+      project.captions = [];
+      project.clips = [];
+      clipVoiceCurves.clear();
+    } else {
+      project.clips = project.clips.filter(c => !c.id.startsWith('enhanced_original_'));
+    }
     project.trimStart = 0;
     project.originalAudio.enhanced = false; project.originalAudio.muted = false;
     project.originalAudio.noiseReduction = 'off'; // Never auto-reduce noise unless user selects it!
-    project.clips = project.clips.filter(c => !c.id.startsWith('enhanced_original_'));
     historyStack = []; historyIndex = -1;
     project.videoFile = file;
     project.videoUrl = URL.createObjectURL(file);
@@ -1082,9 +1108,16 @@
       project.duration = video.duration;
       project.trimEnd = video.duration;
       project.segments = [{id:uid(), start:0, end:video.duration, label:'Full Video'}];
-      project.id = 'proj_'+Date.now();
+      if (!preserveClips) project.id = 'proj_'+Date.now();
       captionDefaults();
       applyPrefsToProject(true);
+      if (preserveClips) {
+        for (const c of project.clips) {
+          if (!c.url && c.file) c.url = URL.createObjectURL(c.file);
+          if (c.url) createAudioNodeForClip(c);
+          if (c.type === 'voiceover' && !c.isEnhancedOriginal) ensureClipVoiceCurve(c);
+        }
+      }
       if (typeof onLoaded === 'function') {
         try { await onLoaded(); } catch (e) { console.warn('Post-load callback error:', e); }
       }
@@ -1151,8 +1184,8 @@
       pushHistory();
       renderAll();
       announce(`${clipTypeLabel(type)} Track ${nextTrackIndex} added at ${formatTimeVerbose(clip.startTime)}. ${escapeHTML(clip.name)}. Duration ${formatTimeVerbose(clip.duration)}. Volume ${clip.volume} percent.${stopped?` Previous song stopped here.`:''}`);
-      // Auto play preview?
       createAudioNodeForClip(clip);
+      if (type === 'voiceover') ensureClipVoiceCurve(clip);
     });
   }
 
@@ -1232,7 +1265,7 @@
       $('#btnCloseAI').classList.remove('hidden');
       $('#aiResultText').textContent = 'Voice filter: complete. Listen before applying.';
       const dialog = $('#aiProcessingDialog');
-      if (!dialog.open) dialog.showModal();
+      if (!dialog.open) showDialogAccessible(dialog);
       statusEl.textContent = 'Listen and tap Apply to keep the new voice.';
       announce('Voice preview ready. Listen before applying.');
     } catch(e) { const m='Voice change stopped: '+e.message; statusEl.textContent=m; announce(m,true); }
@@ -1283,6 +1316,7 @@
   // speech or silence. Music dips under speech and lifts in pauses. Small
   // videos get the full map; huge ones duck under voice-overs only.
   let voiceCurve = null, voiceCurveKey = '';
+  const clipVoiceCurves = new Map(); // clip.id -> { key, curve, pending }
   async function ensureVoiceCurve() {
     const key = project.id + '|' + (project.videoFile?.size || 0) + '|' + (project.duration || 0);
     if (voiceCurveKey === key) return;
@@ -1294,6 +1328,29 @@
       if (voiceCurveKey !== key) return;
       voiceCurve = VoiceCutCore.computeVoiceCurve(decoded.getChannelData(0), decoded.sampleRate);
     } catch(e) { voiceCurve = null; }
+  }
+  async function ensureClipVoiceCurve(clip) {
+    if (!clip || clip.type !== 'voiceover' || clip.isEnhancedOriginal) return;
+    const src = clip.file || clip.url;
+    if (!src) return;
+    const key = (clip.file ? (clip.file.name + ':' + clip.file.size + ':' + clip.file.lastModified) : String(clip.url));
+    const existing = clipVoiceCurves.get(clip.id);
+    if (existing && existing.key === key) return;
+    clipVoiceCurves.set(clip.id, { key, curve: null, pending: true });
+    try {
+      if (clip.file && clip.file.size > 100*1024*1024) {
+        clipVoiceCurves.set(clip.id, { key, curve: null, pending: false });
+        return;
+      }
+      const decoded = await decodeAudioFile(src);
+      const cur = clipVoiceCurves.get(clip.id);
+      if (!cur || cur.key !== key) return;
+      const curve = VoiceCutCore.computeVoiceCurve(decoded.getChannelData(0), decoded.sampleRate);
+      clipVoiceCurves.set(clip.id, { key, curve, pending: false });
+    } catch (e) {
+      const cur = clipVoiceCurves.get(clip.id);
+      if (cur && cur.key === key) clipVoiceCurves.set(clip.id, { key, curve: null, pending: false });
+    }
   }
   let liveVoiceTap = null; // {analyser, data, floor, hang}
   let voiceClipTap = null; // shared speech tap fed by voice-over clip gains
@@ -1309,15 +1366,18 @@
   // sound hovering at the edge cannot flutter the answer; timing (attack
   // and hangover) lives in one wall-clock smoother in syncAudioPlayback so
   // preview and export behave identically. Music never feeds these taps,
-  // so ducking cannot echo.
+  // so ducking cannot echo. Crucially, tap.floor only adapts upward during
+  // quiet frames (!tap.loud) so sustained speech never raises the noise floor!
   function tapSpeaking(tap) {
     tap.analyser.getFloatTimeDomainData(tap.data);
     let e = 0;
     for (let i = 0; i < tap.data.length; i += 2) e += tap.data[i] * tap.data[i];
     e /= tap.data.length / 2;
-    if (e < tap.floor) tap.floor = e; else tap.floor += (e - tap.floor) * 0.01;
-    if (!tap.loud && e > Math.max(1e-5, tap.floor * 8)) tap.loud = true;
-    else if (tap.loud && e < Math.max(1e-5, tap.floor * 3)) tap.loud = false;
+    if (e < tap.floor) tap.floor = Math.max(2e-6, e);
+    else if (!tap.loud) tap.floor = Math.min(5e-4, tap.floor + (e - tap.floor) * 0.01);
+    const MIN_SPEECH_E = 1.6e-5;
+    if (!tap.loud && e > Math.max(MIN_SPEECH_E, tap.floor * 8)) tap.loud = true;
+    else if (tap.loud && e < Math.max(MIN_SPEECH_E * 0.45, tap.floor * 3)) tap.loud = false;
     return tap.loud;
   }
   // Live speech check for big videos that skip the precomputed voice map:
@@ -1381,10 +1441,14 @@
     if (!project.clips.length) return;
     const currentTime = video.currentTime;
     const voiceoverActive = project.clips.some(c=>{
-      if (c.type!=='voiceover' || c.isEnhancedOriginal || c.muted) return false;
+      if (c.type!=='voiceover' || c.isEnhancedOriginal || c.muted || !(c.volume > 0)) return false;
       const d = Math.max(0, c.duration - c.trimStart - c.trimEnd);
       const off = clipWindowOffset(c, currentTime);
-      return off >= 0 && off <= d;
+      if (off < 0 || off > d) return false;
+      const entry = clipVoiceCurves.get(c.id);
+      if (!entry) { ensureClipVoiceCurve(c); return liveVoiceClipActive(); }
+      if (entry.curve) return VoiceCutCore.voiceActiveAt(entry.curve, c.trimStart + off);
+      return liveVoiceClipActive();
     });
     const originalSpeaking = !project.originalAudio.muted && (project.originalAudio.volume > 0) && (voiceCurve ? VoiceCutCore.voiceActiveAt(voiceCurve, currentTime) : liveVoiceActive());
     // The enhanced original replaces the video sound for the whole timeline,
@@ -1510,7 +1574,12 @@
       // maybe video segment
       const segIndex = project.segments.findIndex(s=>s.id===id);
       if (segIndex>=0) {
+        if (project.segments.length <= 1) {
+          announce('Cannot delete the entire video. Leave at least one video segment.', true);
+          return;
+        }
         project.segments.splice(segIndex,1);
+        if (selectedClipId===id) selectedClipId=null;
         pushHistory();
         renderAll();
         announce('Video segment deleted.');
@@ -1520,6 +1589,7 @@
     }
     showConfirm(`Delete ${escapeHTML(clip.name)}?`, ()=>{
       project.clips = project.clips.filter(c=>c.id!==id);
+      clipVoiceCurves.delete(id);
       if (clip.isEnhancedOriginal) { project.originalAudio.enhanced = false; project.originalAudio.muted = false; }
       const node = audioNodes.get(id);
       if (node) { try{node.element.pause();}catch{}; audioNodes.delete(id); }
@@ -1584,21 +1654,30 @@
   }
   function splitVideo() {
     const pos = video.currentTime;
-    if (pos<=project.trimStart || pos>= (project.trimEnd||project.duration)) { announce('Cannot split outside trimmed range.'); return; }
-    // Find segment containing pos
-    let segIndex = project.segments.findIndex(s=> pos>=s.start && pos<=s.end);
-    if (segIndex===-1) {
-      // create segments from trim
-      project.segments = [{id:uid(), start:project.trimStart, end:pos, label:'Clip 1'}, {id:uid(), start:pos, end:project.trimEnd||project.duration, label:'Clip 2'}];
-    } else {
-      const seg = project.segments[segIndex];
-      const newSeg1 = {id:uid(), start:seg.start, end:pos, label: seg.label+' A'};
-      const newSeg2 = {id:uid(), start:pos, end:seg.end, label: seg.label+' B'};
-      project.segments.splice(segIndex,1,newSeg1,newSeg2);
+    const trimEnd = project.trimEnd || project.duration;
+    if (pos <= project.trimStart + 0.001 || pos >= trimEnd - 0.001) {
+      announce('Cannot split at the very start, end, or outside the trimmed range.');
+      return;
     }
-    pushHistory();
-    renderAll();
-    announce(`Video split at ${formatTimeVerbose(pos)}.`);
+    try {
+      const beforeCount = project.segments.length || 1;
+      const pieces = VoiceCutCore.splitAt(project, pos);
+      if (pieces.length <= beforeCount) {
+        announce('Playhead is already on a split boundary or inside a deleted section.');
+        return;
+      }
+      project.segments = pieces.map((s, idx) => ({
+        id: s.id || uid(),
+        start: s.start,
+        end: s.end,
+        label: s.label || `Clip ${idx + 1}`,
+      }));
+      pushHistory();
+      renderAll();
+      announce(`Video split at ${formatTimeVerbose(pos)}.`);
+    } catch (e) {
+      announce(e.message || 'Cannot split outside trimmed range.', true);
+    }
   }
   function trimStart() {
     project.trimStart = video.currentTime;
@@ -1733,7 +1812,7 @@
 
   // Recording
   function openRecordDialog() {
-    $('#recordDialog').showModal();
+    showDialogAccessible($('#recordDialog'));
     $('#recordPosition').value = formatTime(video.currentTime);
     $('#recordEffectSelect').value = 'none';
     $('#recordEffectStatus').textContent = '';
@@ -1926,7 +2005,7 @@
     $('#videoRecordTimer').textContent = '00:00';
     $('#videoRecordCountdown').textContent = 'Starting camera\u2026';
     $('#videoRecordCountdown').classList.remove('hidden');
-    $('#videoRecordDialog').showModal();
+    showDialogAccessible($('#videoRecordDialog'));
     const requestId = videoRecordRequest;
     try {
       if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('Video recording needs HTTPS and a browser with camera support.');
@@ -2080,13 +2159,30 @@
   }
   // Export (and the return to preview) rewires gains without dropping the
   // speech taps ducking listens to: bare disconnect() would deafen ducking.
+  let exportMixLimiter = null;
   function wireExportAudio(destNode) {
     const graph = ensureOriginalGraph();
-    graph.disconnect(); graph.connect(destNode);
+    let targetNode = destNode;
+    if (audioContext && destNode && destNode !== audioContext.destination && typeof audioContext.createDynamicsCompressor === 'function') {
+      if (!exportMixLimiter) {
+        exportMixLimiter = audioContext.createDynamicsCompressor();
+        exportMixLimiter.threshold.value = -0.5;
+        exportMixLimiter.knee.value = 0;
+        exportMixLimiter.ratio.value = 20;
+        exportMixLimiter.attack.value = 0.001;
+        exportMixLimiter.release.value = 0.05;
+      }
+      try { exportMixLimiter.disconnect(); } catch (e) {}
+      exportMixLimiter.connect(destNode);
+      targetNode = exportMixLimiter;
+    } else if (exportMixLimiter) {
+      try { exportMixLimiter.disconnect(); } catch (e) {}
+    }
+    graph.disconnect(); graph.connect(targetNode);
     if (liveVoiceTap) { try { graph.connect(liveVoiceTap.analyser); } catch(e){} }
     for (const clip of project.clips) if (!audioNodes.has(clip.id)) createAudioNodeForClip(clip);
     for (const entry of audioNodes) {
-      entry[1].gain.disconnect(); entry[1].gain.connect(destNode);
+      entry[1].gain.disconnect(); entry[1].gain.connect(targetNode);
       const clip = project.clips.find(c=>c.id===entry[0]);
       if (clip && clip.type==='voiceover' && voiceClipTap) { try { entry[1].gain.connect(voiceClipTap.analyser); } catch(e){} }
     }
@@ -2334,9 +2430,15 @@
     let raf = 0, timeout = 0, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
     let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
     let lastEmitUs = -frameIntervalUs, requestKey = true, audioDone = false, finished = false;
-    let doneResolve = null;
-    const donePromise = new Promise((resolve) => { doneResolve = resolve; });
-    const finishPump = () => { if (!finished) { finished = true; doneResolve(); } };
+    let doneResolve = null, doneReject = null;
+    const donePromise = new Promise((resolve, reject) => { doneResolve = resolve; doneReject = reject; });
+    const finishPump = (err) => {
+      if (!finished) {
+        finished = true;
+        if (err) doneReject(err);
+        else doneResolve();
+      }
+    };
     const reportProgress = (elapsed) => {
       const percent = Math.min(99, Math.round(100 * elapsed / exportDuration));
       $('#exportProgressBar').style.width = percent + '%'; $('#exportProgressBar').setAttribute('aria-valuenow', String(percent));
@@ -2345,7 +2447,7 @@
     };
     const visibility = () => { if (document.hidden) cancelExport(); };
     document.addEventListener('visibilitychange', visibility);
-    exportCleanup = () => {
+    exportCleanup = (err) => {
       cancelAnimationFrame(raf); clearTimeout(timeout);
       document.removeEventListener('visibilitychange', visibility);
       clockRunning = false; audioDone = true;
@@ -2360,7 +2462,7 @@
       try { dest.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
       isExporting = false; lockExportControls(false); $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
       exportCleanup = null;
-      finishPump();
+      finishPump(err);
     };
     try {
       audioTrack = dest.stream.getAudioTracks()[0];
@@ -2396,7 +2498,7 @@
             pendingVideo = cur;
           } catch (e) { console.warn('VoiceCut export: a video sample could not be written.', e); }
         },
-        error: () => { if (!exportCancelled && !finished) { exportCancelled = true; exportCleanup?.(); announce('Recording failed. Try another browser or resolution.', true); } },
+        error: (e) => { if (!exportCancelled && !finished) { exportCleanup?.(e instanceof Error ? e : new Error('Video encoder failed.')); } },
       });
       venc.configure({ codec: webCodecsAvcCodec(size.height), width: size.width, height: size.height, bitrate: 6000000, framerate: fps, avc: { format: 'avc' } });
       aenc = new AudioEncoder({
@@ -2416,7 +2518,7 @@
             drainMuxer();
           } catch (e) { console.warn('VoiceCut export: an audio sample could not be written.', e); }
         },
-        error: () => { if (!exportCancelled && !finished) { exportCancelled = true; exportCleanup?.(); announce('Recording failed. Try another browser or resolution.', true); } },
+        error: (e) => { if (!exportCancelled && !finished) { exportCleanup?.(e instanceof Error ? e : new Error('Audio encoder failed.')); } },
       });
       aenc.configure({ codec: audioCodec, sampleRate: audioSampleRate, numberOfChannels: audioChannels, bitrate: 128000 });
       drainMuxer();
@@ -2483,6 +2585,18 @@
           if (needPostCutFadeIn) {
             VoiceCutCore.applyCutMicroFade(out, audioChannels, BLOCK, Math.round(audioSampleRate * 0.012), 'in');
             needPostCutFadeIn = false;
+          }
+          // Transparent anti-clipping limiter: only attenuates blocks whose
+          // multi-track sum exceeds 0.99 FS so single/normal tracks remain
+          // bit-transparent while overlapping VO + Music + SFX never crackle!
+          let blockPeak = 0;
+          for (let i = 0; i < out.length; i++) {
+            const a = Math.abs(out[i]);
+            if (a > blockPeak) blockPeak = a;
+          }
+          if (blockPeak > 0.99) {
+            const scale = 0.98 / blockPeak;
+            for (let i = 0; i < out.length; i++) out[i] *= scale;
           }
           const ts = VoiceCutCore.audioBlockTimestamp(audioBaseUs, nextBlockKept, audioSampleRate, lastAudioTs);
           nextBlockKept += BLOCK * blockRate;
@@ -2602,7 +2716,7 @@
           reportProgress(clockNowUs() / 1000000);
           raf = requestAnimationFrame(frame);
         } catch (e) {
-          if (!exportCancelled) { exportCancelled = true; exportCleanup?.(); announce('Export failed: ' + e.message, true); }
+          if (!exportCancelled) { exportCleanup?.(e instanceof Error ? e : new Error(String(e))); }
         }
       }
       function emitVideo(force) {
@@ -2632,7 +2746,7 @@
         drainMuxer();
         if (exportCancelled || !isExporting) { exportCleanup?.(); return; }
         let boxes = [];
-        try { boxes = mux.finish(); } catch (e) { exportCleanup?.(); failover('Direct recording produced no file.'); }
+        try { boxes = mux.finish(); } catch (e) { exportCleanup?.(new Error('Direct recording produced no file.')); return; }
         for (const b of boxes) fileParts.push(b);
         // Instagram reads the total length from the file header: patch the
         // real muxed durations in before handing the file over.
@@ -2649,10 +2763,10 @@
         const cameOutShort = !exportedBlob.size || !Number.isFinite(measuredLength) || VoiceCutCore.exportLooksShort(measuredLength, exportDuration);
         if (cameOutShort) {
           exportedBlob = null;
-          exportCleanup?.();
           $('#exportStatus').textContent = 'That recording came out short. Trying another way.';
           announce('That recording came out short. Trying another way.');
-          failover('WebCodecs file came out short.');
+          exportCleanup?.(new Error('WebCodecs file came out short.'));
+          return;
         }
         if (exportUrl) URL.revokeObjectURL(exportUrl);
         exportUrl = URL.createObjectURL(exportedBlob); exportedVideoEl.src = exportUrl;
@@ -2820,15 +2934,19 @@
         isExporting = false; lockExportControls(false); $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
         exportCleanup = null;
       };
+      let recorderFailedMsg = '';
       recorder = new MediaRecorder(stream, {mimeType: mime, videoBitsPerSecond: 6000000, audioBitsPerSecond: 128000});
       exportRecorder = recorder;
       const chunks = [];
       let lastChunkAt = 0;
       recorder.ondataavailable = e => { if (e.data.size) { chunks.push(e.data); lastChunkAt = performance.now(); } };
-      recorder.onerror = () => { exportCancelled = true; exportCleanup?.(); announce('Recording failed. Try another browser or resolution.', true); };
+      recorder.onerror = () => { recorderFailedMsg = 'Recording failed. Try another browser or resolution.'; exportCancelled = true; exportCleanup?.(); announce(recorderFailedMsg, true); };
       recorder.onstop = async () => {
         exportCleanup?.();
-        if (exportCancelled) { $('#exportStatus').textContent = 'Export cancelled. No partial file saved.'; return; }
+        if (exportCancelled) {
+          $('#exportStatus').textContent = recorderFailedMsg ? ('Export failed: ' + recorderFailedMsg) : 'Export cancelled. No partial file saved.';
+          return;
+        }
         exportedBlob = new Blob(chunks, {type: recorder.mimeType});
         // Some phones report success yet write only the first seconds: measure
         // the file and automatically try the next method when it came out short.
@@ -2935,7 +3053,15 @@
           syncAudioPlayback(true);
           reportProgress(completed+holdsDone+VoiceCutCore.keptPositionAt([ranges[rangeIndex]],video.currentTime,VoiceCutCore.speedRangesOf(project)));
           raf = requestAnimationFrame(frame);
-        } catch(e) { cancelExport(); announce('Export failed: '+e.message,true); }
+        } catch(e) {
+          recorderFailedMsg = e.message;
+          exportCancelled = true;
+          if (recorder && recorder.state !== 'inactive') recorder.stop();
+          else exportCleanup?.();
+          video.pause();
+          $('#exportStatus').textContent = 'Export failed: ' + e.message;
+          announce('Export failed: ' + e.message, true);
+        }
       }
       raf = requestAnimationFrame(frame);
     } catch(e) {
@@ -3568,7 +3694,7 @@
       $('#btnCloseAI').classList.remove('hidden');
       $('#aiResultText').textContent = 'Silence removal: complete. Listen before applying.';
       const dialog = $('#aiProcessingDialog');
-      if (!dialog.open) dialog.showModal();
+      if (!dialog.open) showDialogAccessible(dialog);
       silenceTickStop();showSilenceProgress(100);
       statusEl.textContent = message;
       announce(message + ' Preview before applying.');
@@ -3652,7 +3778,7 @@
       $('#btnCloseAI').classList.remove('hidden');
       $('#aiResultText').textContent = 'Silence removal: complete. Listen before applying.';
       const dialog = $('#aiProcessingDialog');
-      if (!dialog.open) dialog.showModal();
+      if (!dialog.open) showDialogAccessible(dialog);
       const message = `Removed ${gaps.length} silent ${gaps.length===1?'gap':'gaps'}. Media is shorter by ${removedSecs.toFixed(1)} seconds.` + sensNote;
       silenceTickStop(); showSilenceProgress(100);
       statusEl.textContent = message;
@@ -3687,7 +3813,7 @@
     $('#btnApplyEnhanced').classList.add('hidden');
     $('#btnCloseAI').classList.add('hidden');
     $('#btnCancelAI').textContent = 'Cancel Processing';
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) showDialogAccessible(dialog);
     const progress = (percent,text) => {
       if (aiProcessingCancelled) return;
       $('#aiProgressBar').style.width = percent+'%'; $('#aiProgressBar').setAttribute('aria-valuenow',String(percent));
@@ -3865,13 +3991,44 @@
     currentAIJob = null;
   }
 
-  function backendConfig() {
+  let activeBackendOrigin = null;
+  function backendCandidates() {
     try {
       const dev = window.VoiceCutConfig?.devOverride?.();
-      if (dev) return dev;
-      const url = window.VoiceCutConfig?.BACKEND_URL || null;
-      return url ? {url, key:''} : null;
-    } catch { return null; }
+      if (dev) return [dev];
+      const list = Array.isArray(window.VoiceCutConfig?.BACKEND_URLS) && window.VoiceCutConfig.BACKEND_URLS.length
+        ? window.VoiceCutConfig.BACKEND_URLS
+        : (window.VoiceCutConfig?.BACKEND_URL ? [window.VoiceCutConfig.BACKEND_URL] : []);
+      const ordered = activeBackendOrigin && list.includes(activeBackendOrigin)
+        ? [activeBackendOrigin, ...list.filter(u => u !== activeBackendOrigin)]
+        : list;
+      return ordered.filter(Boolean).map(url => ({ url, key: '' }));
+    } catch { return []; }
+  }
+  function backendConfig() {
+    const candidates = backendCandidates();
+    return candidates.length ? candidates[0] : null;
+  }
+  async function fetchWithBackendFailover(endpointPath, buildInit) {
+    const candidates = backendCandidates();
+    if (!candidates.length) throw new Error('SERVICE_UNAVAILABLE');
+    let lastErr = null;
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const cand = candidates[idx];
+      try {
+        const resp = await fetch(new URL(endpointPath, cand.url), buildInit(cand));
+        if (resp.status >= 502 && idx + 1 < candidates.length) {
+          lastErr = new Error('SERVICE_UNAVAILABLE');
+          continue;
+        }
+        activeBackendOrigin = cand.url;
+        return resp;
+      } catch (e) {
+        lastErr = e;
+        if (e?.name === 'AbortError') throw e;
+      }
+    }
+    throw lastErr || new Error('SERVICE_UNAVAILABLE');
   }
   let cachedCapabilities = null;
   async function getCapabilities() {
@@ -3991,8 +4148,12 @@
     if(captionRequestBusy)$('#captionStatus').textContent='Generating captions… You can cancel.';
     try{
       const body=file?new FormData():undefined;if(file)body.append('file',file);
-      const headers={...(backend.key?{Authorization:'Bearer '+backend.key}:{}),...(cloud?{'X-Upload-Consent':'yes'}:{})};
-      const response=await fetch(new URL(endpoint,backend.url),{method:file?'POST':'GET',body,signal:controller.signal,headers});
+      const response=await fetchWithBackendFailover(endpoint, cand=>({
+        method:file?'POST':'GET',
+        body,
+        signal:controller.signal,
+        headers:{...(cand.key?{Authorization:'Bearer '+cand.key}:{}),...(cloud?{'X-Upload-Consent':'yes'}:{})},
+      }));
       lastResponseHeaders=response.headers;
       if(!response.ok)throw new Error('SERVICE_UNAVAILABLE');
       return response.headers.get('content-type')?.includes('application/json')?await response.json():await response.blob();
@@ -4002,23 +4163,28 @@
       throw e;
     }finally{clearTimeout(timer);currentRequest=null;}
   }
-  async function requestServerJson(endpoint, payload, {timeoutMs=180000, uploadConsent=false}={}) {
+  async function requestServerJson(endpoint, payload, {timeoutMs=180000, uploadConsent=false, signal=null}={}) {
     const backend = backendConfig();
     if (!backend) throw new Error('SERVICE_UNAVAILABLE');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    const onExtAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) { clearTimeout(timer); throw new Error('Request cancelled.'); }
+      signal.addEventListener('abort', onExtAbort, { once: true });
+    }
     try {
-      const headers = {
-        'Content-Type': 'application/json',
-        ...(backend.key ? { Authorization: 'Bearer ' + backend.key } : {}),
-        ...(uploadConsent ? { 'X-Upload-Consent': 'yes' } : {}),
-      };
-      const response = await fetch(new URL(endpoint, backend.url), {
+      const response = await fetchWithBackendFailover(endpoint, cand => ({
         method: 'POST',
-        headers,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cand.key ? { Authorization: 'Bearer ' + cand.key } : {}),
+          ...(uploadConsent ? { 'X-Upload-Consent': 'yes' } : {}),
+        },
         body: JSON.stringify(payload || {}),
         signal: controller.signal,
-      });
+      }));
       lastResponseHeaders = response.headers;
       if (!response.ok) {
         let detail = '';
@@ -4029,10 +4195,14 @@
       }
       return response.headers.get('content-type')?.includes('application/json') ? await response.json() : await response.blob();
     } catch (e) {
-      if (controller.signal.aborted) throw new Error('Request timed out. Please try again.');
+      if (signal?.aborted) throw new Error('Request cancelled.');
+      if (timedOut || controller.signal.aborted) throw new Error('Request timed out. Please try again.');
       if (e instanceof TypeError) throw new Error('SERVICE_UNAVAILABLE');
       throw e;
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onExtAbort);
+    }
   }
 
   function loadImageElementFromBlob(blob) {
@@ -4054,12 +4224,16 @@
     });
   }
 
-  async function fetchAiImageElement(prompt, aspectRatio, preset, model='auto') {
+  async function fetchAiImageElement(prompt, aspectRatio, preset, model='auto', signal=null) {
     // 1. Try VoiceCut backend (/api/generate-image -> Cloudflare FLUX / HF ZeroGPU / Z-Image / Qwen-Image / Pollinations)
     try {
-      const blob = await requestServerJson('/api/generate-image', { prompt, aspectRatio, preset, model }, { timeoutMs: 120000 });
-      if (blob instanceof Blob && blob.size > 100) return await loadImageElementFromBlob(blob);
+      const blob = await requestServerJson('/api/generate-image', { prompt, aspectRatio, preset, model }, { timeoutMs: 120000, signal });
+      if (blob instanceof Blob && blob.size > 100 && (!blob.type || blob.type.startsWith('image/'))) {
+        return await loadImageElementFromBlob(blob);
+      }
+      throw new Error('Server returned an invalid image payload.');
     } catch (e) {
+      if (signal?.aborted || e.message === 'Request cancelled.') throw e;
       if (model && model !== 'auto' && model !== 'pollinations') throw e;
       console.warn('Image generation fallback:', e.message);
     }
@@ -4067,16 +4241,19 @@
     const dims = VoiceCutStudio.dimensionsForAspect(aspectRatio, 768);
     const full = VoiceCutStudio.buildImagePrompt(prompt, preset);
     const seed = Math.floor(Math.random() * 1000000);
-    const resp = await fetch(`https://image.pollinations.ai/prompt/${encodeURIComponent(full)}?width=${dims.width}&height=${dims.height}&seed=${seed}`);
+    const resp = await fetch(`https://image.pollinations.ai/prompt/${encodeURIComponent(full)}?width=${dims.width}&height=${dims.height}&seed=${seed}`, { signal });
     if (!resp.ok) throw new Error('Free image service is busy right now. Please try again in a moment.');
     const blob = await resp.blob();
+    if (!blob || blob.size < 100 || (blob.type && !blob.type.startsWith('image/'))) {
+      throw new Error('Image service returned non-image data. Try again in a moment.');
+    }
     return loadImageElementFromBlob(blob);
   }
 
-  async function synthesizeNarrationBuffer(text, language, gender, model='auto') {
+  async function synthesizeNarrationBuffer(text, language, gender, model='auto', signal=null) {
     const clean = String(text || '').trim();
     if (!clean || language === 'none') return null;
-    const blob = await requestServerJson('/api/tts', { text: clean, language, gender, model }, { timeoutMs: 90000 });
+    const blob = await requestServerJson('/api/tts', { text: clean, language, gender, model }, { timeoutMs: 90000, signal });
     if (!(blob instanceof Blob) || blob.size < 100) throw new Error('Could not synthesize voice narration.');
     const decoded = await decodeAudioFile(blob);
     return { blob, buffer: decoded };
@@ -4150,27 +4327,42 @@
   }
 
   let lastGeneratedPngBlob = null;
+  const creativeBusy = {
+    a2v: false,
+    v2a: false,
+    genImage: false,
+    extend: false,
+    append: false,
+    aiVo: false,
+    aiMusic: false,
+    aiSfx: false,
+  };
+  let genImageAbort = null;
+  let extendAbort = null;
+  let aiVoAbort = null;
+  let aiMusicAbort = null;
+  let aiSfxAbort = null;
 
   async function runAudioToVideoFlow() {
+    if (creativeBusy.a2v) { announce('Audio to video conversion is already running.', true); return; }
     const statusEl = $('#a2vStatus');
     const prog = $('#a2vProgress');
+    const runBtn = $('#btnRunAudioToVideo');
     const audioFile = $('#a2vAudioInput')?.files?.[0];
     if (!audioFile) { const m = 'Select an audio file first.'; statusEl.textContent = m; announce(m, true); return; }
     const imgFile = $('#a2vImageInput')?.files?.[0] || null;
     const aspectRatio = $('#a2vAspect')?.value || '16:9';
     const title = ($('#a2vTitle')?.value || '').trim();
-    const cleanNoise = Boolean($('#a2vCleanNoise')?.checked);
+    creativeBusy.a2v = true;
+    if (runBtn) runBtn.disabled = true;
     try {
       prog.style.display = 'block'; prog.value = 5;
       statusEl.textContent = 'Reading audio…'; announce('Creating video from audio.');
-      let audioBuf = await decodeAudioFile(audioFile);
-      if (cleanNoise) {
-        statusEl.textContent = 'Cleaning background noise…';
-        audioBuf = await processLongAudioWithAI(audioBuf, 'voicefocus', (pct) => { prog.value = Math.min(40, 5 + Math.round(pct * 0.35)); });
-      }
+      const audioBuf = await decodeAudioFile(audioFile);
+      if (!(audioBuf.duration > 0.05)) throw new Error('Selected audio file is empty or too short.');
       const images = [];
       if (imgFile) images.push(await loadImageElementFromBlob(imgFile));
-      statusEl.textContent = 'Rendering MP4 video…';
+      statusEl.textContent = 'Rendering video with live sound bars…';
       const videoBlob = await VoiceCutStudio.renderAudioVisualizerVideo({
         aspectRatio,
         durationSec: audioBuf.duration,
@@ -4179,26 +4371,52 @@
         title,
         motion: images.length ? 'zoomIn' : 'still',
         showWaveform: true,
-        onProgress: (p) => { prog.value = 40 + Math.round(p * 0.6); },
+        onProgress: (p) => { prog.value = 20 + Math.round(p * 0.8); },
       });
       const ext = (videoBlob.type || '').includes('mp4') ? 'mp4' : 'webm';
       const base = audioFile.name.replace(/\.[^.]+$/, '') || 'audio-video';
-      const outFile = new File([videoBlob], `${base}-video.${ext}`, { type: videoBlob.type || 'video/mp4' });
+      const outFile = new File([videoBlob], `${base}-video.${ext}`, { type: videoBlob.type || (ext === 'mp4' ? 'video/mp4' : 'video/webm') });
       closeHomeStudioPanels();
       loadVideoFile(outFile);
-      announce('Audio converted to video and opened in the editor. You can now generate captions, add music, or export.');
+      announce(`Audio converted to ${ext.toUpperCase()} video and opened in the editor. Your original audio is preserved untouched.`);
     } catch (e) {
       const m = 'Could not create video from audio: ' + e.message;
       statusEl.textContent = m; announce(m, true);
-    } finally { prog.style.display = 'none'; }
+    } finally {
+      creativeBusy.a2v = false;
+      if (runBtn) runBtn.disabled = false;
+      prog.style.display = 'none';
+    }
   }
 
   async function extractAudioFromVideoBlob(videoFile, cleanVoice, statusEl) {
+    if (creativeBusy.v2a) { announce('Audio extraction is already running.', true); return; }
     if (!videoFile) { const m = 'Select a video file first.'; if (statusEl) statusEl.textContent = m; announce(m, true); return; }
+    const runBtn = $('#btnRunVideoToAudio');
+    const editorBtn = $('#btnExtractVideoAudio');
+    creativeBusy.v2a = true;
+    if (runBtn) runBtn.disabled = true;
+    if (editorBtn) editorBtn.disabled = true;
     try {
       if (statusEl) statusEl.textContent = 'Extracting audio from video…';
       announce('Extracting audio from video.');
-      let audioBuf = await decodeAudioFile(videoFile);
+      let audioBuf;
+      try {
+        audioBuf = await decodeAudioFile(videoFile);
+      } catch (decErr) {
+        let hasVideoPicture = false;
+        try {
+          const sz = await measureBlobSize(videoFile);
+          hasVideoPicture = Boolean(sz && sz.width > 0 && sz.height > 0);
+        } catch {}
+        if (hasVideoPicture) {
+          throw new Error('This video has no audio track to extract.');
+        }
+        throw new Error('Could not decode audio from this file. Make sure it is a valid video with an audio track.');
+      }
+      if (!audioBuf || !(audioBuf.length > 0)) {
+        throw new Error('This video has no audio track to extract.');
+      }
       if (cleanVoice) {
         if (statusEl) statusEl.textContent = 'Cleaning background noise…';
         audioBuf = await processLongAudioWithAI(audioBuf, 'voicefocus', () => {});
@@ -4207,9 +4425,15 @@
       const base = (videoFile.name || 'video').replace(/\.[^.]+$/, '');
       await deliverFileToUser(wavBlob, `${base}-audio.wav`, 'wav', statusEl, 'Extracted WAV audio');
     } catch (e) {
-      const m = 'Could not extract audio from this video: ' + e.message;
+      const m = e.message.startsWith('This video has no audio')
+        ? e.message
+        : 'Could not extract audio from this video: ' + e.message;
       if (statusEl) statusEl.textContent = m;
       announce(m, true);
+    } finally {
+      creativeBusy.v2a = false;
+      if (runBtn) runBtn.disabled = false;
+      if (editorBtn) editorBtn.disabled = false;
     }
   }
 
@@ -4339,29 +4563,26 @@
   }
 
   async function fetchStudioAuthorizedBlob(endpointPath, signal) {
-    const backend = backendConfig();
-    if (!backend) throw new Error('SERVICE_UNAVAILABLE');
-    const headers = backend.key ? { Authorization: 'Bearer ' + backend.key } : {};
-    const resp = await fetch(new URL(endpointPath, backend.url), { headers, signal });
+    const resp = await fetchWithBackendFailover(endpointPath, cand => ({
+      headers: cand.key ? { Authorization: 'Bearer ' + cand.key } : {},
+      signal,
+    }));
     if (!resp.ok) return null;
     return resp.blob();
   }
 
   async function fetchStudioAuthorizedJson(endpointPath, options = {}) {
-    const backend = backendConfig();
-    if (!backend) throw new Error('SERVICE_UNAVAILABLE');
     const { method = 'GET', body = null, uploadConsent = false, signal = null } = options;
-    const headers = {
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-      ...(backend.key ? { Authorization: 'Bearer ' + backend.key } : {}),
-      ...(uploadConsent ? { 'X-Upload-Consent': 'yes' } : {}),
-    };
-    const resp = await fetch(new URL(endpointPath, backend.url), {
+    const resp = await fetchWithBackendFailover(endpointPath, cand => ({
       method,
-      headers,
+      headers: {
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(cand.key ? { Authorization: 'Bearer ' + cand.key } : {}),
+        ...(uploadConsent ? { 'X-Upload-Consent': 'yes' } : {}),
+      },
       body: body ? JSON.stringify(body) : undefined,
       signal,
-    });
+    }));
     if (!resp.ok) {
       let msg = '';
       try { const j = await resp.json(); msg = j?.error || ''; } catch {}
@@ -4469,7 +4690,10 @@
       let finalDurationSec = duration;
       let finalJobId = 'local_' + Date.now();
       let usedLegacyPipeline = false;
+      const missingSet = new Set();
+      const generationWarnings = [];
 
+      studioState.polled404 = false;
       let created = null;
       try {
         created = await fetchStudioAuthorizedJson('/api/studio/jobs', {
@@ -4510,50 +4734,113 @@
         while (!abortCtrl.signal.aborted) {
           await new Promise((r) => setTimeout(r, 1500));
           if (abortCtrl.signal.aborted) break;
-          statusData = await fetchStudioAuthorizedJson(`/api/studio/jobs/${encodeURIComponent(jobId)}`, {
-            signal: abortCtrl.signal,
-          });
+          try {
+            statusData = await fetchStudioAuthorizedJson(`/api/studio/jobs/${encodeURIComponent(jobId)}`, {
+              signal: abortCtrl.signal,
+            });
+          } catch (pollErr) {
+            if (abortCtrl.signal.aborted) throw pollErr;
+            if (pollErr.status === 404) {
+              // Serverless container recycled between polls -> seamlessly run stateless /api/studio/generate
+              studioState.polled404 = true;
+              usedLegacyPipeline = true;
+              break;
+            }
+            throw pollErr;
+          }
           renderStudioStageProgress(statusData.stage, statusData.stageLabel, statusData.analysis || finalAnalysis);
           if (statusData.status === 'completed' || statusData.status === 'failed' || statusData.status === 'cancelled') {
             break;
           }
         }
 
-        if (abortCtrl.signal.aborted || statusData?.status === 'cancelled') {
-          const cancelMsg = 'Video generation cancelled. Your prompt and settings are preserved.';
-          if ($('#studioProgressText')) $('#studioProgressText').textContent = cancelMsg;
-          if ($('#studioCurrentStageBadge')) $('#studioCurrentStageBadge').textContent = 'Cancelled';
-          announce(cancelMsg, true);
-          return;
+        if (!usedLegacyPipeline) {
+          if (abortCtrl.signal.aborted || statusData?.status === 'cancelled') {
+            const cancelMsg = 'Video generation cancelled. Your prompt and settings are preserved.';
+            if ($('#studioProgressText')) $('#studioProgressText').textContent = cancelMsg;
+            if ($('#studioCurrentStageBadge')) $('#studioCurrentStageBadge').textContent = 'Cancelled';
+            announce(cancelMsg, true);
+            return;
+          }
+
+          if (!statusData || statusData.status === 'failed') {
+            studioState.lastFailedJobId = jobId;
+            const completedCount = Array.isArray(statusData?.completedSceneNumbers) ? statusData.completedSceneNumbers.length : 0;
+            const preservedNote = completedCount > 0
+              ? ` (${completedCount} completed scene${completedCount > 1 ? 's' : ''} preserved for retry.)`
+              : '';
+            throw new Error((statusData?.error || 'AI generation failed.') + preservedNote);
+          }
+
+          finalAnalysis = statusData.analysis || finalAnalysis;
+          finalScenes = statusData.scenes || finalScenes;
+          finalDurationSec = statusData.durationSec || duration;
+          if (Array.isArray(statusData.missingComponents)) {
+            for (const mc of statusData.missingComponents) missingSet.add(mc);
+          }
+          if (Array.isArray(statusData.warnings)) {
+            for (const w of statusData.warnings) generationWarnings.push(w);
+          }
+          if (finalAnalysis?.narrationRequested && !statusData.hasNarrationAudio) missingSet.add('narration');
+          if (finalAnalysis?.musicRequested && !statusData.hasMusicAudio) missingSet.add('music');
+          if (finalAnalysis?.sfxRequested && !statusData.hasSfxAudio) missingSet.add('sfx');
+
+          renderStudioStageProgress('exporting', 'Preparing Download', finalAnalysis);
+          videoBlob = await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/video`, abortCtrl.signal);
+          if (!videoBlob || videoBlob.size < 100) {
+            usedLegacyPipeline = true;
+          } else {
+            narrationBlob = statusData.hasNarrationAudio
+              ? await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/narration`, abortCtrl.signal)
+              : null;
+            musicBlob = statusData.hasMusicAudio
+              ? await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/music`, abortCtrl.signal)
+              : null;
+            sfxBlob = statusData.hasSfxAudio
+              ? await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/sfx`, abortCtrl.signal)
+              : null;
+          }
+        }
+      }
+
+      if (usedLegacyPipeline) {
+        let handledByStatelessStudio = false;
+        if (studioState.polled404) {
+          try {
+            renderStudioStageProgress('visuals', 'Generating AI Visuals & Synchronized Audio', finalAnalysis);
+            const statelessBlob = await requestServerJson('/api/studio/generate', {
+              prompt,
+              mode: studioState.mode,
+              aspectRatio,
+              duration,
+              imageDataUrl,
+              voiceGender,
+              voiceStyle,
+              voiceLanguage,
+              voicePreference,
+              musicPreference,
+              sfxPreference,
+            }, { timeoutMs: 290000, uploadConsent: Boolean(imageDataUrl), signal: abortCtrl.signal });
+            if (statelessBlob instanceof Blob && statelessBlob.size > 500) {
+              videoBlob = statelessBlob;
+              handledByStatelessStudio = true;
+              const planHdr = lastResponseHeaders?.get?.('x-studio-plan');
+              if (planHdr) {
+                try {
+                  const parsedPlan = JSON.parse(atob(planHdr));
+                  if (parsedPlan?.durationSec) finalDurationSec = parsedPlan.durationSec;
+                  if (parsedPlan?.language && finalAnalysis) finalAnalysis.narrationLanguage = parsedPlan.language;
+                } catch {}
+              }
+              const hdrMissing = (lastResponseHeaders?.get?.('x-missing-components') || '').split(',').map(s => s.trim()).filter(Boolean);
+              for (const mc of hdrMissing) missingSet.add(mc);
+            }
+          } catch (statelessErr) {
+            if (abortCtrl.signal.aborted) throw statelessErr;
+          }
         }
 
-        if (!statusData || statusData.status === 'failed') {
-          studioState.lastFailedJobId = jobId;
-          const completedCount = Array.isArray(statusData?.completedSceneNumbers) ? statusData.completedSceneNumbers.length : 0;
-          const preservedNote = completedCount > 0
-            ? ` (${completedCount} completed scene${completedCount > 1 ? 's' : ''} preserved for retry.)`
-            : '';
-          throw new Error((statusData?.error || 'AI generation failed.') + preservedNote);
-        }
-
-        finalAnalysis = statusData.analysis || finalAnalysis;
-        finalScenes = statusData.scenes || finalScenes;
-        finalDurationSec = statusData.durationSec || duration;
-
-        renderStudioStageProgress('exporting', 'Preparing Download', finalAnalysis);
-        videoBlob = await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/video`, abortCtrl.signal);
-        if (!videoBlob || videoBlob.size < 100) throw new Error('Generated video file could not be downloaded.');
-
-        narrationBlob = statusData.hasNarrationAudio
-          ? await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/narration`, abortCtrl.signal)
-          : null;
-        musicBlob = statusData.hasMusicAudio
-          ? await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/music`, abortCtrl.signal)
-          : null;
-        sfxBlob = statusData.hasSfxAudio
-          ? await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/sfx`, abortCtrl.signal)
-          : null;
-      } else {
+        if (!handledByStatelessStudio) {
         // Resilient direct pipeline using /api/generate-video + /api/tts + /api/generate-music + VoiceCutMerge
         // Works seamlessly even when the backend container has not yet updated to /api/studio/jobs!
         const scenes = localPreviewPlan.scenes;
@@ -4587,7 +4874,10 @@
             voiceGender: finalAnalysis.voiceGender || 'female',
             voiceStyle: finalAnalysis.voiceStyle || 'auto',
             narrationText: isSingle && finalAnalysis.narrationRequested ? finalAnalysis.narrationScript : '',
-          }, { timeoutMs: 360000, uploadConsent: Boolean(i === 0 && imageDataUrl) });
+          }, { timeoutMs: 360000, uploadConsent: Boolean(i === 0 && imageDataUrl), signal: abortCtrl.signal });
+
+          const hdrMissing = (lastResponseHeaders?.get?.('x-missing-components') || '').split(',').map(s => s.trim()).filter(Boolean);
+          for (const mc of hdrMissing) missingSet.add(mc);
 
           if (!(clipBlob instanceof Blob) || clipBlob.size < 100) {
             studioState.lastFailedJobId = finalJobId;
@@ -4614,9 +4904,17 @@
               gender: finalAnalysis.voiceGender,
               style: finalAnalysis.voiceStyle,
               model: 'auto',
-            }, { timeoutMs: 90000 });
-            if (ttsBlob instanceof Blob && ttsBlob.size > 100) narrationBlob = ttsBlob;
-          } catch {}
+            }, { timeoutMs: 90000, signal: abortCtrl.signal });
+            if (ttsBlob instanceof Blob && ttsBlob.size > 100) {
+              narrationBlob = ttsBlob;
+              missingSet.delete('narration');
+            } else if (scenes.length > 1) {
+              missingSet.add('narration');
+            }
+          } catch (ttsErr) {
+            if (abortCtrl.signal.aborted) throw ttsErr;
+            if (scenes.length > 1) missingSet.add('narration');
+          }
         }
 
         if (scenes.length > 1 && finalAnalysis.musicRequested) {
@@ -4626,9 +4924,17 @@
               prompt: finalAnalysis.musicPrompt,
               duration: Math.min(45, duration),
               model: 'auto',
-            }, { timeoutMs: 120000 });
-            if (mBlob instanceof Blob && mBlob.size > 100) musicBlob = mBlob;
-          } catch {}
+            }, { timeoutMs: 120000, signal: abortCtrl.signal });
+            if (mBlob instanceof Blob && mBlob.size > 100) {
+              musicBlob = mBlob;
+              missingSet.delete('music');
+            } else {
+              missingSet.add('music');
+            }
+          } catch (musErr) {
+            if (abortCtrl.signal.aborted) throw musErr;
+            missingSet.add('music');
+          }
         }
 
         renderStudioStageProgress('syncing', 'Synchronizing Audio and Video', finalAnalysis);
@@ -4661,10 +4967,10 @@
                 const vr = voR && s < voR.length ? voR[s] : 0;
                 const vAbs = Math.max(Math.abs(vl), Math.abs(vr));
                 env = vAbs > env ? env + (vAbs - env) * 0.015 : env + (vAbs - env) * 0.0008;
-                // Smooth automatic voice-priority ducking on background music
+                // Smooth automatic voice-priority ducking on background music (non-looping!)
                 const duckGain = voL ? Math.max(0.22, 0.55 - Math.min(0.33, env * 2.2)) : 0.62;
-                const ml = muL && muL.length ? muL[s % muL.length] * duckGain : 0;
-                const mr = muR && muR.length ? muR[s % muR.length] * duckGain : 0;
+                const ml = muL && s < muL.length ? muL[s] * duckGain : 0;
+                const mr = muR && s < muR.length ? muR[s] * duckGain : 0;
                 // Smooth fade-in (0.4s) & fade-out (0.8s)
                 const fadeIn = Math.min(1, s / (0.4 * sr));
                 const fadeOut = Math.min(1, (targetSamples - 1 - s) / (0.8 * sr));
@@ -4690,6 +4996,7 @@
           if (mergeRes?.durationSec) finalDurationSec = mergeRes.durationSec;
         }
         renderStudioStageProgress('exporting', 'Preparing Download', finalAnalysis);
+        }
       }
 
       if (studioState.completed?.videoUrl) URL.revokeObjectURL(studioState.completed.videoUrl);
@@ -4697,6 +5004,10 @@
 
       const videoUrl = URL.createObjectURL(videoBlob);
       const narrationUrl = narrationBlob ? URL.createObjectURL(narrationBlob) : null;
+
+      const missingList = [...missingSet];
+      const missingLabels = missingList.map(c => c === 'narration' ? 'voice narration' : c === 'music' ? 'background music' : 'sound effects');
+      const hasPartialMissing = missingLabels.length > 0;
 
       studioState.completed = {
         jobId: finalJobId,
@@ -4706,6 +5017,8 @@
         narrationUrl,
         musicBlob,
         sfxBlob,
+        missingComponents: missingList,
+        warnings: generationWarnings,
         analysis: finalAnalysis,
         scenes: finalScenes || [],
         durationSec: finalDurationSec || duration,
@@ -4714,10 +5027,13 @@
       };
       studioState.lastFailedJobId = null;
 
-      renderStudioStageProgress('ready', 'Completed', finalAnalysis);
+      const stageReadyLabel = hasPartialMissing
+        ? `Completed (missing ${missingLabels.join(', ')})`
+        : 'Completed';
+      renderStudioStageProgress('ready', stageReadyLabel, finalAnalysis);
       if ($('#studioCurrentStageBadge')) {
-        $('#studioCurrentStageBadge').textContent = 'Completed';
-        $('#studioCurrentStageBadge').className = 'badge success';
+        $('#studioCurrentStageBadge').textContent = hasPartialMissing ? 'Completed with Warnings' : 'Completed';
+        $('#studioCurrentStageBadge').className = hasPartialMissing ? 'badge warning' : 'badge success';
       }
 
       // Populate preview player
@@ -4763,16 +5079,35 @@
         `${Math.round(studioState.completed.durationSec)}s`,
         aspectRatio,
         sceneCount > 1 ? `${sceneCount} scenes` : '1 scene',
-        finalAnalysis?.narrationRequested ? `Voice (${finalAnalysis.narrationLanguage.toUpperCase()})` : null,
-        finalAnalysis?.musicRequested ? 'Music' : null,
-        finalAnalysis?.sfxRequested ? 'SFX' : null,
+        finalAnalysis?.narrationRequested && !missingSet.has('narration') ? `Voice (${finalAnalysis.narrationLanguage.toUpperCase()})` : null,
+        finalAnalysis?.musicRequested && !missingSet.has('music') ? 'Music' : null,
+        finalAnalysis?.sfxRequested && !missingSet.has('sfx') ? 'SFX' : null,
       ].filter(Boolean);
-      if ($('#studioPlanSummaryBadge')) $('#studioPlanSummaryBadge').textContent = summaryParts.join(' • ');
+      if ($('#studioPlanSummaryBadge')) {
+        $('#studioPlanSummaryBadge').textContent = summaryParts.join(' • ');
+        $('#studioPlanSummaryBadge').className = hasPartialMissing ? 'badge warning' : 'badge success';
+      }
+
+      const partialNotice = hasPartialMissing
+        ? `Note: ${missingLabels.join(' and ')} could not be generated and ${missingLabels.length > 1 ? 'were' : 'was'} omitted. You can add them in Edit Video or press Regenerate.`
+        : '';
+      if ($('#studioActionStatus')) $('#studioActionStatus').textContent = partialNotice;
 
       $('#studioResultCard')?.classList.remove('hidden');
       $('#studioPreviewHeading')?.focus({ preventScroll: false });
-      announce(`AI video ready. ${summaryParts.join(', ')}. Use Preview Video, Download Video, Edit Video, or Save to Library.`);
+      announce(
+        `AI video ready. ${summaryParts.join(', ')}. ` +
+        (partialNotice ? `${partialNotice} ` : '') +
+        'Use Preview Video, Download Video, Edit Video, or Save to Library.'
+      );
     } catch (err) {
+      if (abortCtrl.signal.aborted || err?.message === 'Request cancelled.') {
+        const cancelMsg = 'Video generation cancelled. Your prompt and settings are preserved.';
+        if ($('#studioProgressText')) $('#studioProgressText').textContent = cancelMsg;
+        if ($('#studioCurrentStageBadge')) $('#studioCurrentStageBadge').textContent = 'Cancelled';
+        announce(cancelMsg, true);
+        return;
+      }
       const msg = err.message === 'SERVICE_UNAVAILABLE'
         ? 'Could not reach the AI generation service right now. Check your connection and press Retry Generation.'
         : err.message;
@@ -4922,6 +5257,7 @@
     startImageEl,
     consent,
     onStatus,
+    signal = null,
   }) {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) throw new Error('Enter a description for the video scene first.');
@@ -4953,8 +5289,9 @@
         aspectRatio,
         duration: targetSec,
         imageDataUrl,
-      }, { timeoutMs: 420000, uploadConsent: Boolean(imageDataUrl) });
+      }, { timeoutMs: 420000, uploadConsent: Boolean(imageDataUrl), signal });
     } catch (e) {
+      if (signal?.aborted || e.message === 'Request cancelled.') throw e;
       if (e.status === 404 || e.status === 405 || e.message === 'SERVICE_UNAVAILABLE') {
         vidBlob = await requestServerJson('/api/generate-video', {
           model: 'auto',
@@ -4970,27 +5307,30 @@
           voiceGender: localPlan.analysis.voiceGender || 'female',
           voiceStyle: localPlan.analysis.voiceStyle || 'auto',
           narrationText: localPlan.analysis.narrationRequested ? localPlan.analysis.narrationScript : '',
-        }, { timeoutMs: 360000, uploadConsent: Boolean(imageDataUrl) });
+        }, { timeoutMs: 360000, uploadConsent: Boolean(imageDataUrl), signal });
       } else {
         throw e;
       }
     }
 
     let planMeta = localPlan.analysis;
+    const missingFromHdr = (lastResponseHeaders?.get?.('x-missing-components') || '').split(',').map(s => s.trim()).filter(Boolean);
     try {
       const rawHdr = lastResponseHeaders?.get?.('x-studio-plan');
       if (rawHdr) planMeta = JSON.parse(atob(rawHdr));
     } catch {}
+    const missingComponents = [...new Set([...(planMeta?.missingComponents || []), ...missingFromHdr])];
 
     let actualDur = planMeta?.durationSec || targetSec;
     try {
-      const decoded = await decodeAudioFile(vidBlob);
-      if (decoded?.duration > 0.5) actualDur = decoded.duration;
+      const measured = await measureBlobDuration(vidBlob);
+      if (Number.isFinite(measured) && measured > 0.5) actualDur = measured;
     } catch {}
-    const cues = (planMeta?.narrationRequested && planMeta?.narrationScript)
+    const hasNarration = planMeta?.narrationRequested && planMeta?.narrationScript && !missingComponents.includes('narration');
+    const cues = hasNarration
       ? VoiceCutStudio.cuesFromScript(planMeta.narrationScript, actualDur)
       : [];
-    return { videoBlob: vidBlob, narration: null, cues, embeddedNarration: Boolean(cues.length) };
+    return { videoBlob: vidBlob, narration: null, cues, embeddedNarration: Boolean(cues.length), missingComponents };
   }
 
   function openAiVideoStudioWorkspace(options = {}) {
@@ -5010,28 +5350,42 @@
 
   async function captureLastVideoFrameElement() {
     if (!video || !video.videoWidth) return null;
+    const wasPlaying = !video.paused;
+    if (wasPlaying) video.pause();
     const prevTime = video.currentTime;
-    const target = Math.max(0, (video.duration || 1) - 0.08);
-    await new Promise((resolve) => {
-      const done = () => { video.removeEventListener('seeked', done); resolve(); };
-      video.addEventListener('seeked', done, { once: true });
-      video.currentTime = target;
-      setTimeout(done, 600);
-    });
+    let endTime = video.duration || project.duration || 1;
+    try {
+      const rs = VoiceCutCore.ranges(project);
+      if (rs.length) endTime = rs[rs.length - 1].end;
+    } catch {}
+    const target = Math.max(0, Math.min((video.duration || endTime), endTime) - 0.08);
+    await seekTo(target);
+    if (video.readyState < 2) {
+      await new Promise((resolve) => {
+        const onData = () => { clearTimeout(t); resolve(); };
+        const t = setTimeout(() => { video.removeEventListener('loadeddata', onData); resolve(); }, 3000);
+        video.addEventListener('loadeddata', onData, { once: true });
+      });
+    }
     const c = document.createElement('canvas');
     c.width = video.videoWidth;
     c.height = video.videoHeight;
     c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
-    video.currentTime = prevTime;
+    await seekTo(prevTime).catch(() => {});
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
     return blob ? loadImageElementFromBlob(blob) : null;
   }
 
   async function runExtendVideoFlow() {
+    if (creativeBusy.extend) { announce('Video extension is already running.', true); return; }
     const statusEl = $('#extendVideoStatus');
+    const runBtn = $('#btnRunExtendVideo');
     if (!project.videoFile) { announce('Upload or generate a video first.', true); return; }
     const prompt = ($('#extendVideoPrompt')?.value || '').trim();
     if (!prompt) { const m = 'Describe what happens in the next clip first.'; statusEl.textContent = m; announce(m, true); return; }
+    creativeBusy.extend = true;
+    extendAbort = new AbortController();
+    if (runBtn) runBtn.disabled = true;
     try {
       const w = video.videoWidth || 1280, h = video.videoHeight || 720;
       const ratio = w / Math.max(1, h);
@@ -5041,22 +5395,28 @@
       statusEl.textContent = 'Capturing final frame of current clip…';
       announce('Extending video. Capturing last frame and generating continuation clip.');
       const lastFrameImg = await captureLastVideoFrameElement();
-      const prevDuration = project.duration || video.duration || 0;
+      const measuredOrig = await measureBlobDuration(project.videoFile);
+      const prevDuration = (Number.isFinite(measuredOrig) && measuredOrig > 0) ? measuredOrig : (project.duration || video.duration || 0);
       const existingCaptions = Array.isArray(project.captions) ? project.captions.slice() : [];
 
       const nextClip = await buildGeneratedClip({
         prompt, aspectRatio, durationSec, startImageEl: lastFrameImg, consent: true,
+        signal: extendAbort.signal,
         onStatus: (t) => { statusEl.textContent = t; },
       });
       const nextFile = new File([nextClip.videoBlob], `continuation-${Date.now()}.mp4`, { type: 'video/mp4' });
       statusEl.textContent = 'Merging original clip and continuation clip seamlessly…';
       const mergeRes = await VoiceCutMerge.mergeMp4Files([project.videoFile, nextFile], {
+        isCancelled: () => extendAbort.signal.aborted,
         onProgress: (frac, txt) => {
           statusEl.textContent = `${txt} (${Math.round(frac * 100)}%)`;
         },
       });
       const mergedFile = new File([mergeRes.file || mergeRes], (project.name || 'extended-video') + '.mp4', { type: 'video/mp4' });
       $('#extendVideoBox')?.classList.add('hidden');
+      const partialWarn = nextClip.missingComponents?.length
+        ? ` Note: ${nextClip.missingComponents.join(', ')} could not be generated.`
+        : '';
       loadVideoFile(mergedFile, async () => {
         captionDefaults();
         const shiftedNewCues = (nextClip.cues || []).map(c => ({
@@ -5073,19 +5433,27 @@
           const voFile = new File([nextClip.narration.blob], 'continuation-narration.mp3', { type: 'audio/mpeg' });
           addAudioFile(voFile, 'voiceover', prevDuration);
         }
-        for (const c of project.clips) if (c.url) createAudioNodeForClip(c);
-        statusEl.textContent = 'Extended clip merged cleanly.';
-        announce('Continuation clip generated and merged seamlessly with your video.');
-      });
+        statusEl.textContent = 'Extended clip merged cleanly.' + partialWarn;
+        announce('Continuation clip generated and merged seamlessly with your video.' + partialWarn);
+      }, { preserveClips: true });
     } catch (e) {
-      const m = 'Could not extend video: ' + e.message;
-      statusEl.textContent = m; announce(m, true);
+      const cancelled = extendAbort?.signal.aborted || e.message === 'Request cancelled.' || e.message === 'Cancelled';
+      const m = cancelled ? 'Video extension cancelled.' : 'Could not extend video: ' + e.message;
+      statusEl.textContent = m; announce(m, !cancelled);
+    } finally {
+      creativeBusy.extend = false;
+      extendAbort = null;
+      if (runBtn) runBtn.disabled = false;
     }
   }
 
   async function appendAnotherVideoClip(secondFile) {
+    if (creativeBusy.append) { announce('Clip merge is already running.', true); return; }
     if (!project.videoFile || !secondFile) return;
     const statusEl = $('#reverseStatus');
+    const appendBtn = $('#btnAppendVideoFile');
+    creativeBusy.append = true;
+    if (appendBtn) appendBtn.disabled = true;
     try {
       statusEl.textContent = 'Merging clips seamlessly…';
       announce('Merging selected clip at the end of your current video.');
@@ -5099,28 +5467,35 @@
       loadVideoFile(mergedFile, async () => {
         captionDefaults();
         if (existingCaptions.length) project.captions = existingCaptions;
-        for (const c of project.clips) if (c.url) createAudioNodeForClip(c);
         statusEl.textContent = 'Clips merged into your timeline.';
         announce('Clip merged at the end of your video.');
-      });
+      }, { preserveClips: true });
     } catch (e) {
       const m = 'Could not merge clip: ' + e.message;
       statusEl.textContent = m; announce(m, true);
+    } finally {
+      creativeBusy.append = false;
+      if (appendBtn) appendBtn.disabled = false;
     }
   }
 
   async function runGenerateImageFlow() {
+    if (creativeBusy.genImage) { announce('Image generation is already in progress.', true); return; }
     const statusEl = $('#genImageStatus');
+    const runBtn = $('#btnRunGenerateImage');
     const preset = $('#genImagePreset')?.value || 'thumbnail';
     const aspectRatio = $('#genImageAspect')?.value || '16:9';
     const model = $('#genImageModel')?.value || 'auto';
     const prompt = ($('#genImagePrompt')?.value || '').trim();
     const title = ($('#genImageTitle')?.value || '').trim();
     if (!prompt) { const m = 'Describe the image, thumbnail, or logo you want first.'; statusEl.textContent = m; announce(m, true); return; }
+    creativeBusy.genImage = true;
+    genImageAbort = new AbortController();
+    if (runBtn) runBtn.disabled = true;
     try {
       statusEl.textContent = 'Generating AI artwork…';
       announce('Generating image. Please wait.');
-      const img = await fetchAiImageElement(VoiceCutStudio.buildImagePrompt(prompt, preset, title), aspectRatio, preset, model);
+      const img = await fetchAiImageElement(VoiceCutStudio.buildImagePrompt(prompt, preset, title), aspectRatio, preset, model, genImageAbort.signal);
       const dims = VoiceCutStudio.dimensionsForAspect(aspectRatio);
       const canvas = $('#genImageCanvas');
       canvas.width = dims.width;
@@ -5135,24 +5510,34 @@
       statusEl.textContent = `${label} Ready to download as PNG or turn into a video.`;
       announce(`${label} Use Download PNG or Turn This Image into Video.`);
     } catch (e) {
-      const m = 'Could not generate image: ' + e.message;
-      statusEl.textContent = m; announce(m, true);
+      const cancelled = genImageAbort?.signal.aborted || e.message === 'Request cancelled.';
+      const m = cancelled ? 'Image generation cancelled.' : 'Could not generate image: ' + e.message;
+      statusEl.textContent = m; announce(m, !cancelled);
+    } finally {
+      creativeBusy.genImage = false;
+      genImageAbort = null;
+      if (runBtn) runBtn.disabled = false;
     }
   }
 
   async function runAiVoiceoverInEditor() {
+    if (creativeBusy.aiVo) { announce('AI voice-over generation is already running.', true); return; }
     const statusEl = $('#aiVoStatus');
+    const runBtn = $('#btnRunAiVoiceover');
     const text = ($('#aiVoText')?.value || '').trim();
     const lang = $('#aiVoLanguage')?.value || 'en';
     const gender = $('#aiVoGender')?.value || 'female';
     const model = $('#aiVoModel')?.value || 'auto';
     const addCaps = Boolean($('#aiVoAddCaptions')?.checked);
     if (!text) { const m = 'Type the script to speak first.'; statusEl.textContent = m; announce(m, true); return; }
+    creativeBusy.aiVo = true;
+    aiVoAbort = new AbortController();
+    if (runBtn) runBtn.disabled = true;
     try {
       statusEl.textContent = 'Generating AI voice-over…';
       announce('Generating AI voice-over.');
       const startAt = video?.currentTime || 0;
-      const res = await synthesizeNarrationBuffer(text, lang, gender, model);
+      const res = await synthesizeNarrationBuffer(text, lang, gender, model, aiVoAbort.signal);
       const ext = (res.blob.type || '').includes('wav') ? 'wav' : 'mp3';
       const voFile = new File([res.blob], `ai-voiceover-${lang}.${ext}`, { type: res.blob.type || 'audio/mpeg' });
       await addAudioFile(voFile, 'voiceover', startAt);
@@ -5171,24 +5556,36 @@
       statusEl.textContent = 'AI voice-over added to timeline.';
       announce('AI voice-over added to timeline' + (addCaps ? ' with aligned captions.' : '.'));
     } catch (e) {
-      const m = e.message === 'SERVICE_UNAVAILABLE'
-        ? 'Could not reach the voice service. Check your connection and try again.'
-        : 'Could not generate AI voice-over: ' + e.message;
-      statusEl.textContent = m; announce(m, true);
+      const cancelled = aiVoAbort?.signal.aborted || e.message === 'Request cancelled.';
+      const m = cancelled
+        ? 'AI voice-over generation cancelled.'
+        : (e.message === 'SERVICE_UNAVAILABLE'
+          ? 'Could not reach the voice service. Check your connection and try again.'
+          : 'Could not generate AI voice-over: ' + e.message);
+      statusEl.textContent = m; announce(m, !cancelled);
+    } finally {
+      creativeBusy.aiVo = false;
+      aiVoAbort = null;
+      if (runBtn) runBtn.disabled = false;
     }
   }
 
   async function runAiMusicInEditor() {
+    if (creativeBusy.aiMusic) { announce('AI music generation is already running.', true); return; }
     const statusEl = $('#aiMusicStatus');
+    const runBtn = $('#btnRunAiMusic');
     const prompt = ($('#aiMusicPrompt')?.value || '').trim();
     const model = $('#aiMusicModel')?.value || 'auto';
     const duration = Number($('#aiMusicDuration')?.value || 15);
     if (!prompt) { const m = 'Describe the music style or mood first.'; statusEl.textContent = m; announce(m, true); return; }
+    creativeBusy.aiMusic = true;
+    aiMusicAbort = new AbortController();
+    if (runBtn) runBtn.disabled = true;
     try {
       statusEl.textContent = 'Generating AI music track… This can take 20 to 60 seconds.';
       announce('Generating AI music track.');
       const startAt = video?.currentTime || 0;
-      const blob = await requestServerJson('/api/generate-music', { prompt, duration, model }, { timeoutMs: 180000 });
+      const blob = await requestServerJson('/api/generate-music', { prompt, duration, model }, { timeoutMs: 180000, signal: aiMusicAbort.signal });
       if (!(blob instanceof Blob) || blob.size < 100) throw new Error('Could not generate music.');
       const ext = (blob.type || '').includes('mpeg') ? 'mp3' : 'wav';
       const musFile = new File([blob], `ai-music-${Date.now()}.${ext}`, { type: blob.type || 'audio/wav' });
@@ -5197,24 +5594,36 @@
       statusEl.textContent = 'AI music track added to timeline.';
       announce('AI music track generated and added to timeline.');
     } catch (e) {
-      const m = e.message === 'SERVICE_UNAVAILABLE'
-        ? 'Could not reach the music service right now. Try again in a moment.'
-        : 'Could not generate AI music: ' + e.message;
-      statusEl.textContent = m; announce(m, true);
+      const cancelled = aiMusicAbort?.signal.aborted || e.message === 'Request cancelled.';
+      const m = cancelled
+        ? 'AI music generation cancelled.'
+        : (e.message === 'SERVICE_UNAVAILABLE'
+          ? 'Could not reach the music service right now. Try again in a moment.'
+          : 'Could not generate AI music: ' + e.message);
+      statusEl.textContent = m; announce(m, !cancelled);
+    } finally {
+      creativeBusy.aiMusic = false;
+      aiMusicAbort = null;
+      if (runBtn) runBtn.disabled = false;
     }
   }
 
   async function runAiSfxInEditor() {
+    if (creativeBusy.aiSfx) { announce('AI sound effect generation is already running.', true); return; }
     const statusEl = $('#aiSfxStatus');
+    const runBtn = $('#btnRunAiSfx');
     const prompt = ($('#aiSfxPrompt')?.value || '').trim();
     const model = $('#aiSfxModel')?.value || 'auto';
     const duration = Number($('#aiSfxDuration')?.value || 8);
     if (!prompt) { const m = 'Describe the sound effect first.'; statusEl.textContent = m; announce(m, true); return; }
+    creativeBusy.aiSfx = true;
+    aiSfxAbort = new AbortController();
+    if (runBtn) runBtn.disabled = true;
     try {
       statusEl.textContent = 'Generating AI sound effect…';
       announce('Generating AI sound effect.');
       const startAt = video?.currentTime || 0;
-      const blob = await requestServerJson('/api/generate-sfx', { prompt, duration, model }, { timeoutMs: 180000 });
+      const blob = await requestServerJson('/api/generate-sfx', { prompt, duration, model }, { timeoutMs: 180000, signal: aiSfxAbort.signal });
       if (!(blob instanceof Blob) || blob.size < 100) throw new Error('Could not generate sound effect.');
       const ext = (blob.type || '').includes('flac') ? 'flac' : (blob.type || '').includes('mpeg') ? 'mp3' : 'wav';
       const sfxFile = new File([blob], `ai-sfx-${Date.now()}.${ext}`, { type: blob.type || 'audio/wav' });
@@ -5223,10 +5632,17 @@
       statusEl.textContent = 'AI sound effect added to timeline over your music.';
       announce('AI sound effect generated and added at current position.');
     } catch (e) {
-      const m = e.message === 'SERVICE_UNAVAILABLE'
-        ? 'Could not reach the sound effect service right now. Try again in a moment.'
-        : 'Could not generate AI sound effect: ' + e.message;
-      statusEl.textContent = m; announce(m, true);
+      const cancelled = aiSfxAbort?.signal.aborted || e.message === 'Request cancelled.';
+      const m = cancelled
+        ? 'AI sound effect generation cancelled.'
+        : (e.message === 'SERVICE_UNAVAILABLE'
+          ? 'Could not reach the sound effect service right now. Try again in a moment.'
+          : 'Could not generate AI sound effect: ' + e.message);
+      statusEl.textContent = m; announce(m, !cancelled);
+    } finally {
+      creativeBusy.aiSfx = false;
+      aiSfxAbort = null;
+      if (runBtn) runBtn.disabled = false;
     }
   }
   async function enhanceWithRealAI(file,level,onProgress,mediaSeconds=0) {
@@ -5318,12 +5734,33 @@
   }
   async function loadProjectFromStorage() { return openProjectById(null); }
 
+  // Accessible modal dialog helper: saves & restores opener focus when closed
+  const dialogOpenerMap = new WeakMap();
+  function showDialogAccessible(dialog) {
+    if (!dialog || dialog.open) return;
+    const opener = document.activeElement;
+    if (opener && opener !== document.body && typeof opener.focus === 'function') {
+      dialogOpenerMap.set(dialog, opener);
+    }
+    dialog.showModal();
+  }
+  function wireAccessibleDialogClose(dialog) {
+    if (!dialog) return;
+    dialog.addEventListener('close', () => {
+      const opener = dialogOpenerMap.get(dialog);
+      dialogOpenerMap.delete(dialog);
+      if (opener && opener.isConnected && typeof opener.focus === 'function') {
+        try { opener.focus(); } catch {}
+      }
+    });
+  }
+
   // Confirm dialog
   let confirmCallback = null;
   function showConfirm(message, cb) {
     $('#confirmMessage').textContent = message;
     confirmCallback = cb;
-    $('#confirmDialog').showModal();
+    showDialogAccessible($('#confirmDialog'));
   }
 
   // Event Listeners
@@ -5510,7 +5947,10 @@
 
     $('#homeOpenProject').addEventListener('click', ()=>openProjectById(null));
     $('#homeLibrary').addEventListener('click', ()=>{ location.hash='#/library'; });
-    $('#homeHelp').addEventListener('click', ()=>$('#helpDialog').showModal());
+    $('#homeHelp').addEventListener('click', ()=>showDialogAccessible($('#helpDialog')));
+    for (const dlgId of ['#helpDialog', '#confirmDialog', '#recordDialog', '#videoRecordDialog', '#aiProcessingDialog']) {
+      wireAccessibleDialogClose($(dlgId));
+    }
     $('#noProjectUpload').addEventListener('click', ()=>$('#fileVideo').click());
     $('#noProjectOpen').addEventListener('click', ()=>openProjectById(null));
     $$('#mainNav a').forEach(a => a.addEventListener('click', e => { e.preventDefault(); location.hash = a.getAttribute('href'); }));
@@ -5678,15 +6118,29 @@
       if (!selectedClipId) { announce('No segment selected.'); return; }
       const seg = project.segments.find(s=>s.id===selectedClipId);
       if (seg) {
-        const newSeg = {...seg, id:uid(), start:seg.end, end:Math.min(project.duration, seg.end + (seg.end-seg.start)), label: seg.label+' Copy'};
+        // Video segments represent non-overlapping kept source windows [start, end];
+        // if a deleted gap immediately follows seg.end, restore up to its length, otherwise inform cleanly!
+        const sorted = [...project.segments].sort((a, b) => a.start - b.start);
+        const idx = sorted.findIndex(s => s.id === seg.id);
+        const maxEnd = idx + 1 < sorted.length ? sorted[idx + 1].start : (project.trimEnd || project.duration);
+        const avail = maxEnd - seg.end;
+        if (avail < 0.05) {
+          announce('Video segments represent kept source timeline ranges and cannot overlap. To repeat a video clip back-to-back, use Add Another Video Clip in Edit.', true);
+          return;
+        }
+        const newSeg = { id: uid(), start: seg.end, end: Math.min(maxEnd, seg.end + (seg.end - seg.start)), label: (seg.label || 'Segment') + ' Extended' };
         project.segments.push(newSeg);
-        pushHistory(); renderAll(); announce('Segment duplicated.');
+        project.segments.sort((a, b) => a.start - b.start);
+        pushHistory(); renderAll(); announce('Adjacent video range restored.');
       } else {
         const clip = project.clips.find(c=>c.id===selectedClipId);
         if (clip) {
-          const newClip = {...clip, id:uid(), name:clip.name+' Copy', startTime:clip.startTime + 5};
+          const nextTrackIndex = VoiceCutCore.nextTrackIndex(project.clips.filter(c=>c.type===clip.type).map(c=>c.trackIndex));
+          const newUrl = clip.file ? URL.createObjectURL(clip.file) : clip.url;
+          const newClip = {...clip, id:uid(), url:newUrl, trackIndex:nextTrackIndex, name:clip.name+' Copy', startTime:clip.startTime + 5};
           project.clips.push(newClip);
           createAudioNodeForClip(newClip);
+          if (newClip.type === 'voiceover' && !newClip.isEnhancedOriginal) ensureClipVoiceCurve(newClip);
           pushHistory(); renderAll(); announce(`${escapeHTML(clip.name)} duplicated.`);
         }
       }
@@ -6121,7 +6575,7 @@
     }
     announce('Welcome to VoiceCut Studio. Upload a video to begin editing. Screen reader optimized. Press H for help. Use Tab to navigate controls.', false, true);
     // Add hidden help shortcut
-    document.addEventListener('keydown', (e)=>{ if(e.key.toLowerCase()==='h' && !e.ctrlKey && !['INPUT','TEXTAREA','SELECT','BUTTON','A'].includes(document.activeElement.tagName) && !document.querySelector('dialog[open]')){ $('#helpDialog').showModal(); } });
+    document.addEventListener('keydown', (e)=>{ if(e.key.toLowerCase()==='h' && !e.ctrlKey && !['INPUT','TEXTAREA','SELECT','BUTTON','A'].includes(document.activeElement.tagName) && !document.querySelector('dialog[open]')){ showDialogAccessible($('#helpDialog')); } });
     // Auto save interval - SILENT, no TalkBack announcement
     setInterval(() => { silentSave().catch(() => {}); }, 15000);
   });

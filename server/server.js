@@ -9,8 +9,9 @@ const crypto=require('node:crypto');
 const {spawn,spawnSync}=require('node:child_process');
 const {createProviders,ServiceError}=require('./providers');
 const {createStudioPipeline}=require('./studio-pipeline');
-const Captions=require('../web/captions');
-const VERSION='2.0.0';
+const {getFfmpegPath,getFfprobePath}=require('./media-bins');
+const Captions=(()=>{try{return require('../web/captions');}catch{return require('./captions-fallback');}})();
+const VERSION='2.42.0';
 const CAPTION_ORDER=['groq','deepgram','assemblyai','openai']; // Automatic preference: free tiers first.
 const FILTER_LEVELS={light:'highpass=f=80,afftdn=nf=-20',medium:'highpass=f=100,lowpass=f=12000,afftdn=nf=-25',strong:'highpass=f=120,lowpass=f=8000,afftdn=nf=-35',voicefocus:'highpass=f=120,lowpass=f=8000,afftdn=nf=-40,equalizer=f=3000:t=q:w=1:g=5,acompressor=threshold=-20dB:ratio=4:attack=10:release=200',ultra:'highpass=f=140,lowpass=f=7000,afftdn=nf=-45,equalizer=f=3000:t=q:w=1:g=6,acompressor=threshold=-24dB:ratio=6:attack=8:release=150'};
 const DF_LEVEL_ARGS={light:['--atten-lim-db','12'],medium:['--atten-lim-db','30'],strong:['--atten-lim-db','60','--pf'],voicefocus:['--atten-lim-db','100','--pf','--pf-beta','0.05'],ultra:['--atten-lim-db','100','--pf','--pf-beta','0.05']}; // ultra uses the server maximum; extra strength is the on-device single-pass maximum
@@ -60,7 +61,7 @@ function createApp(options={}) {
       res.set('Access-Control-Allow-Origin',req.headers.origin);res.set('Vary','Origin');
       res.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Upload-Consent');
       res.set('Access-Control-Allow-Methods','POST, GET, OPTIONS');
-      res.set('Access-Control-Expose-Headers','X-Processing-Method, X-Studio-Plan, X-Silence-Removed, X-Silence-Seconds, X-Silence-Threshold');
+      res.set('Access-Control-Expose-Headers','X-Processing-Method, X-Studio-Plan, X-Missing-Components, X-Generation-Warnings, X-Silence-Removed, X-Silence-Seconds, X-Silence-Threshold');
     }
     if(req.method==='OPTIONS') return res.sendStatus(204);
     next();
@@ -135,13 +136,13 @@ function createApp(options={}) {
       child.on('close',code=>{children.delete(child);if(code!==0)reject(new ServiceError(422,'BAD_MEDIA','Unsupported, damaged or unreadable audio/video.'));else resolve(output);});
     });
     const encode=async(input,output,args)=>{
-      await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',input,'-vn','-t','600',...args,'-y',output]);signal.throwIfAborted();
+      await run(getFfmpegPath(),['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',input,'-vn','-t','600',...args,'-y',output]);signal.throwIfAborted();
     };
     try {
       await new Promise((resolve,reject)=>upload(req,res,error=>error?reject(new ServiceError(error.code==='LIMIT_FILE_SIZE'?413:400,'UPLOAD_REJECTED','Upload rejected: '+error.code)):resolve()));
       signal.throwIfAborted();
       if(!req.file)throw new ServiceError(400,'NO_FILE','Send one media file using field name file.');
-      const info=JSON.parse(await run(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-show_streams','-show_format','-of','json',req.file.path]));
+      const info=JSON.parse(await run(getFfprobePath(),['-v','error','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-show_streams','-show_format','-of','json',req.file.path]));
       if(!info.streams?.some(s=>s.codec_type==='audio'))throw new ServiceError(422,'NO_AUDIO','This media has no readable audio track.');
       let duration=Number(info.format?.duration||info.streams.find(s=>s.codec_type==='audio')?.duration);
       if(!Number.isFinite(duration)||duration<=0)throw new ServiceError(422,'UNKNOWN_DURATION','Could not determine audio duration. Export to MP4/WAV and try again.');
@@ -159,7 +160,7 @@ function createApp(options={}) {
         // Phone recordings have noisy pauses, so the threshold escalates until
         // gaps appear (-30dB studio-quiet up to -20dB noisy background). The
         // -20dB cap protects soft speech from being cut.
-        const ff=process.env.FFMPEG_PATH||'ffmpeg';
+        const ff=getFfmpegPath();
         let silent=[],thresholdDb=-30;
         for(const db of [-30,-25,-20]){
           const out=await runStderr(ff,['-nostdin','-v','info','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',req.file.path,'-af',`silencedetect=noise=${db}dB:d=${silenceSeconds}`,'-vn','-sn','-dn','-f','null','-']);
@@ -196,7 +197,7 @@ function createApp(options={}) {
             inputs.push(`[v${i}][a${i}]`);
           });
           const fg=`${chains.join(';')};${inputs.join('')}concat=n=${kept.length}:v=1:a=1[vout][aout]`;
-          await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',req.file.path,'-filter_complex',fg,'-map','[vout]','-map','[aout]','-c:v','libx264','-preset','ultrafast','-crf','23','-c:a','aac','-b:a','128k','-movflags','+faststart','-y',output]);
+          await run(getFfmpegPath(),['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',req.file.path,'-filter_complex',fg,'-map','[vout]','-map','[aout]','-c:v','libx264','-preset','ultrafast','-crf','23','-c:a','aac','-b:a','128k','-movflags','+faststart','-y',output]);
         }else{
           const chains=[],inputs=[];
           kept.forEach(([a,b],i)=>{
@@ -204,11 +205,11 @@ function createApp(options={}) {
             inputs.push(`[a${i}]`);
           });
           const fg=`${chains.join(';')};${inputs.join('')}concat=n=${kept.length}:v=0:a=1,aresample=48000[aout]`;
-          await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',req.file.path,'-vn','-t','600','-filter_complex',fg,'-map','[aout]','-ar','48000','-ac','2','-c:a','pcm_s16le','-y',output]);
+          await run(getFfmpegPath(),['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',req.file.path,'-vn','-t','600','-filter_complex',fg,'-map','[aout]','-ar','48000','-ac','2','-c:a','pcm_s16le','-y',output]);
         }
         signal.throwIfAborted();
         const expected=kept.reduce((t,[a,b])=>t+(b-a),0);
-        const trimmed=Number(await run(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
+        const trimmed=Number(await run(getFfprobePath(),['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
         if(!Number.isFinite(trimmed)||Math.abs(trimmed-expected)>Math.max(1.0,expected*0.05))throw new ServiceError(502,'TRIM_MISMATCH','Trimmed media duration changed unexpectedly. Not applied; retain your original.');
         res.set('X-Silence-Removed',String(silent.length));
         res.set('X-Silence-Seconds',removed.toFixed(1));
@@ -223,20 +224,20 @@ function createApp(options={}) {
           const CH=5,chunks=Math.max(1,Math.ceil(duration/CH)),parts=[];
           for(let k=0;k<chunks;k++){
             const split=path.join(req.workdir,'part'+k+'.mp4');
-            await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-ss',(k*CH).toFixed(3),'-t',String(CH),'-i',req.file.path,'-c:v','libx264','-preset','ultrafast','-crf','23','-g','30','-c:a','aac','-b:a','128k','-y',split]);
+            await run(getFfmpegPath(),['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-ss',(k*CH).toFixed(3),'-t',String(CH),'-i',req.file.path,'-c:v','libx264','-preset','ultrafast','-crf','23','-g','30','-c:a','aac','-b:a','128k','-y',split]);
             signal.throwIfAborted();
             const rev=path.join(req.workdir,'rev'+k+'.mp4');
-            await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',split,'-vf','reverse','-af','areverse','-c:v','libx264','-preset','ultrafast','-crf','23','-c:a','aac','-b:a','128k','-movflags','+faststart','-y',rev]);
+            await run(getFfmpegPath(),['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS,'-i',split,'-vf','reverse','-af','areverse','-c:v','libx264','-preset','ultrafast','-crf','23','-c:a','aac','-b:a','128k','-movflags','+faststart','-y',rev]);
             signal.throwIfAborted();
             parts.unshift(rev);
           }
           fs.writeFileSync(path.join(req.workdir,'list.txt'),parts.map(p=>`file '${p.replace(/'/g,"'\\''")}'`).join('\n'));
-          await run(process.env.FFMPEG_PATH||'ffmpeg',['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS+',concat','-f','concat','-safe','0','-i',path.join(req.workdir,'list.txt'),'-c','copy','-movflags','+faststart','-y',output]);
+          await run(getFfmpegPath(),['-nostdin','-v','error','-threads','2','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS+',concat','-f','concat','-safe','0','-i',path.join(req.workdir,'list.txt'),'-c','copy','-movflags','+faststart','-y',output]);
         }else{
           await encode(req.file.path,output,['-af','areverse,aresample=48000','-ar','48000','-ac','2','-c:a','pcm_s16le']);
         }
         signal.throwIfAborted();
-        const reversed=Number(await run(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
+        const reversed=Number(await run(getFfprobePath(),['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
         if(!Number.isFinite(reversed)||Math.abs(reversed-duration)>Math.max(0.5,duration*0.01))throw new ServiceError(502,'DURATION_MISMATCH','Reversed media duration changed unexpectedly. Not applied; retain your original.');
       } else if(kind==='filter') {
         await encode(req.file.path,output,['-af',align+','+FILTER_LEVELS[level],'-ar','48000','-ac','2','-c:a','pcm_s16le']);
@@ -259,7 +260,7 @@ function createApp(options={}) {
         const found=fs.readdirSync(outdir).filter(f=>f.toLowerCase().endsWith('.wav')).map(f=>path.join(outdir,f)).sort((a,b)=>fs.statSync(b).size-fs.statSync(a).size);
         if(!found.length) throw new ServiceError(502,'DENOISE_FAILED','DeepFilterNet produced no audio. Your original media is unchanged.');
         await encode(found[0],output,['-ar','48000','-ac','2','-c:a','pcm_s16le']);
-        const denoised=Number(await run(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
+        const denoised=Number(await run(getFfprobePath(),['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
         if(!Number.isFinite(denoised)||Math.abs(denoised-duration)>Math.max(0.5,duration*0.01))throw new ServiceError(502,'DURATION_MISMATCH','Denoised audio duration changed unexpectedly. Not applied; retain your original.');
       } else {
         const speech=path.join(req.workdir,'speech.mp3');
@@ -274,7 +275,7 @@ function createApp(options={}) {
         const isolated=path.join(req.workdir,'isolated-audio');fs.writeFileSync(isolated,audio);
         // Decode provider output to a known format and reject gross timing drift.
         await encode(isolated,output,['-ar','48000','-ac','2','-c:a','pcm_s16le']);
-        const processed=Number(await run(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
+        const processed=Number(await run(getFfprobePath(),['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
         if(!Number.isFinite(processed)||Math.abs(processed-duration)>Math.max(0.5,duration*0.01))throw new ServiceError(502,'DURATION_MISMATCH','Isolated audio duration changed unexpectedly. Not applied; retain your original.');
       }
       signal.throwIfAborted();
@@ -364,8 +365,8 @@ function createApp(options={}) {
 
         // Google Flow–style Audio-Visual Mastering:
         // Generate synchronized scene Foley/SFX + background music + multilingual dialogue/voice and master into a single H.264/AAC MP4.
-        const ff=process.env.FFMPEG_PATH||'ffmpeg';
-        const fp=process.env.FFPROBE_PATH||'ffprobe';
+        const ff=getFfmpegPath();
+        const fp=getFfprobePath();
         const rawVidPath=path.join(workdir,'raw.mp4');
         fs.writeFileSync(rawVidPath,result.bytes);
         let clipDur=Number((await runBin(fp,['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',rawVidPath]).catch(()=>''))||0);
@@ -373,82 +374,116 @@ function createApp(options={}) {
 
         const methods=[result.provider||'AI-Video'];
         const audioStems=[];
+        const genWarnings=[];
+        const missingComponents=[];
 
         // 1) Synchronized Scene Sound Effects (MMAudio / HunyuanVideo-Foley / Stable Audio Open)
-        if(wantSceneAudio&&providers.generateVideoFoley) {
-          try {
-            const sfxRes=await providers.generateVideoFoley({
-              videoBytes:result.bytes,
-              prompt:String(body.sfxPrompt||body.prompt||'realistic ambient scene sound effects').slice(0,500),
-              duration:clipDur,
-              model:body.sfxModel||'auto',
-            },signal);
-            signal.throwIfAborted();
-            if(sfxRes?.bytes?.length>100) {
-              const sfxRaw=path.join(workdir,sfxRes.kind==='video-with-audio'?'foley-vid.mp4':'foley-raw.audio');
-              const sfxWav=path.join(workdir,'sfx.wav');
-              fs.writeFileSync(sfxRaw,sfxRes.bytes);
-              await runBin(ff,['-nostdin','-v','error','-i',sfxRaw,'-vn','-ac','2','-ar','48000','-t',clipDur.toFixed(3),'-y',sfxWav]);
-              audioStems.push({path:sfxWav,gain:wantNarration?0.55:0.85});
-              methods.push(sfxRes.provider||'Scene-SFX');
+        if(wantSceneAudio) {
+          if(!providers.generateVideoFoley) {
+            missingComponents.push('sfx');
+            genWarnings.push('Sound effects service is not configured.');
+          } else {
+            try {
+              const sfxRes=await providers.generateVideoFoley({
+                videoBytes:result.bytes,
+                prompt:String(body.sfxPrompt||body.prompt||'realistic ambient scene sound effects').slice(0,500),
+                duration:clipDur,
+                model:body.sfxModel||'auto',
+              },signal);
+              signal.throwIfAborted();
+              if(sfxRes?.bytes?.length>100) {
+                const sfxRaw=path.join(workdir,sfxRes.kind==='video-with-audio'?'foley-vid.mp4':'foley-raw.audio');
+                const sfxWav=path.join(workdir,'sfx.wav');
+                fs.writeFileSync(sfxRaw,sfxRes.bytes);
+                await runBin(ff,['-nostdin','-v','error','-i',sfxRaw,'-vn','-ac','2','-ar','48000','-t',clipDur.toFixed(3),'-y',sfxWav]);
+                audioStems.push({path:sfxWav,gain:wantNarration?0.55:0.85});
+                methods.push(sfxRes.provider||'Scene-SFX');
+              } else {
+                missingComponents.push('sfx');
+                genWarnings.push('Sound effects returned empty audio.');
+              }
+            } catch(sfxErr) {
+              if(signal.aborted) throw sfxErr;
+              missingComponents.push('sfx');
+              genWarnings.push(`Sound effects failed (${sfxErr?.message||'unavailable'}).`);
             }
-          } catch(sfxErr) {
-            if(signal.aborted) throw sfxErr;
           }
         }
 
         // 2) Background Music Bed (Stable Audio Open / ACE-Step / MusicGen)
-        if(wantMusic&&providers.generateMusic) {
-          try {
-            const musRes=await providers.generateMusic({
-              prompt:String(body.musicPrompt||`cinematic soundtrack matching scene: ${body.prompt}`).slice(0,500),
-              duration:Math.ceil(clipDur)+2,
-              model:body.musicModel||'auto',
-            },signal);
-            signal.throwIfAborted();
-            if(musRes?.bytes?.length>100) {
-              const musRaw=path.join(workdir,'music-raw.audio');
-              const musWav=path.join(workdir,'music.wav');
-              fs.writeFileSync(musRaw,musRes.bytes);
-              await runBin(ff,['-nostdin','-v','error','-i',musRaw,'-vn','-ac','2','-ar','48000','-t',clipDur.toFixed(3),'-y',musWav]);
-              audioStems.push({path:musWav,gain:wantNarration?0.26:0.48});
-              methods.push(musRes.provider||'AI-Music');
+        if(wantMusic) {
+          if(!providers.generateMusic) {
+            missingComponents.push('music');
+            genWarnings.push('Music service is not configured.');
+          } else {
+            try {
+              const musRes=await providers.generateMusic({
+                prompt:String(body.musicPrompt||`cinematic soundtrack matching scene: ${body.prompt}`).slice(0,500),
+                duration:Math.ceil(clipDur)+2,
+                model:body.musicModel||'auto',
+              },signal);
+              signal.throwIfAborted();
+              if(musRes?.bytes?.length>100) {
+                const musRaw=path.join(workdir,'music-raw.audio');
+                const musWav=path.join(workdir,'music.wav');
+                fs.writeFileSync(musRaw,musRes.bytes);
+                await runBin(ff,['-nostdin','-v','error','-i',musRaw,'-vn','-ac','2','-ar','48000','-t',clipDur.toFixed(3),'-y',musWav]);
+                audioStems.push({path:musWav,gain:wantNarration?0.26:0.48});
+                methods.push(musRes.provider||'AI-Music');
+              } else {
+                missingComponents.push('music');
+                genWarnings.push('Background music returned empty audio.');
+              }
+            } catch(musErr) {
+              if(signal.aborted) throw musErr;
+              missingComponents.push('music');
+              genWarnings.push(`Background music failed (${musErr?.message||'unavailable'}).`);
             }
-          } catch(musErr) {
-            if(signal.aborted) throw musErr;
           }
         }
 
         // 3) Multilingual Neural Voice / Dialogue
         let finalDur=clipDur;
-        if(wantNarration&&providers.synthesizeSpeech) {
-          try {
-            const ttsRes=await providers.synthesizeSpeech({
-              text:String(body.narrationText).trim(),
-              language:body.voiceLanguage||'en',
-              gender:body.voiceGender||'female',
-              style:body.voiceStyle||'auto',
-              model:body.ttsModel||'auto',
-            },signal);
-            signal.throwIfAborted();
-            if(ttsRes?.bytes?.length>100) {
-              const voRaw=path.join(workdir,'vo.mp3');
-              const voWav=path.join(workdir,'vo.wav');
-              fs.writeFileSync(voRaw,ttsRes.bytes);
-              await runBin(ff,['-nostdin','-v','error','-i',voRaw,'-vn','-ac','2','-ar','48000','-y',voWav]);
-              const voDur=Number((await runBin(fp,['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',voWav]).catch(()=>''))||0);
-              if(Number.isFinite(voDur)&&voDur>finalDur) finalDur=Math.min(20,voDur+0.15);
-              audioStems.push({path:voWav,gain:1.0});
-              methods.push(ttsRes.provider||'Neural-TTS');
+        if(wantNarration) {
+          if(!providers.synthesizeSpeech) {
+            missingComponents.push('narration');
+            genWarnings.push('Voice narration service is not configured.');
+          } else {
+            try {
+              const ttsRes=await providers.synthesizeSpeech({
+                text:String(body.narrationText).trim(),
+                language:body.voiceLanguage||'en',
+                gender:body.voiceGender||'female',
+                style:body.voiceStyle||'auto',
+                model:body.ttsModel||'auto',
+              },signal);
+              signal.throwIfAborted();
+              if(ttsRes?.bytes?.length>100) {
+                const voRaw=path.join(workdir,'vo.mp3');
+                const voWav=path.join(workdir,'vo.wav');
+                fs.writeFileSync(voRaw,ttsRes.bytes);
+                await runBin(ff,['-nostdin','-v','error','-i',voRaw,'-vn','-ac','2','-ar','48000','-y',voWav]);
+                const voDur=Number((await runBin(fp,['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',voWav]).catch(()=>''))||0);
+                if(Number.isFinite(voDur)&&voDur>finalDur) finalDur=Math.min(20,voDur+0.15);
+                audioStems.push({path:voWav,gain:1.0});
+                methods.push(ttsRes.provider||'Neural-TTS');
+              } else {
+                missingComponents.push('narration');
+                genWarnings.push('Voice narration returned empty audio.');
+              }
+            } catch(voErr) {
+              if(signal.aborted) throw voErr;
+              missingComponents.push('narration');
+              genWarnings.push(`Voice narration failed (${voErr?.message||'unavailable'}).`);
             }
-          } catch(voErr) {
-            if(signal.aborted) throw voErr;
           }
         }
 
         if(!audioStems.length) {
           res.set('Content-Type',result.mime||'video/mp4');
           res.set('X-Processing-Method',methods.join(' + '));
+          if(missingComponents.length) res.set('X-Missing-Components',missingComponents.join(','));
+          if(genWarnings.length) res.set('X-Generation-Warnings',Buffer.from(JSON.stringify(genWarnings),'utf8').toString('base64'));
           res.send(result.bytes);
           cleanup();return;
         }
@@ -505,6 +540,8 @@ function createApp(options={}) {
         const masteredBytes=fs.readFileSync(masteredPath);
         res.set('Content-Type','video/mp4');
         res.set('X-Processing-Method',methods.join(' + '));
+        if(missingComponents.length) res.set('X-Missing-Components',missingComponents.join(','));
+        if(genWarnings.length) res.set('X-Generation-Warnings',Buffer.from(JSON.stringify(genWarnings),'utf8').toString('base64'));
         res.send(masteredBytes);
         cleanup();return;
       }
@@ -537,7 +574,7 @@ function createApp(options={}) {
         },signal);
         signal.throwIfAborted();
         if(result.kind==='video-with-audio') {
-          const ff=process.env.FFMPEG_PATH||'ffmpeg';
+          const ff=getFfmpegPath();
           const vIn=path.join(workdir,'foley.mp4');
           const aOut=path.join(workdir,'foley.wav');
           fs.writeFileSync(vIn,result.bytes);
@@ -617,10 +654,13 @@ function createApp(options={}) {
           musicRequested:result.analysis.musicRequested,
           sfxRequested:result.analysis.sfxRequested,
           providersUsed:result.providersUsed,
+          missingComponents:result.missingComponents||[],
+          warnings:result.warnings||[],
         }),'utf8').toString('base64');
         res.set('Content-Type','video/mp4');
         res.set('X-Processing-Method',result.providersUsed.join(' + ')||'AI-Studio');
         res.set('X-Studio-Plan',planHeader);
+        if(result.missingComponents?.length) res.set('X-Missing-Components',result.missingComponents.join(','));
         res.send(result.bytes);
         cleanup();return;
       }
@@ -680,6 +720,8 @@ function createApp(options={}) {
       sceneCache,
       completedSceneNumbers:[...sceneCache.keys()].map(i=>i+1),
       providersUsed:[],
+      missingComponents:[],
+      warnings:[],
       error:null,
       videoBytes:null,
       narrationBytes:null,
@@ -742,12 +784,14 @@ function createApp(options={}) {
         jobState.sfxMime=out.sfxMime;
         jobState.durationSec=out.durationSec;
         jobState.providersUsed=out.providersUsed;
+        jobState.missingComponents=out.missingComponents||[];
+        jobState.warnings=out.warnings||[];
         jobState.analysis=out.analysis;
         jobState.plan=out.plan;
         jobState.sceneCount=out.plan.scenes.length;
         jobState.completedSceneNumbers=[...sceneCache.keys()].map(i=>i+1);
         jobState.stage='ready';
-        jobState.stageLabel='Completed';
+        jobState.stageLabel=(out.missingComponents&&out.missingComponents.length)?'Completed with warnings':'Completed';
         jobState.status='completed';
       } catch(err) {
         clearTimeout(timer);
@@ -779,6 +823,8 @@ function createApp(options={}) {
       completedSceneNumbers:st.completedSceneNumbers||[],
       durationSec:st.durationSec,
       providersUsed:st.providersUsed,
+      missingComponents:st.missingComponents||[],
+      warnings:st.warnings||[],
       error:st.error,
       hasNarrationAudio:Boolean(st.narrationBytes),
       hasMusicAudio:Boolean(st.musicBytes),

@@ -262,3 +262,17 @@ test('contiguous split segments coalesce in ranges() so playback/export never pa
   assert.equal(inBlock[10], 0);
   assert.equal(inBlock[9], 1);
 });
+
+test('captionScriptMismatch allows bilingual Indic/CJK + English loanword transcripts while catching wrong-script outputs', () => {
+  const {captionScriptMismatch} = require('../web/core');
+  // Pure Telugu -> no mismatch
+  assert.equal(captionScriptMismatch([{text: 'నమస్కారం ఈ రోజు వీడియో ఎడిటింగ్ నేర్చుకుందాం'}], 'te'), '');
+  // Bilingual Telugu + English loanwords ("VoiceCut Studio", "YouTube") -> must NOT warn!
+  assert.equal(captionScriptMismatch([{text: 'ఈ రోజు VoiceCut Studio లో YouTube వీడియో ఎలా చేయాలో చూద్దాం'}], 'te'), '');
+  // Bilingual Hindi + English -> must NOT warn!
+  assert.equal(captionScriptMismatch([{text: 'आज हम AI Video Studio का उपयोग करेंगे'}], 'hi'), '');
+  // Pure English returned when Telugu was requested -> MUST warn!
+  assert.equal(captionScriptMismatch([{text: 'Hello today we will learn video editing in English only'}], 'te'), 'latin');
+  // Devanagari returned when Telugu was requested -> MUST warn!
+  assert.equal(captionScriptMismatch([{text: 'नमस्ते आज हम वीडियो एडिटिंग सीखेंगे'}], 'te'), 'dev');
+});
