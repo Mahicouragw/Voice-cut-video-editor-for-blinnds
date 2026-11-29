@@ -171,7 +171,15 @@
       motion = 'zoomIn',
       showWaveform = false,
       onProgress = null,
+      isCancelled = null,
     } = options || {};
+
+    const checkCancelled = () => {
+      if (typeof isCancelled === 'function' && isCancelled()) {
+        throw new Error('Cancelled');
+      }
+    };
+    checkCancelled();
 
     const dims = dimensionsForAspect(aspectRatio);
     const totalSec = Math.max(1, Math.min(600, Number(durationSec) || (audioBuffer ? audioBuffer.duration : 6)));
@@ -193,6 +201,22 @@
       const copyLen = Math.min(totalAudioFrames, src0.length);
       ch0.set(src0.subarray(0, copyLen));
       ch1.set(src1.subarray(0, copyLen));
+      // Peak protection: only attenuate if input exceeds 0.99 FS so untouched
+      // audio retains bit-accurate gain while hot inputs never crackle/clip.
+      let peak = 0;
+      for (let i = 0; i < copyLen; i++) {
+        const a0 = Math.abs(ch0[i]);
+        const a1 = Math.abs(ch1[i]);
+        if (a0 > peak) peak = a0;
+        if (a1 > peak) peak = a1;
+      }
+      if (peak > 0.99) {
+        const scale = 0.98 / peak;
+        for (let i = 0; i < copyLen; i++) {
+          ch0[i] *= scale;
+          ch1[i] *= scale;
+        }
+      }
     }
 
     const canWebCodecs = typeof root.VideoEncoder === 'function' &&
@@ -214,101 +238,129 @@
         if (sup.supported) { aCodec = cand; break; }
       }
       if (vSup.supported && aCodec) {
-        const mux = new root.VoiceCutMuxer.WCMuxer({ fragmentUs: 1000000 });
-        const parts = [];
-        const drain = () => { for (const b of mux.takeBoxes()) parts.push(b); };
-        let pendingV = null;
-        const venc = new root.VideoEncoder({
-          output: (chunk, meta) => {
-            if (meta?.decoderConfig?.description && !mux.videoCfg) {
-              mux.setVideoConfig(dims.width, dims.height, new Uint8Array(meta.decoderConfig.description));
-            }
-            const data = new Uint8Array(chunk.byteLength);
-            chunk.copyTo(data);
-            const cur = { ts: chunk.timestamp, key: chunk.type === 'key', data };
-            if (pendingV) {
-              mux.addVideoSample(pendingV.ts, Math.max(1, cur.ts - pendingV.ts), pendingV.key, pendingV.data);
-              drain();
-            }
-            pendingV = cur;
-          },
-          error: (e) => { throw e; },
-        });
-        venc.configure({ codec: vCodec, width: dims.width, height: dims.height, bitrate: 4500000, framerate: fps, avc: { format: 'avc' } });
+        try {
+          const mux = new root.VoiceCutMuxer.WCMuxer({ fragmentUs: 1000000 });
+          const parts = [];
+          const drain = () => { for (const b of mux.takeBoxes()) parts.push(b); };
+          let pendingV = null;
+          let encoderError = null;
+          const venc = new root.VideoEncoder({
+            output: (chunk, meta) => {
+              try {
+                if (meta?.decoderConfig?.description && !mux.videoCfg) {
+                  mux.setVideoConfig(dims.width, dims.height, new Uint8Array(meta.decoderConfig.description));
+                }
+                const data = new Uint8Array(chunk.byteLength);
+                chunk.copyTo(data);
+                const cur = { ts: chunk.timestamp, key: chunk.type === 'key', data };
+                if (pendingV) {
+                  mux.addVideoSample(pendingV.ts, Math.max(1, cur.ts - pendingV.ts), pendingV.key, pendingV.data);
+                  drain();
+                }
+                pendingV = cur;
+              } catch (err) {
+                encoderError = encoderError || err;
+              }
+            },
+            error: (e) => { encoderError = encoderError || (e instanceof Error ? e : new Error(String(e?.message || e || 'Video encoder failed'))); },
+          });
+          venc.configure({ codec: vCodec, width: dims.width, height: dims.height, bitrate: 4500000, framerate: fps, avc: { format: 'avc' } });
 
-        const aenc = new root.AudioEncoder({
-          output: (chunk, meta) => {
-            if (!mux.audioCfg) {
-              const desc = meta?.decoderConfig?.description;
-              mux.setAudioConfig({
-                codec: aCodec === 'mp4a.40.2' ? 'aac' : 'opus',
-                sampleRate, channels: 2, bitrate: 128000,
-                asc: desc ? new Uint8Array(desc) : null,
+          const aenc = new root.AudioEncoder({
+            output: (chunk, meta) => {
+              try {
+                if (!mux.audioCfg) {
+                  const desc = meta?.decoderConfig?.description;
+                  mux.setAudioConfig({
+                    codec: aCodec === 'mp4a.40.2' ? 'aac' : 'opus',
+                    sampleRate, channels: 2, bitrate: 128000,
+                    asc: desc ? new Uint8Array(desc) : null,
+                  });
+                }
+                const data = new Uint8Array(chunk.byteLength);
+                chunk.copyTo(data);
+                mux.addAudioSample(chunk.timestamp, chunk.duration || Math.round(1024 / sampleRate * 1000000), data);
+                drain();
+              } catch (err) {
+                encoderError = encoderError || err;
+              }
+            },
+            error: (e) => { encoderError = encoderError || (e instanceof Error ? e : new Error(String(e?.message || e || 'Audio encoder failed'))); },
+          });
+          aenc.configure({ codec: aCodec, sampleRate, numberOfChannels: 2, bitrate: 128000 });
+
+          try {
+            for (let fi = 0; fi < totalFrames; fi++) {
+              checkCancelled();
+              if (encoderError) throw encoderError;
+              const t = fi / fps;
+              const img = images.length ? images[Math.min(images.length - 1, Math.floor((fi / totalFrames) * images.length))] : null;
+              const segProgress = images.length > 1
+                ? ((fi / totalFrames) * images.length) % 1
+                : fi / Math.max(1, totalFrames - 1);
+              const waveStart = Math.floor(t * sampleRate);
+              const waveSlice = showWaveform ? ch0.subarray(waveStart, Math.min(ch0.length, waveStart + Math.floor(sampleRate / fps))) : null;
+              const cap = cues.length && root.VoiceCutCaptions?.active ? root.VoiceCutCaptions.active(cues, t) : '';
+              const motions = ['zoomIn', 'zoomOut', 'panRight'];
+              const curMotion = motion === 'auto' ? motions[Math.floor((fi / totalFrames) * images.length) % motions.length] : motion;
+
+              drawStudioFrame(ctx, dims.width, dims.height, {
+                image: img, progress: segProgress, motion: curMotion,
+                title, subtitle, waveform: waveSlice, captionText: cap,
               });
+              const vf = new root.VideoFrame(canvas, { timestamp: fi * frameUs, duration: frameUs });
+              try {
+                venc.encode(vf, { keyFrame: fi % fps === 0 });
+              } finally {
+                vf.close();
+              }
+              if (venc.encodeQueueSize > 30) await new Promise(r => setTimeout(r, 0));
+              if (typeof onProgress === 'function' && (fi % 6 === 0 || fi === totalFrames - 1)) {
+                onProgress(Math.round(((fi + 1) / totalFrames) * 85));
+              }
             }
-            const data = new Uint8Array(chunk.byteLength);
-            chunk.copyTo(data);
-            mux.addAudioSample(chunk.timestamp, chunk.duration || Math.round(1024 / sampleRate * 1000000), data);
-            drain();
-          },
-          error: (e) => { throw e; },
-        });
-        aenc.configure({ codec: aCodec, sampleRate, numberOfChannels: 2, bitrate: 128000 });
 
-        for (let fi = 0; fi < totalFrames; fi++) {
-          const t = fi / fps;
-          const img = images.length ? images[Math.min(images.length - 1, Math.floor((fi / totalFrames) * images.length))] : null;
-          const segProgress = images.length > 1
-            ? ((fi / totalFrames) * images.length) % 1
-            : fi / Math.max(1, totalFrames - 1);
-          const waveStart = Math.floor(t * sampleRate);
-          const waveSlice = showWaveform ? ch0.subarray(waveStart, Math.min(ch0.length, waveStart + Math.floor(sampleRate / fps))) : null;
-          const cap = cues.length && root.VoiceCutCaptions?.active ? root.VoiceCutCaptions.active(cues, t) : '';
-          const motions = ['zoomIn', 'zoomOut', 'panRight'];
-          const curMotion = motion === 'auto' ? motions[Math.floor((fi / totalFrames) * images.length) % motions.length] : motion;
+            const BLOCK = 1024;
+            for (let off = 0, b = 0; off < totalAudioFrames; off += BLOCK, b++) {
+              checkCancelled();
+              if (encoderError) throw encoderError;
+              const buf = new Float32Array(BLOCK * 2);
+              const take = Math.min(BLOCK, totalAudioFrames - off);
+              buf.set(ch0.subarray(off, off + take), 0);
+              buf.set(ch1.subarray(off, off + take), BLOCK);
+              const ad = new root.AudioData({
+                format: 'f32-planar', sampleRate, numberOfFrames: BLOCK,
+                numberOfChannels: 2, timestamp: Math.round((b * BLOCK * 1000000) / sampleRate), data: buf.buffer,
+              });
+              try {
+                aenc.encode(ad);
+              } finally {
+                ad.close();
+              }
+              if (aenc.encodeQueueSize > 60) await new Promise(r => setTimeout(r, 0));
+            }
 
-          drawStudioFrame(ctx, dims.width, dims.height, {
-            image: img, progress: segProgress, motion: curMotion,
-            title, subtitle, waveform: waveSlice, captionText: cap,
-          });
-          const vf = new root.VideoFrame(canvas, { timestamp: fi * frameUs, duration: frameUs });
-          venc.encode(vf, { keyFrame: fi % fps === 0 });
-          vf.close();
-          if (venc.encodeQueueSize > 30) await new Promise(r => setTimeout(r, 0));
-          if (typeof onProgress === 'function' && (fi % 6 === 0 || fi === totalFrames - 1)) {
-            onProgress(Math.round(((fi + 1) / totalFrames) * 85));
+            await venc.flush();
+            await aenc.flush();
+            if (encoderError) throw encoderError;
+          } finally {
+            try { if (venc.state !== 'closed') venc.close(); } catch {}
+            try { if (aenc.state !== 'closed') aenc.close(); } catch {}
           }
+          if (pendingV) {
+            mux.addVideoSample(pendingV.ts, frameUs, pendingV.key, pendingV.data);
+            pendingV = null;
+          }
+          drain();
+          for (const bx of mux.finish()) parts.push(bx);
+          const moov = parts.find(b => b.length > 8 && b[4] === 0x6d && b[5] === 0x6f && b[6] === 0x6f && b[7] === 0x76);
+          if (moov) root.VoiceCutMuxer.patchMoovDurations(moov, mux.totalDurations());
+          if (typeof onProgress === 'function') onProgress(100);
+          return new Blob(parts, { type: 'video/mp4' });
+        } catch (wcErr) {
+          if (wcErr?.message === 'Cancelled') throw wcErr;
+          // Fall through cleanly to MediaRecorder if WebCodecs fails at runtime
         }
-
-        const BLOCK = 1024;
-        for (let off = 0, b = 0; off < totalAudioFrames; off += BLOCK, b++) {
-          const buf = new Float32Array(BLOCK * 2);
-          const take = Math.min(BLOCK, totalAudioFrames - off);
-          buf.set(ch0.subarray(off, off + take), 0);
-          buf.set(ch1.subarray(off, off + take), BLOCK);
-          const ad = new root.AudioData({
-            format: 'f32-planar', sampleRate, numberOfFrames: BLOCK,
-            numberOfChannels: 2, timestamp: Math.round((b * BLOCK * 1000000) / sampleRate), data: buf.buffer,
-          });
-          aenc.encode(ad);
-          ad.close();
-          if (aenc.encodeQueueSize > 60) await new Promise(r => setTimeout(r, 0));
-        }
-
-        await venc.flush();
-        await aenc.flush();
-        venc.close();
-        aenc.close();
-        if (pendingV) {
-          mux.addVideoSample(pendingV.ts, frameUs, pendingV.key, pendingV.data);
-          pendingV = null;
-        }
-        drain();
-        for (const bx of mux.finish()) parts.push(bx);
-        const moov = parts.find(b => b.length > 8 && b[4] === 0x6d && b[5] === 0x6f && b[6] === 0x6f && b[7] === 0x76);
-        if (moov) root.VoiceCutMuxer.patchMoovDurations(moov, mux.totalDurations());
-        if (typeof onProgress === 'function') onProgress(100);
-        return new Blob(parts, { type: 'video/mp4' });
       }
     }
 
@@ -326,24 +378,37 @@
     const mime = root.MediaRecorder?.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
     const rec = new root.MediaRecorder(stream, { mimeType: mime });
     const chunks = [];
+    let recErr = null;
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    rec.onerror = e => { recErr = e?.error || new Error('MediaRecorder failed.'); };
     const stopped = new Promise(res => { rec.onstop = res; });
     rec.start(250);
     if (srcNode) srcNode.start(0);
     const startWall = performance.now();
-    while ((performance.now() - startWall) / 1000 < totalSec) {
-      const elapsed = (performance.now() - startWall) / 1000;
-      const p = Math.min(1, elapsed / totalSec);
-      const img = images.length ? images[Math.min(images.length - 1, Math.floor(p * images.length))] : null;
-      const cap = cues.length && root.VoiceCutCaptions?.active ? root.VoiceCutCaptions.active(cues, elapsed) : '';
-      drawStudioFrame(ctx, dims.width, dims.height, { image: img, progress: p, motion, title, subtitle, captionText: cap });
-      if (typeof onProgress === 'function') onProgress(Math.min(99, Math.round(p * 100)));
-      await new Promise(r => setTimeout(r, Math.round(1000 / fps)));
+    try {
+      while ((performance.now() - startWall) / 1000 < totalSec) {
+        checkCancelled();
+        if (recErr) throw recErr;
+        const elapsed = (performance.now() - startWall) / 1000;
+        const p = Math.min(1, elapsed / totalSec);
+        const img = images.length ? images[Math.min(images.length - 1, Math.floor(p * images.length))] : null;
+        const waveStart = Math.floor(elapsed * sampleRate);
+        const waveSlice = showWaveform ? ch0.subarray(waveStart, Math.min(ch0.length, waveStart + Math.floor(sampleRate / fps))) : null;
+        const cap = cues.length && root.VoiceCutCaptions?.active ? root.VoiceCutCaptions.active(cues, elapsed) : '';
+        drawStudioFrame(ctx, dims.width, dims.height, {
+          image: img, progress: p, motion, title, subtitle, waveform: waveSlice, captionText: cap,
+        });
+        if (typeof onProgress === 'function') onProgress(Math.min(99, Math.round(p * 100)));
+        await new Promise(r => setTimeout(r, Math.round(1000 / fps)));
+      }
+      if (rec.state !== 'inactive') rec.stop();
+      await stopped;
+    } finally {
+      try { if (rec.state !== 'inactive') rec.stop(); } catch {}
+      stream.getTracks().forEach(t => t.stop());
+      if (actx) actx.close().catch(() => {});
     }
-    rec.stop();
-    await stopped;
-    stream.getTracks().forEach(t => t.stop());
-    if (actx) actx.close().catch(() => {});
+    if (recErr) throw recErr;
     if (typeof onProgress === 'function') onProgress(100);
     return new Blob(chunks, { type: rec.mimeType || 'video/webm' });
   }
@@ -431,28 +496,38 @@
   function splitVisualBeatsClient(visualText, targetCount) {
     const clean = String(visualText || '').replace(/\s+/g, ' ').trim();
     if (!clean || targetCount <= 1) return [clean];
-    const sentences = clean.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+    const sentences = clean
+      .split(/(?<=[.!?])\s+|,\s*(?=(?:camera\s+(?:smoothly|slowly|gently|sweeping)|panning\s+across|gliding\s+(?:forward|across|through)|transition(?:ing)?\s+(?:smoothly\s+)?(?:to|into)|then\s+revealing|revealing\s+(?:an?|the))\b)/i)
+      .map(s => s.trim())
+      .filter(Boolean);
     const styleDirectives = [];
     const actionSentences = [];
     for (const s of sentences) {
       if (/^(use\s+realistic\s+lighting|maintain\s+consistent|keep\s+the\s+camera\s+style|cinematic\s+quality|8k|photorealistic)/i.test(s)) styleDirectives.push(s);
       else actionSentences.push(s);
     }
-    const usable = actionSentences.length ? actionSentences : sentences;
+    const rawUsable = actionSentences.length ? actionSentences : sentences;
+    const usable = [...rawUsable];
+    let worldAnchor = '';
+    if (usable.length > targetCount && /^(?:set\s+in|in\s+a|located\s+in)\b/i.test(usable[0]) && usable[0].length < 85) {
+      worldAnchor = usable[0].replace(/[.]+$/, '');
+      usable[1] = `${usable[1]} (${worldAnchor})`;
+      usable.shift();
+    }
     if (usable.length <= 1) return Array.from({ length: targetCount }, () => clean);
     const transIdx = usable.findIndex((s, idx) => idx > 0 && /^(transition\s+(?:smoothly\s+)?to|cut\s+to|next\s+show|then\s+transition\s+to|finally\s+show|end\s+with)\b/i.test(s));
     if (targetCount === 2 && transIdx > 0) {
       const suffix = styleDirectives.length ? ' ' + styleDirectives.join(' ') : '';
       return [
         usable.slice(0, transIdx).join(' ') + suffix,
-        `${usable.slice(transIdx).join(' ')} Context: ${usable[0]}${suffix}`,
+        `${usable.slice(transIdx).join(' ')} Context: ${worldAnchor || usable[0]}${suffix}`,
       ];
     }
     return Array.from({ length: targetCount }, (_, i) => {
       const start = Math.floor((i * usable.length) / targetCount);
       const end = Math.max(start + 1, Math.floor(((i + 1) * usable.length) / targetCount));
       const chunk = usable.slice(start, end).join(' ');
-      const withAnchor = i > 0 && start > 0 ? `${chunk} Visual world: ${usable[0]}` : chunk;
+      const withAnchor = i > 0 && start > 0 ? `${chunk}. Visual world: ${worldAnchor || usable[0].slice(0, 90)}` : chunk;
       const suffix = styleDirectives.length ? ' ' + styleDirectives.join(' ') : '';
       return (withAnchor + suffix).trim();
     });
@@ -611,10 +686,19 @@
       }
     }
 
-    const idealClipSec = dur <= 10 ? dur : 8;
-    const sceneCount = mode === 'image-to-video' && dur <= 12 && !/\b(multiple\s+scenes|next\s+scene|sequence)\b/i.test(text)
-      ? 1
-      : Math.max(1, Math.min(12, Math.ceil(dur / idealClipSec)));
+    let sceneCount;
+    if (mode === 'image-to-video' && dur <= 10 && !/\b(multiple\s+scenes|next\s+scene|sequence|panning\s+across)\b/i.test(text)) {
+      sceneCount = 1;
+    } else if (dur >= 12 && dur <= 18) {
+      const explicitTwoStage = /(?<=[.!?])\s*(?:transition\s+(?:smoothly\s+)?to|cut\s+to|next\s+show)\b/i.test(cleanSubject) && !/,\s*(?:camera\s+smoothly|panning\s+across|transitioning\s+into)\b/i.test(cleanSubject);
+      const clauseParts = cleanSubject
+        .split(/(?<=[.!?])\s+|,\s*(?=(?:camera\s+(?:smoothly|slowly|gently|sweeping)|panning|gliding|transition(?:ing)?|then\s+(?:reveal|show|pan|cut|glide)|revealing)\b)/i)
+        .filter(s => s.trim().length > 10);
+      sceneCount = explicitTwoStage ? 2 : (clauseParts.length >= 3 ? 3 : 2);
+    } else {
+      const idealClipSec = dur <= 8 ? dur : 7.5;
+      sceneCount = Math.max(1, Math.min(12, Math.ceil(dur / idealClipSec)));
+    }
     const perSceneSec = Number((dur / sceneCount).toFixed(2));
     const cameraArcs = [
       'establishing wide cinematic shot, smooth push-in camera motion',

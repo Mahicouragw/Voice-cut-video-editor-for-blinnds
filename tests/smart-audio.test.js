@@ -15,13 +15,47 @@ test('voice curve marks speech active and silence quiet', () => {
   assert.equal(voiceActiveAt(null, 1), false);
 });
 
-test('music gain dips under voice and rises in silence by the ducking level', () => {
+test('voice curve ignores quiet room hiss, low rumble, high-frequency whine, and isolated claps', () => {
+  const sr = 16000, len = sr * 4;
+  // 1. Quiet steady room hiss (~ -60 dBFS) -> must NOT trigger speech anywhere
+  const hiss = new Float32Array(len);
+  let seed = 42;
+  for (let i = 0; i < len; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    hiss[i] = ((seed / 0xffffffff) * 2 - 1) * 0.0008;
+  }
+  const hissCurve = computeVoiceCurve(hiss, sr);
+  assert.equal(hissCurve.frames.some(v => v === 1), false, 'quiet room hiss must never trigger speech ducking');
+
+  // 2. 30 Hz sub-bass rumble -> rejected by 100 Hz high-pass + ZCR floor
+  const rumble = new Float32Array(len);
+  for (let i = 0; i < len; i++) rumble[i] = 0.08 * Math.sin(2 * Math.PI * 25 * i / sr);
+  const rumbleCurve = computeVoiceCurve(rumble, sr);
+  assert.equal(rumbleCurve.frames.some(v => v === 1), false, 'sub-bass rumble must not trigger speech');
+
+  // 3. 5500 Hz ultrasonic/electronic whine -> rejected by upper speech ZCR gate
+  const whine = new Float32Array(len);
+  for (let i = 0; i < len; i++) whine[i] = 0.25 * Math.sin(2 * Math.PI * 5500 * i / sr);
+  const whineCurve = computeVoiceCurve(whine, sr);
+  assert.equal(whineCurve.frames.some(v => v === 1), false, 'high-frequency whine must not trigger speech');
+
+  // 4. Single <80ms isolated transient clap in silence -> rejected by 2-frame debounce
+  const clap = new Float32Array(len);
+  for (let i = Math.floor(sr * 1.02); i < Math.floor(sr * 1.07); i++) {
+    clap[i] = 0.6 * Math.sin(2 * Math.PI * 300 * i / sr);
+  }
+  const clapCurve = computeVoiceCurve(clap, sr);
+  assert.equal(clapCurve.frames.some(v => v === 1), false, 'isolated 50ms transient clap must not trigger speech');
+});
+
+test('music gain dips under voice and restores cleanly to user volume (never over-boosts) in silence or when off', () => {
   assert.equal(duckedGain(100, 30, true, true), 0.7);
-  assert.ok(Math.abs(duckedGain(100, 30, false, true) - 1.3) < 1e-9);
+  assert.equal(duckedGain(100, 30, false, true), 1.0);
   assert.equal(duckedGain(20, 50, true, true), 0.1);
-  assert.ok(Math.abs(duckedGain(20, 50, false, true) - 0.3) < 1e-9);
+  assert.equal(duckedGain(20, 50, false, true), 0.2);
   assert.equal(duckedGain(100, 50, true, true), 0.5);
-  assert.ok(Math.abs(duckedGain(60, 80, false, true) - 1.08) < 1e-9);
+  assert.equal(duckedGain(60, 80, false, true), 0.6);
+  assert.ok(Math.abs(duckedGain(60, 80, true, true) - 0.12) < 1e-9);
   assert.equal(duckedGain(100, 30, true, false), 1);
   assert.equal(duckedGain(100, 30, false, false), 1);
 });

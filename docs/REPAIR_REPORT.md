@@ -1,82 +1,47 @@
-# VoiceCut 1.2 — AI update verification
+# VoiceCut Studio — Verification & Repair Report (v2.42.0)
 
-## Current APK update: VoiceCut 2.10.0+12
-- The current web editor includes user-started camera video capture with preview/discard/use actions and a 500 MB recording safety limit. The accessible Reload control now flushes the open project to IndexedDB and restores both project and view after a real page reload.
-- The Android wrapper grants camera/microphone WebView access only to the trusted VoiceCut origin and only for those two resources. Notifications remain opt-in. No unrelated game, broad storage, contacts, or location permissions were added.
-- Root verification for this refresh: `npm test` passes 48/48 tests; JavaScript syntax checks, Android manifest parsing and `git diff --check` pass. Chromium/FFmpeg and Flutter/Android SDK are not installed in this workspace; use the updated GitHub Actions checks for the browser suite and APK build. Physical Android/TalkBack testing remains outstanding.
+For the comprehensive 16-area architecture audit, root-cause analysis, and defect ledger, see **[docs/COMPLETE_BUG_AUDIT_AND_REPAIR_REPORT.md](COMPLETE_BUG_AUDIT_AND_REPAIR_REPORT.md)**.
 
+## Summary of v2.42.0 Audit & Repairs
+- **Auto-Ducking & Audio Mastering (`web/core.js`, `web/app.js`):**
+  - Fixed `duckedGain` so background music is **never boosted above the user's chosen track volume** (`vol` in silence, `vol * (1 - level)` under active speech — eliminating the legacy `vol * (1 + level)` up-to-`1.8x` over-boost and distortion).
+  - Replaced naive RMS voice-curve thresholding in `computeVoiceCurve` with a 100 Hz first-order high-pass filter, speech-band zero-crossing rate gating (`55 Hz .. 3600 Hz`), `p20`/`p90` percentile dynamic floor, absolute `-48 dBFS` speech floor (`1.6e-5`), and single-frame transient click rejection.
+  - Added per-clip speech curve analysis (`clipVoiceCurves` + `ensureClipVoiceCurve`) for voice-over clips so music ducks only during spoken words in a VO clip and rises cleanly during silent pauses, pre-warmed before both WebCodecs and `MediaRecorder` exports.
+  - Fixed `tapSpeaking` live noise-floor adaptation so sustained speech never adapts the floor upward and prematurely un-ducks music mid-sentence.
+  - Added transparent anti-clipping peak protection (`> 0.99` scaled to `0.98 / peak` in WebCodecs PCM blocks and `-0.5 dB` brickwall `DynamicsCompressorNode` on `MediaRecorder` export mixes) while keeping normal single-track flatness at `0.07–0.18 dB`.
+- **Timeline Editing & Project Lifecycle (`web/app.js`):**
+  - Delegated `splitVideo()` to `VoiceCutCore.splitAt` so playhead splits respect trimmed bounds and coalesce seamlessly in `ranges()`.
+  - Guarded `deleteClip()` from deleting the final remaining video segment and fixed `btnDuplicateSegment` so video segments never create overlapping ranges while duplicated audio clips receive a fresh `trackIndex` and independent `blob:` URL.
+  - Fixed `loadVideoFile` to clear previous clips and revoke old `blob:` URLs on fresh uploads while supporting `{ preserveClips: true }` for **Extend Video** and **Append Another Video Clip**.
+  - Hydrated clip `blob:` URLs on Undo/Redo (`restoreSnapshot`) and revoked session `blob:` URLs on project switch/delete.
+- **Export, Audio-to-Video & Video-to-Audio (`web/app.js`, `web/studio.js`):**
+  - Fixed `doExportWebCodecs` so runtime `VideoEncoder`/`AudioEncoder`/muxer errors reject cleanly into `doExport`'s `MediaRecorder` fallback instead of masquerading as user cancellation, and separated `MediaRecorder.onerror` (`Export failed: ...`) from user cancel.
+  - Hardened `renderAudioVisualizerVideo` (`web/studio.js`) with `isCancelled` checks, `> 0.99` peak limiting, safe WebCodecs encoder error capture + automatic `MediaRecorder` fallback, and real live waveform rendering in fallback mode.
+  - Improved `extractAudioFromVideoBlob` to detect video-only/silent MP4s and report `"This video has no audio track to extract."` instead of raw browser `EncodingError` exceptions.
+- **AI Video Studio, Extend Video & Creative Tools (`server/studio-pipeline.js`, `server/server.js`, `web/app.js`):**
+  - Eliminated silent partial success: whenever requested narration, background music, or SFX fails or is unconfigured, the server and client explicitly track and surface `missingComponents` and `warnings` (`X-Missing-Components`, `X-Generation-Warnings`, `X-Studio-Plan`, and Studio UI warning badges/announcements).
+  - Replaced the arbitrary `600ms` timeout in `captureLastVideoFrameElement` with an awaited `seekTo` at the retained timeline end (`ranges.at(-1).end - 0.08`) and restored `prevTime`.
+  - Added duplicate-click busy guards, `AbortSignal` propagation, MIME validation (`image/*`), and `finally` button state restoration across Studio and Editor AI flows.
+- **Multilingual Captions & Accessibility (`web/core.js`, `web/app.js`, `index.html`):**
+  - Fixed `captionScriptMismatch` so bilingual Indic/CJK transcripts containing English loanwords (`>= 2` target-script characters) never emit false language-mismatch warnings.
+  - Added `showDialogAccessible` / `wireAccessibleDialogClose` to restore keyboard/screen-reader focus to the opener button whenever `#helpDialog`, `#confirmDialog`, `#recordDialog`, `#videoRecordDialog`, or `#aiProcessingDialog` closes, and dynamic `Mute`/`Unmute` `aria-label` updates on timeline clip buttons.
 
-## Added and repaired in this update
-- Documented OpenAI `/v1/audio/transcriptions` integration, using `whisper-1`, `verbose_json` and word/segment timestamps; optional language hint, grouped editable cues, retained-source timing and explicit human review.
-- Documented ElevenLabs `/v1/audio-isolation` integration. Server-only provider secrets; no fake neural-model fallback.
-- Captions rendered on preview and directly into canvas-recorded exports. SRT/VTT timing follows trim, retained segments and speed. Safe text rendering, editable timing/text, local persistence and Android subtitle sharing.
-- Connection/configuration check, separate server access secret, upload/cost consent, single-job concurrency, hourly attempt limit, no automatic paid retries, explicit provider-auth/quota errors.
-- Server rejects recordings over 10 minutes instead of truncating silently. Normalizes extracted audio before provider requests; aligns delayed audio tracks; rejects gross isolation output duration drift.
-- Absolute local request deadline aborts provider fetches, kills local FFmpeg children and removes temporary files. It does not control provider retention or refunds.
-- In-flight results invalidated on project changes, export controls locked until completion/cancel, disconnected replaced audio nodes, and preview skips deleted source gaps.
+## Verification Performed in Workspace
+- **JavaScript syntax checks (`node --check`):** Passed across all `web/*.js`, `server/*.js`, and `scripts/*.{js,cjs}` files.
+- **Root unit & build tests (`npm test`):** **149/149 passed** (including new VAD hiss/rumble/whine/clap immunity tests, non-boosting `duckedGain` tests, and bilingual `captionScriptMismatch` tests).
+- **Backend & Studio pipeline tests (`npm --prefix server test`):** **35/35 passed** (including real FFmpeg multi-scene stitching, checkpoint resume, single-scene regeneration, and `missingComponents` partial-failure header/plan verification).
+- **Production static build (`npm run build`):** Built `dist/` cleanly with zero server files or secrets.
+- **Export audio flatness & spectrum probe (`node scripts/export-audio-check.cjs`):** Passed across untouched MP4 (`0.13 dB`), head-deleted MP4 (`0.12 dB`), untouched WebM (`0.18 dB`), head-deleted WebM (`0.14 dB`), and MP4 + music mix (`0.07 dB`).
+- **Headless Chromium E2E suite (`npm run test:browser`):** Passed end-to-end with zero console/page errors, including Studio partial-failure warnings, dialog focus restoration, silent-video V2A handling, A2V conversion, Append clip preservation, and Goertzel FFT verification of real exported MP4 auto-ducking (`musicDuringSilence > 3.3x musicDuringSpeech`, zero clipping).
 
-## Tests run for version 1.2
-- **12 Node unit/build tests passed**, including caption grouping, Hindi/Telugu text handling, cut/speed timestamp mapping, SRT/VTT escaping and validation, plus previous core tests.
-- **10 backend tests passed**, including provider request contracts, explicit consent, configuration/authentication, sanitized quota/auth errors, no automatic retries, real local FFmpeg processing, simulated AI response conversion, cleanup and a shortened absolute-deadline abort test.
-- **Chromium integration passed**: import/save/reload, undo, simulated microphone recording, generated captions with mocked API response, manual edits, SRT/VTT download, local caption persistence, provider failure leaving previous captions intact, mocked isolation, two real WebM exports. Frames decoded with FFmpeg contained white caption glyphs over the solid-blue fixture, confirming burn-in rather than merely a UI overlay. Cancellation, keyboard handling, hostile filename escaping, deleting saved projects and server-key removal on reload were also tested.
-- Flutter 3.41.2 dependency resolution and `flutter analyze --no-fatal-infos`: **No issues found**.
-- Dependency audits reported no known vulnerabilities at the time checked.
-
-## What these tests do NOT establish
-No real OpenAI or ElevenLabs request was made: no user API keys were supplied, no paid usage authorized, and no live transcription/denoising quality measured. Provider-contract tests use simulated responses. Actual API entitlement, key validity, billing and output quality must be checked with a short real recording after setup.
-
-No permanent GitHub/Render deployment, Android APK/AAB build, native device/TalkBack/VoiceOver certification, Play Store publication, extended load test or regulatory erasure guarantee was performed. Browser frame checks do not prove perfect audiovisual sync or readability across every font/device. Cropping, rotation, freeze-frame and batch cleanup remain unimplemented and disabled. Captions cover one selected source; final-mix captions require exporting/reimporting that mix. Provider retention and billing are outside our 15-minute local cleanup timer.
+## Remaining External / Device Items
+- Live paid/cloud third-party provider entitlements (OpenAI, ElevenLabs, Groq, Deepgram, AssemblyAI, Cloudflare) are mocked in automated tests and require real credentials on the deployed backend to verify live quota/network behavior.
+- Physical Android handset testing with TalkBack and signed Play Store AAB release builds remain external to this Linux container workspace.
 
 ---
 
-# Historical report: version 1.1 (before this AI update)
+# Historical Verification Summaries (v1.1 – v2.10)
 
-The following is retained as a record of the previous repair, not a description of the new provider features.
-
-# Repair and test report
-
-Inspected upstream main at `dc77c7d8c15fba5c3912e63e19ae1ff27192f208`. This is a bounded repair pass, not a guarantee that every possible issue is fixed.
-
-## Observed and addressed
-| Finding | Change |
-|---|---|
-| HTML contained styling and thousands of JS lines | Separate web CSS, app logic, core helpers, and IndexedDB storage |
-| Fake local neural-model claims / missing model assets | Remove imaginary models, document and label actual filter processing |
-| Broken cloud endpoints / incomplete provider implementations | Remove unsupported paid-provider code; authenticated optional FFmpeg service |
-| API keys stored in localStorage and sent from browser directly to provider | Remove old persisted provider keys; optional server key held in memory with expiry |
-| Snapshot strips actual media and keeps stale blob URLs | IndexedDB stores media blobs; URLs regenerated on restore; errors surfaced |
-| Undo loses deleted media / stale audio nodes continue playing | Structured-clone history, recreate/disconnect playback nodes |
-| Repeated export creates a second MediaElementSource for the same video | Reuse source and route the same clip graph to export, with teardown |
-| Codec fallback mislabeled as MP4 | Respect requested format or fail clearly; actual MIME determines filename |
-| Cancel runs success handler | Separate cancellation flag; no new partial export offered |
-| Deleted video segments ignored on export | Intersect retained segments with trim; seek across removed gaps |
-| Fades calculated but not applied, track speed out of sync | Apply gain and playback rate during preview/export |
-| Audio cleanup uses variables outside their block scope | Replace both processing paths with a common bounded implementation |
-| Recording MIME hardcoded, asynchronous clip positioning race, microphone retained | Actual recorder MIME, explicit position parameter, stop/close cleanup |
-| Global Space shortcut steals button activation | Leave native controls and dialogs to native keyboard behavior |
-| Filenames interpolated as markup | Escape untrusted names before HTML interpolation; browser regression test |
-| Server uploads/results not consistently deleted, no auth/deadline | Secret authentication, origin allowlist, concurrency/size limits, absolute deadline and cleanup |
-| Android missing scaffold and references to nonexistent assets/fonts | Generate/include valid scaffold; package current JS/CSS assets only |
-| Flutter duplicate named argument and broad auto-permission grants | Reworked wrapper; microphone-only trusted-origin permission on request |
-| AAB automatically described as Play-ready without proper signing | Debug APK separate; signed AAB opt-in with four secrets and no auto-publish |
-| Deploy publishes server/docs alongside app | Explicit public-only web build; GitHub Pages OIDC workflow |
-| CLI deploy implies auth success or waits indefinitely | Fail on missing auth/workflow, 15-minute new sign-in timeout, link to actual run status |
-
-## Verification actually performed
-- Node syntax checks for web application logic.
-- **6 Node unit/build tests passed**: expiry boundary, segment trim intersections, invalid ranges, empty ranges, codec choice/extension, public-only build.
-- **2 backend tests passed**: invalid configuration; authenticated/CORS-protected processing of real audio, invalid input rejection, completion/error cleanup.
-- **Chromium integration script passed**: generate/import actual video and audio; save+reload media; delete+undo; record actual MediaRecorder audio using a simulated microphone; process and apply original audio; verify original muted; two successive actual WebM exports with video+audio streams; export cancellation; Space activation on focused button; malicious filename escaping; project deletion.
-- `npm audit` and `npm --prefix server audit` reported **0 known vulnerabilities at the time of checking**. Future advisories can change this result.
-- Flutter 3.41.2 source prepared and dependencies resolved; `flutter analyze --no-fatal-infos` reported **No issues found**.
-
-## Not verified here
-- GitHub Actions permissions, actual Pages deployment, Render deployment, provider account approvals.
-- Android Gradle/APK/AAB build, signing with your real keystore, physical Android device behavior, native share destinations, Play Console acceptance.
-- Human TalkBack/VoiceOver testing or comprehensive accessibility conformance.
-- MP4 recording across browsers, long recordings, 4K/60 FPS export, low-memory devices, every supported input codec.
-- Wall-clock 15-minute upload simulation, crash-at-deadline fault injection, deployment device-code approval/rejection with a real GitHub login.
-- Perfect audiovisual synchronization, frame-accurate gap transitions or perceptual audio quality. Export test verifies stream presence, not all signal properties.
-
-## Remaining functional limits
-Crop, rotate, freeze-frame, automatic batch cleanup and full project libraries are not implemented and are disabled/documented. Preview does not yet reproduce deleted segment gaps exactly like export. Cleanup is DSP, not neural AI. The server processes only the first ten minutes. See README for limits before public release.
+- **v2.10.0+12:** Added user-started camera capture, accessible Reload project/view persistence, trusted-origin Android WebView camera/mic permissions, multi-project IndexedDB library, crop/rotate/freeze export, neural WASM noise reduction (NR-2), WebCodecs fragmented MP4 muxer, browser MP4 merger, and AI Video Creation Studio.
+- **v1.2:** Added authenticated cloud captioning & audio isolation routes, burn-in & SRT/VTT subtitle timing across cuts/speed, 10-minute/100 MB upload guardrails, and 15-minute temporary file cleanup.
+- **v1.1:** Separated HTML/CSS/JS architecture, IndexedDB blob persistence, structured-clone undo/redo, WebAudio graph reuse on export, and public-only `dist/` static build.

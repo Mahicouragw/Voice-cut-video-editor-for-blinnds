@@ -276,27 +276,75 @@
     return Math.round(best * 100) / 100;
   }
   // Voice-activity curve at 10 frames/second: 1 where someone speaks, 0 in
-  // silence. The threshold adapts to each recording (loudest frame sets the
-  // scale), with a hangover so short pauses inside speech stay "voice".
+  // silence or steady room hiss. Uses a 100 Hz first-order high-pass (removes
+  // DC offset and 50/60 Hz mains hum) plus an absolute speech RMS floor and a
+  // noise-floor percentile estimate so quiet silent tracks never false-trigger
+  // on mic hiss, and single loud transients never hide normal speech!
   function computeVoiceCurve(samples, sampleRate) {
     const sr = Number(sampleRate);
     if (!samples || !samples.length || !Number.isFinite(sr) || sr <= 0) throw new Error('Audio is unavailable.');
     const step = Math.max(1, Math.floor(sr / 10));
     const n = Math.max(1, Math.ceil(samples.length / step));
+    const stride = Math.max(1, Math.min(4, Math.floor(sr / 8000)));
+    const rc = 1 / (2 * Math.PI * 100);
+    const dt = stride / sr;
+    const hpAlpha = rc / (rc + dt);
     const energy = new Array(n);
-    let peak = 0;
+    const zcr = new Array(n);
+    let prevX = samples[0] || 0;
+    let prevY = 0;
     for (let i = 0; i < n; i++) {
       const s0 = i * step, s1 = Math.min(samples.length, s0 + step);
-      let e = 0, c = 0;
-      for (let j = s0; j < s1; j += 7) { e += samples[j] * samples[j]; c++; }
-      e = e / Math.max(1, c);
-      energy[i] = e;
-      if (e > peak) peak = e;
+      let e = 0, c = 0, crossings = 0, prevSign = 0;
+      for (let j = s0; j < s1; j += stride) {
+        const x = samples[j];
+        const y = hpAlpha * (prevY + x - prevX);
+        prevX = x;
+        prevY = y;
+        e += y * y;
+        const sign = y >= 0 ? 1 : -1;
+        if (prevSign && sign !== prevSign) crossings++;
+        prevSign = sign;
+        c++;
+      }
+      energy[i] = e / Math.max(1, c);
+      // Effective zero-crossing rate in Hz (crossings / 2 per frame duration)
+      const frameSec = Math.max(1e-4, (s1 - s0) / sr);
+      zcr[i] = (crossings * 0.5) / frameSec;
     }
-    const floor = peak * 0.02 + 1e-6;
+    const sorted = [...energy].sort((a, b) => a - b);
+    const p20 = sorted[Math.floor((n - 1) * 0.20)] || 0;
+    const p90 = sorted[Math.floor((n - 1) * 0.90)] || 0;
+    // Absolute minimum speech RMS^2 (~ -48 dBFS => RMS 0.004 => e = 1.6e-5)
+    // prevents faint room hiss / quantization noise on silent clips from ever
+    // being misclassified as continuous speech.
+    const MIN_SPEECH_ENERGY = 1.6e-5;
+    // Use p90 rather than single-frame peak so one loud clap/pop at 0 dBFS
+    // cannot raise the floor above normal conversational speech.
+    const dynamicFloor = Math.max(p20 * 4.5, p90 * 0.025);
+    const floor = Math.max(MIN_SPEECH_ENERGY, dynamicFloor);
     const active = new Array(n).fill(0);
-    for (let i = 0; i < n; i++) if (energy[i] > floor) active[i] = 1;
-    for (let pass = 0; pass < 3; pass++) for (let i = 1; i < n; i++) if (active[i - 1] && !active[i] && energy[i] > floor * 0.25) active[i] = 1;
+    const maxSpeechZcrHz = Math.min(3600, (sr / stride) * 0.44);
+    for (let i = 0; i < n; i++) {
+      // Reject pure ultrasonic / pure white-noise hiss bursts whose zero-crossing
+      // frequency sits right at Nyquist while still accepting voiced & fricative speech.
+      const plausibleSpeechBand = zcr[i] >= 55 && zcr[i] <= maxSpeechZcrHz;
+      if (energy[i] > floor && plausibleSpeechBand) active[i] = 1;
+    }
+    // Suppress isolated single-frame (<100ms) transient clicks/claps surrounded by silence
+    for (let i = 0; i < n; i++) {
+      const prev = i > 0 ? active[i - 1] : 0;
+      const next = i + 1 < n ? active[i + 1] : 0;
+      if (active[i] && !prev && !next) active[i] = 0;
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 1; i < n; i++) {
+        if (active[i - 1] && !active[i] && energy[i] > Math.max(MIN_SPEECH_ENERGY * 0.5, floor * 0.3)) {
+          active[i] = 1;
+        }
+      }
+    }
+    // Bridge brief <=200ms inter-syllabic dips so words stay smooth
     for (let i = 0; i < n; i++) if (!active[i]) {
       let j = i;
       while (j < n && !active[j]) j++;
@@ -357,14 +405,16 @@
     if (name === 'OverconstrainedError' || name === 'AbortError') return 'Recording was interrupted. Try again.';
     return '';
   }
-  // Smart music gain: the ducking level moves both sides. Under voice the
-  // music drops by the level; in silence it rises by the level.
+  // Smart music gain: when ducking is enabled and speech is active, music
+  // dips smoothly by duckLevel% (e.g. 30% ducking -> 70% of user's set music
+  // volume). When speech stops, music returns to the user's exact set volume
+  // (never boosting above 100% of volumePercent, avoiding clipping/pumping).
   function duckedGain(volumePercent, duckLevel, voiceActive, duckingEnabled) {
     const vol = Math.max(0, Number(volumePercent) || 0) / 100;
     if (!duckingEnabled) return vol;
     const level = Math.min(90, Math.max(0, Number(duckLevel) || 0)) / 100;
     if (voiceActive) return vol * (1 - level);
-    return Math.min(1.5, vol * (1 + level));
+    return vol;
   }
   // Transcript script check: proves which language the transcript really is.
   // Distinct scripts (Telugu, Tamil, Devanagari...) identify themselves;
@@ -375,6 +425,12 @@
     ['kn', '\\u0C80-\\u0CFF'], ['ml', '\\u0D00-\\u0D7F'], ['bn', '\\u0980-\\u09FF'],
     ['ur', '\\u0600-\\u06FF'], ['or', '\\u0B00-\\u0B7F'], ['zh', '\\u4E00-\\u9FFF'],
   ];
+  function countScriptChars(s, codeOrGroup) {
+    if (codeOrGroup === 'ja') return (s.match(/[\u3040-\u30FF]/g) || []).length;
+    const entry = CAPTION_SCRIPT_RANGES.find(([code]) => code === codeOrGroup);
+    if (!entry) return 0;
+    return (s.match(new RegExp('[' + entry[1] + ']', 'g')) || []).length;
+  }
   function detectCaptionScript(text) {
     const s = String(text || '');
     const count = (range) => (s.match(new RegExp('[' + range + ']', 'g')) || []).length;
@@ -396,7 +452,9 @@
   }
   // Returns the found script when the transcript contradicts the chosen
   // language ('latin' when a distinct script was chosen but none appears),
-  // or '' when they agree, or the text is too short to judge.
+  // or '' when they agree (including bilingual code-switching like Telugu +
+  // English loanwords where genuine target-script words ARE present), or when
+  // the text is too short to judge.
   function captionScriptMismatch(cues, chosen) {
     const want = captionScriptGroup(chosen);
     if (!want) return '';
@@ -405,6 +463,10 @@
     const found = detectCaptionScript(text);
     if (want === 'latin') return found || '';
     if (found && captionScriptGroup(found) === want) return '';
+    // Bilingual / code-switched transcripts (e.g. Telugu or Tamil speech with
+    // English brand/tech words) contain genuine target-script characters (>=2)
+    // and no competing non-Latin script — do not emit a false mismatch warning!
+    if (!found && countScriptChars(text, want) >= 2) return '';
     return found || 'latin';
   }
   const VIDEO_FILTERS = { normal:'', bright:'brightness(1.25)', warm:'sepia(0.35) saturate(1.4)', cool:'brightness(1.05) contrast(1.08) saturate(1.2) hue-rotate(-12deg)', bw:'grayscale(1)', vintage:'sepia(0.5) contrast(1.1) brightness(0.95)', vivid:'saturate(1.8) contrast(1.15)', overflow:'brightness(1.15) saturate(1.35) contrast(1.05)' };

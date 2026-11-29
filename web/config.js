@@ -1,10 +1,13 @@
 /* Developer-configured backend. Normal users never edit this file and never see these values in the UI. */
 window.VoiceCutConfig = (() => {
   'use strict';
-  // The app owner sets their public backend origin here before deploying.
-  // Leave null to ship without cloud AI: the app shows a friendly
-  // "temporarily unavailable" message instead of asking users for keys or URLs.
-  const BACKEND_URL = 'https://voice-cut-video-editor-for-blinnds.onrender.com';
+  // Primary and automatic-failover HTTPS backend origins.
+  // If the primary origin is unreachable or sleeping, VoiceCut seamlessly switches to the live backup origin.
+  const BACKEND_URL = 'https://server-rust-sigma.vercel.app';
+  const BACKEND_URLS = [
+    'https://server-rust-sigma.vercel.app',
+    'https://voice-cut-video-editor-for-blinnds.onrender.com',
+  ];
   // Hidden developer-only override, never linked from the UI and never stored.
   // Open the app with #dev-backend=<encoded-https-url>&dev-key=<key> for this tab only.
   function devOverride() {
@@ -19,5 +22,5 @@ window.VoiceCutConfig = (() => {
       return {url: parsed.origin, key: params.get('dev-key') || ''};
     } catch { return null; }
   }
-  return {BACKEND_URL, devOverride};
+  return {BACKEND_URL, BACKEND_URLS, devOverride};
 })();

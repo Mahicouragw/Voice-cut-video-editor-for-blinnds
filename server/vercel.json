@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "functions": {
+    "index.js": {
+      "maxDuration": 300,
+      "memory": 2048
+    }
+  },
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "/index.js"
+    }
+  ]
+}

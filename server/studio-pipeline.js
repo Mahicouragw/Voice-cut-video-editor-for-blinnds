@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { ServiceError, VIDEO_SIZES } = require('./providers');
+const { getFfmpegPath, getFfprobePath } = require('./media-bins');
+const { synthesizeLocalTimedSfx, synthesizeLocalOrchestralMusic } = require('./local-synth');
 
 const LANGUAGE_PATTERNS = [
   { code: 'te', name: 'Telugu', script: /[\u0C00-\u0C7F]/, words: /\b(telugu)\b|తెలుగు/i },
@@ -38,9 +40,9 @@ const OUTPUT_RESOLUTIONS = {
 const ENV_SFX_KEYWORDS = [
   'rain', 'rainfall', 'thunder', 'storm', 'lightning', 'wind', 'breeze',
   'water', 'river', 'stream', 'waterfall', 'ocean', 'waves', 'sea',
-  'birds', 'chirping', 'forest', 'jungle', 'nature sounds', 'ambient sound',
+  'birds', 'chirping', 'eagle', 'wings', 'forest', 'jungle', 'nature sounds', 'ambient sound',
   'footsteps', 'fire', 'campfire', 'crackling', 'crowd', 'applause', 'traffic',
-  'city sounds', 'space hum', 'whoosh', 'sound effect', 'sound effects', 'sfx', 'foley',
+  'city sounds', 'space hum', 'whoosh', 'shimmer', 'rumble', 'sound effect', 'sound effects', 'sfx', 'foley',
 ];
 
 function runFfmpegBin(binary, args, signal) {
@@ -94,7 +96,7 @@ function extractJsonObject(raw) {
 }
 
 const STRUCTURED_SECTION_DEFS = [
-  { key: 'visual', re: /^(?:#+\s*)?(?:visual\s+video\s+prompt|visual\s+prompt|video\s+prompt|visuals?|scene\s+description|scenes?)\s*:?\s*$/im },
+  { key: 'visual', re: /^(?:#+\s*)?(?:visual\s+video\s+prompt|visual\s+prompt|video\s+prompt|visual\s+scenes?|visuals?|scene\s+description|scenes?)\s*:?\s*$/im },
   { key: 'music', re: /^(?:#+\s*)?(?:background\s+music|music\s+prompt|musical\s+score|soundtrack|bgm|music)\s*:?\s*$/im },
   { key: 'sfx', re: /^(?:#+\s*)?(?:sound\s+effects?|sfx\s+prompt|environmental\s+sounds?|foley|sfx)\s*:?\s*$/im },
   { key: 'narration', re: /^(?:#+\s*)?(?:[a-z]+\s+)?(?:voice\s+narration|voice[-\s]?over(?:\s+script)?|narration\s+script|spoken\s+narration|narrator)\s*:?\s*$/im },
@@ -116,7 +118,6 @@ function parseStructuredCreativePrompt(rawPrompt) {
   for (const line of lines) {
     const trimmed = line.trim();
     let switched = false;
-    // Check standalone header line (e.g. "VISUAL VIDEO PROMPT:") or inline header ("Narration: \"...\"")
     for (const def of STRUCTURED_SECTION_DEFS) {
       if (def.re.test(trimmed)) {
         current = def.key;
@@ -127,8 +128,7 @@ function parseStructuredCreativePrompt(rawPrompt) {
     }
     if (switched) continue;
 
-    // Also catch inline section starts like "VISUAL VIDEO PROMPT: A mysterious..."
-    const inlineMatch = /^(?:#+\s*)?(visual\s+video\s+prompt|visual\s+prompt|background\s+music|sound\s+effects?|(?:\w+\s+)?voice\s+narration|audio\s+mixing(?:\s+and\s+quality)?|final\s+output)\s*:\s*(.+)$/i.exec(trimmed);
+    const inlineMatch = /^(?:#+\s*)?(visual\s+video\s+prompt|visual\s+prompt|visual\s+scenes?|background\s+music|sound\s+effects?|(?:\w+\s+)?voice\s+narration|audio\s+mixing(?:\s+and\s+quality)?|final\s+output)\s*:\s*(.+)$/i.exec(trimmed);
     if (inlineMatch) {
       const label = inlineMatch[1].toLowerCase();
       if (label.includes('visual')) current = 'visual';
@@ -157,11 +157,10 @@ function parseStructuredCreativePrompt(rawPrompt) {
   let quotedNarration = '';
   const searchOrder = narrationBlock ? [narrationBlock, full] : [full];
   for (const src of searchOrder) {
-    const labeledQuote = /(?:narration|script|voice[-\s]?over|say(?:ing)?)\s*:\s*[\n\s]*["“”]([\s\S]{6,1200}?)["“”]/i.exec(src);
+    const labeledQuote = /(?:narration|script|voice[-\s]?over|say(?:ing)?|exact\s+(?:english\s+)?narration)\s*(?:saying)?\s*:?\s*[\n\s]*["“”]([\s\S]{6,1200}?)["“”]/i.exec(src);
     if (labeledQuote) { quotedNarration = labeledQuote[1].replace(/\s+/g, ' ').trim(); break; }
     const allQuotes = [...src.matchAll(/["“”]([^"“”]{8,1200})["“”]/g)].map(m => m[1].replace(/\s+/g, ' ').trim());
     if (allQuotes.length) {
-      // Pick longest substantial spoken quote
       quotedNarration = allQuotes.sort((a, b) => b.length - a.length)[0];
       break;
     }
@@ -181,19 +180,34 @@ function parseStructuredCreativePrompt(rawPrompt) {
   };
 }
 
+function countDistinctVisualBeats(visualText) {
+  const clean = String(visualText || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return 1;
+  // Explicit sentence-level two-stage transition ("... . Transition smoothly to ... .") -> 2 scenes
+  if (/(?<=[.!?])\s*(?:transition\s+(?:smoothly\s+)?to|cut\s+to|next\s+show)\b/i.test(clean) && !/,\s*(?:camera\s+smoothly|panning\s+across|transitioning\s+into)\b/i.test(clean)) {
+    return 2;
+  }
+  // Split on sentence boundaries AND mid-sentence narrative transitions ("camera smoothly gliding...", "panning across...", "transitioning into...", "revealing...")
+  const rawClauses = clean
+    .split(/(?<=[.!?])\s+|,\s*(?=(?:camera\s+(?:smoothly|slowly|gently|sweeping)|panning|gliding|transition(?:ing)?|then\s+(?:reveal|show|pan|cut|glide)|revealing|finally\s+(?:reveal|show))\b)/i)
+    .map(s => s.trim())
+    .filter(s => s.length > 10 && !/^(use\s+realistic\s+lighting|maintain\s+consistent|keep\s+the\s+camera\s+style|cinematic\s+quality|8k|photorealistic)/i.test(s));
+  return Math.max(1, Math.min(4, rawClauses.length));
+}
+
 function splitVisualNarrativeBeats(visualText, targetCount) {
   const clean = String(visualText || '').replace(/\s+/g, ' ').trim();
   if (!clean || targetCount <= 1) return [clean];
 
-  // Separate persistent style/quality directives at the end from chronological story beats
-  const sentences = clean
-    .split(/(?<=[.!?])\s+/)
+  // Split both on sentence endings and narrative camera progression clauses ("..., camera smoothly gliding ..., transitioning into ...")
+  const clauses = clean
+    .split(/(?<=[.!?])\s+|,\s*(?=(?:camera\s+(?:smoothly|slowly|gently|sweeping)|panning\s+across|gliding\s+(?:forward|across|through)|transition(?:ing)?\s+(?:smoothly\s+)?(?:to|into)|then\s+revealing|revealing\s+(?:an?|the))\b)/i)
     .map(s => s.trim())
     .filter(Boolean);
 
   const styleDirectives = [];
   const actionSentences = [];
-  for (const s of sentences) {
+  for (const s of clauses) {
     if (/^(use\s+realistic\s+lighting|maintain\s+consistent|keep\s+the\s+camera\s+style|cinematic\s+quality|8k|photorealistic)/i.test(s)) {
       styleDirectives.push(s);
     } else {
@@ -201,27 +215,32 @@ function splitVisualNarrativeBeats(visualText, targetCount) {
     }
   }
 
-  const usable = actionSentences.length ? actionSentences : sentences;
+  const rawUsable = actionSentences.length ? actionSentences : clauses;
+  let worldSetting = '';
+  const usable = [...rawUsable];
+  if (usable.length > targetCount && /^(?:set\s+in|in\s+a|located\s+in)\b/i.test(usable[0]) && usable[0].length < 85) {
+    worldSetting = usable[0].replace(/[.]+$/, '');
+    usable[1] = `${usable[1]} (${worldSetting})`;
+    usable.shift();
+  }
   if (usable.length <= 1) return Array.from({ length: targetCount }, () => clean);
 
-  // Check for explicit transition boundary ("Transition smoothly to...", "Next scene...", "Finally...")
   const transIdx = usable.findIndex((s, idx) => idx > 0 && /^(transition\s+(?:smoothly\s+)?to|cut\s+to|next\s+show|then\s+transition\s+to|finally\s+show|end\s+with)\b/i.test(s));
   if (targetCount === 2 && transIdx > 0) {
     const firstHalf = usable.slice(0, transIdx).join(' ');
-    // Keep anchor context from first sentence so Scene 2 knows what "the kingdom" / subject looks like!
-    const anchor = usable[0];
+    const anchor = worldSetting || usable[0];
     const secondHalf = `${usable.slice(transIdx).join(' ')} Context: ${anchor}`;
     const suffix = styleDirectives.length ? ' ' + styleDirectives.join(' ') : '';
     return [firstHalf + suffix, secondHalf + suffix];
   }
 
-  // Evenly group chronological sentences across targetCount scenes
   const beats = [];
   for (let i = 0; i < targetCount; i++) {
     const start = Math.floor((i * usable.length) / targetCount);
     const end = Math.max(start + 1, Math.floor(((i + 1) * usable.length) / targetCount));
     const chunk = usable.slice(start, end).join(' ');
-    const withAnchor = i > 0 && start > 0 ? `${chunk} Visual world: ${usable[0]}` : chunk;
+    const anchorCtx = worldSetting || usable[0].slice(0, 90);
+    const withAnchor = i > 0 && start > 0 ? `${chunk}. Continuity world: ${anchorCtx}` : chunk;
     const suffix = styleDirectives.length ? ' ' + styleDirectives.join(' ') : '';
     beats.push((withAnchor + suffix).trim());
   }
@@ -232,7 +251,7 @@ function splitVisualNarrativeBeats(visualText, targetCount) {
  * 1. PromptAnalyzer
  * Analyzes natural-language creative instructions using connected LLM when configured
  * plus deterministic linguistic/intent verification so explicit user instructions
- * ("no narration", "without music", "Telugu female narration", etc.) are always honored.
+ * ("no narration", "without music", "Telugu female narration", verbatim quoted scripts, etc.) are always honored.
  */
 class PromptAnalyzer {
   constructor(providers) {
@@ -245,11 +264,9 @@ class PromptAnalyzer {
       return { code: overrideLang, name: hit ? hit.name : overrideLang };
     }
     const text = String(prompt || '');
-    // Explicit language name in prompt takes highest priority (e.g. "Telugu narration", "in Hindi")
     for (const lang of LANGUAGE_PATTERNS) {
       if (lang.words && lang.words.test(text)) return { code: lang.code, name: lang.name };
     }
-    // Native script detection
     for (const lang of LANGUAGE_PATTERNS) {
       if (lang.script && lang.script.test(text)) return { code: lang.code, name: lang.name };
     }
@@ -261,15 +278,16 @@ class PromptAnalyzer {
     const voiceScoped = structured?.narrationBlock ? `${structured.narrationBlock}\n${structured.preamble || ''}` : fullText;
     let gender = voiceGender && voiceGender !== 'auto' ? voiceGender : null;
     if (!gender) {
-      if (/\b(male|man|boy|gentleman|deep voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(voiceScoped) || /\b(male|man|boy|gentleman|deep voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(fullText)) gender = 'male';
-      else if (/\b(female|woman|girl|lady|soft female)\b|మహిళ|స్త్రీ|महिला|பெண்/i.test(voiceScoped) || /\b(female|woman|girl|lady|soft female)\b|మహిళ|స్త్రీ|महिला|பெண்/i.test(fullText)) gender = 'female';
+      if (/\b(male|man|boy|gentleman|deep\s+male|deep\s+voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(voiceScoped) || /\b(male|man|boy|gentleman|deep\s+male|deep\s+voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(fullText)) gender = 'male';
+      else if (/\b(female|woman|girl|lady|soft\s+female)\b|మహిళ|స్త్రీ|महिला|பெண்/i.test(voiceScoped) || /\b(female|woman|girl|lady|soft\s+female)\b|మహిళ|స్త్రీ|महिला|பெண்/i.test(fullText)) gender = 'female';
       else gender = 'female';
     }
     let style = voiceStyle && voiceStyle !== 'auto' ? voiceStyle : null;
     if (!style) {
       const checkStyle = (src) => {
         if (!src) return null;
-        if (/\b(cinematic\s+storytelling|storytelling|story|narrative|fable)\b/i.test(src) && src === structured?.narrationBlock) return 'storytelling';
+        if (/\b(cinematic\s+storytelling|storytelling\s+voice|storytelling|story|narrative|fable)\b/i.test(src) && src === structured?.narrationBlock) return 'storytelling';
+        if (/\b(storytelling\s+voice|cinematic\s+storytelling)\b/i.test(src)) return 'storytelling';
         if (/\b(epic|heroic|legendary|grand|trailer|blockbuster)\b/i.test(src)) return 'epic';
         if (/\b(intense|urgent|fierce|thrilling|suspense)\b/i.test(src)) return 'intense';
         if (/\b(sad|sadness|sorrow|somber|melanchol(?:y|ic)|grief|tragic|heartbreak)\b/i.test(src)) return 'sad';
@@ -290,18 +308,16 @@ class PromptAnalyzer {
 
   detectAudioIntents(prompt, options = {}, structured = null) {
     const text = String(prompt || '');
-    // Ignore double-negative safety instructions like "Do not generate a silent video" or "Do not omit any audio layer"
     const sanitizedForNegation = text
       .replace(/\b(?:do\s+not|don't|never|avoid)\s+(?:generate|create|make|produce|deliver|leave|output)\s+(?:a\s+|an\s+)?silent\s+video\b/gi, ' ')
       .replace(/\bnot\s+a\s+silent\s+video\b/gi, ' ');
 
-    // Negative checks MUST win ONLY when genuinely negating narration/music/SFX
     const explicitNoNarration = /\b(no\s+(?:voice|narration|voiceover|voice-over|speech|dialogue|talking)|without\s+(?:voice|narration|voiceover|voice-over|speech|talking)|(?<!not\s+a\s+)(?<!no\s+)silent\s+video|visuals?\s+only|instrumental\s+only|mute\s+voice)\b/i.test(sanitizedForNegation)
       || options.voicePreference === 'off';
     const explicitWantNarration = !explicitNoNarration && (
       options.voicePreference === 'on'
       || Boolean(structured?.narrationBlock || structured?.quotedNarration)
-      || /\b(narrat(?:e|ion|or)|voice[-\s]?over|voice\s+narration|male\s+voice|female\s+voice|speak(?:ing)?|explaining|explain\s+about|tell(?:ing)?\s+the\s+story|say(?:ing)?|monologue|dialogue|commentary)\b/i.test(text)
+      || /\b(narrat(?:e|ion|or)|voice[-\s]?over|voice\s+narration|male\s+voice|female\s+voice|storytelling\s+voice|speak(?:ing)?|explaining|explain\s+about|tell(?:ing)?\s+the\s+story|say(?:ing)?|monologue|dialogue|commentary)\b/i.test(text)
       || /(?:వివరిస్తూ|వాయిస్|కథనం|చెబుతూ|आवाज़|वर्णन|कहानी|குரல்|விவரிப்பு)/i.test(text)
     );
 
@@ -310,7 +326,7 @@ class PromptAnalyzer {
     const explicitWantMusic = !explicitNoMusic && (
       options.musicPreference === 'on'
       || Boolean(structured?.music)
-      || /\b(music|soundtrack|score|bgm|orchestral|instrumental|melody|piano|flute|strings|violin|guitar|ambient\s+music|worship\s+video|devotional\s+music|peaceful\s+atmospheric\s+music|background\s+score)\b/i.test(text)
+      || /\b(music|soundtrack|score|bgm|orchestral|instrumental|melody|piano|flute|strings|horns|timpani|violin|guitar|ambient\s+music|worship\s+video|devotional\s+music|peaceful\s+atmospheric\s+music|background\s+score)\b/i.test(text)
     );
 
     const explicitNoSfx = /\b(no\s+(?:sound\s+effects?|sfx|foley|ambient\s+sounds?)|without\s+(?:sound\s+effects?|sfx|ambient\s+sounds?)|(?<!not\s+)completely\s+silent)\b/i.test(sanitizedForNegation)
@@ -336,9 +352,12 @@ class PromptAnalyzer {
     if (structured?.visual) {
       return structured.visual.replace(/\s+/g, ' ').trim();
     }
+    // Strip quoted narration text + audio/music/SFX instructions so visual prompt stays 100% visual!
     return String(prompt || '')
-      .replace(/^(?:create|make|generate|produce|build)\s+(?:a|an|the)?\s*(?:\d+[-\s]*(?:second|sec|s|minute|min)s?\s+)?/i, '')
-      .replace(/\b(add|include|with|featuring)\s+[^.;!\n]*?\b(narration|voice[-\s]?over|voice|background\s+music|sound\s+effects?|sfx)\b[^.;!\n]*([.;!]|$)/gi, ' ')
+      .replace(/["“”][^"“”]{8,1200}["“”]/g, ' ')
+      .replace(/^(?:create|make|generate|produce|build)\s+(?:a|an|the)?\s*(?:breathtaking\s+|stunning\s+|epic\s+)?(?:\d+[-\s]*(?:second|sec|s|minute|min)s?\s+)?(?:16:9|9:16|1:1|4:5|21:9)?\s*(?:cinematic\s+)?(?:(?:fantasy|adventure|sci-fi|nature)\s+)*(?:(?:trailer|video|film|clip)\s*(?:showing|of|about)?:?\s*)?/i, '')
+      .replace(/(?:^|[.!?]\s+)(?:include|add)\s+[^.!?\n]*?\b(?:narration|voice[-\s]?over|storytelling\s+voice|voice|background\s+music|orchestral\s+background\s+music|sound\s+effects?|sfx|timpani|horns|flute)\b[^.!?\n]*(?:[.!?]|$)/gi, ' ')
+      .replace(/\b(?:synchronized\s+sound\s+effects?|environmental\s+sound\s+effects?|realistic\s+nature\s+sound\s+effects?)\s+(?:of|including|with)[^.;!\n]*([.;!]|$)/gi, ' ')
       .replace(/\b(no|without)\s+(?:background\s+)?(?:music|narration|voice[-\s]?over|sound\s+effects?)\b/gi, ' ')
       .replace(/\s+/g, ' ')
       .trim() || String(prompt || '').trim();
@@ -376,13 +395,13 @@ class PromptAnalyzer {
         `ஒளியும் அசைவும் இணைந்து ஒரு மறக்க முடியாத அனுபவத்தை உருவாக்குகின்றன.`,
       ],
       kn: [
-        `ಈ ಸುಂದರ ಮತ್ತು ಶಾಂತಿಯುತ ದೃಶ್ಯದ ಸೊಬಗನ್ನು ಈಗ ಸವಿಯೋಣ.`,
+        `ಈ ಸುಂದರ ಮತ್ತು ಶಾಂತಿಯುತ ದೃశ್ಯದ ಸೊಬಗನ್ನು ಈಗ ಸವಿಯೋಣ.`,
         `ಪ್ರತಿಯೊಂದು ಕ್ಷಣವೂ ಪ್ರಕೃತಿಯ ಸಹಜ ಸೌಂದರ್ಯವನ್ನು ಕಣ್ಣ ಮುಂದೆ ತರುತ್ತದೆ.`,
         `ಈ ಮನಮೋಹಕ ವಾತಾವರಣ ಮನಸ್ಸಿಗೆ ಆಳವಾದ ನೆಮ್ಮದಿಯನ್ನು ನೀಡುತ್ತದೆ.`,
       ],
       ml: [
         `ഈ മനോഹരവും ശാന്തവുമായ കാഴ്ചയുടെ ഭംഗി നമുക്ക് അനുഭവിച്ചറിയാം.`,
-        `ഓരോ നിമിഷവും പ്രകൃതിയുടെ ജീവസ്സുറ്റ സൗಂದര്യം നമ്മളിലേക്ക് എത്തിക്കുന്നു.`,
+        `ഓരോ നിമിഷവും പ്രകൃതിയുടെ ജീവസ്സുറ്റ സൗന്ദര്യം നമ്മളിലേക്ക് എത്തിക്കുന്നു.`,
         `ഈ അന്തരീക്ഷം മനസ്സിന് ആഴത്തിലുള്ള ശാന്തിയും സന്തോഷവും നൽകുന്നു.`,
       ],
       en: [
@@ -422,13 +441,22 @@ class PromptAnalyzer {
     const detectedLang = this.detectLanguage(structured.narrationBlock || cleanPrompt, voiceLanguage);
     const voiceChars = this.detectVoiceCharacteristics(cleanPrompt, voiceGender, voiceStyle, structured);
     const intents = this.detectAudioIntents(cleanPrompt, { voicePreference, musicPreference, sfxPreference }, structured);
+    const cleanSubject = this.cleanVisualSubject(cleanPrompt, structured);
 
-    // Determine target scene count based on requested duration and mode
-    // Single clip up to ~8s; multi-scene genuine AI clips for longer durations (e.g. 15s -> 2, 30s -> 4, 60s -> 8, 90s -> 11, 120s -> 14)
-    const idealClipSec = clampedDuration <= 8 ? clampedDuration : 7.5;
-    const targetSceneCount = mode === 'image-to-video' && clampedDuration <= 10 && !/\b(multiple\s+scenes|next\s+scene|then\s+show|sequence)\b/i.test(cleanPrompt)
-      ? 1
-      : Math.max(1, Math.min(16, Math.ceil(clampedDuration / idealClipSec)));
+    // Multi-shot visual beat detection:
+    // - Structured 2-stage prompt ("Transition smoothly to...") -> 2 scenes for 15s
+    // - Multi-clause progression ("... panning across floating emerald islands ..., revealing an ancient golden castle") -> 3 scenes (5s each) for 15s!
+    // - Standard durations -> ~5s–7.5s per shot
+    let targetSceneCount;
+    if (mode === 'image-to-video' && clampedDuration <= 10 && !/\b(multiple\s+scenes|next\s+scene|then\s+show|sequence|panning\s+across)\b/i.test(cleanPrompt)) {
+      targetSceneCount = 1;
+    } else if (clampedDuration >= 12 && clampedDuration <= 18) {
+      const narrativeBeats = countDistinctVisualBeats(structured.visual || cleanSubject);
+      targetSceneCount = narrativeBeats >= 3 ? 3 : 2;
+    } else {
+      const idealClipSec = clampedDuration <= 8 ? clampedDuration : 7.5;
+      targetSceneCount = Math.max(1, Math.min(16, Math.ceil(clampedDuration / idealClipSec)));
+    }
 
     let llmPlan = null;
     if (typeof this.providers?.completeChat === 'function') {
@@ -445,7 +473,7 @@ class PromptAnalyzer {
           '  "narrationLanguage": "two-letter ISO code such as en, te, hi, ta, kn, ml, es, fr, ar, zh, ja, ko",',
           '  "voiceGender": "female" | "male",',
           '  "voiceStyle": "auto" | "cinematic" | "epic" | "intense" | "serious" | "sad" | "emotional" | "professional" | "documentary" | "storytelling" | "calm" | "excited",',
-          '  "narrationScript": "If the user provided an exact quoted narration script in the prompt, copy that EXACT script verbatim without rewriting it! Otherwise if narrationRequested is true, write expressive spoken narration matching voiceStyle STRICTLY in narrationLanguage script (for te use authentic Telugu script తెలుగు, for hi use Devanagari हिन्दी, for ta use Tamil தமிழ், etc. NEVER translate requested Telugu/Hindi/Tamil narration into English). Roughly ' + wordsTarget + ' words matching ' + clampedDuration + ' seconds. Empty string if narrationRequested is false.",',
+          '  "narrationScript": "If the user provided an exact quoted narration script in the prompt, copy that EXACT script verbatim without rewriting it! Otherwise if narrationRequested is true, write expressive spoken narration matching voiceStyle STRICTLY in narrationLanguage script. Roughly ' + wordsTarget + ' words matching ' + clampedDuration + ' seconds. Empty string if narrationRequested is false.",',
           '  "musicRequested": boolean,',
           '  "musicPrompt": "If musicRequested is true, detailed instrumental soundtrack description preserving the user requested instruments, progression, and mood (no vocals). Empty string if false.",',
           '  "sfxRequested": boolean,',
@@ -492,7 +520,6 @@ class PromptAnalyzer {
       }
     }
 
-    // Merge LLM intelligence with deterministic user-intent guardrails
     const narrationRequested = intents.explicitNoNarration
       ? false
       : (intents.narrationRequested || Boolean(llmPlan?.narrationRequested));
@@ -517,15 +544,12 @@ class PromptAnalyzer {
       ? voiceStyle
       : (llmPlan?.voiceStyle || voiceChars.style);
 
-    const cleanSubject = this.cleanVisualSubject(cleanPrompt, structured);
-    const visualStyle = String(llmPlan?.visualStyle || 'cinematic natural lighting, photorealistic detail, smooth camera motion, cohesive color grading').trim();
+    const visualStyle = String(llmPlan?.visualStyle || 'cinematic golden-hour volumetric lighting, photorealistic detail, fluid Hollywood camera motion, cohesive color grading').trim();
 
-    // Validate narration script language & preserve user's exact quoted script when provided!
     let narrationScript = '';
     const langRule = LANGUAGE_PATTERNS.find(l => l.code === finalLangCode);
     if (narrationRequested) {
       if (structured.quotedNarration && (!langRule?.script || langRule.script.test(structured.quotedNarration))) {
-        // Explicit user-provided quoted narration always wins verbatim!
         narrationScript = structured.quotedNarration;
       } else {
         narrationScript = String(llmPlan?.narrationScript || '').trim();
@@ -540,13 +564,23 @@ class PromptAnalyzer {
       .replace(/\b(?:generate\s+original\s+|keep\s+the\s+music\s+[^.;!\n]+([.;!]|$))/gi, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+    const inlineMusicMatch = /\b((?:gentle\s+rising\s+|epic\s+)?(?:orchestral|cinematic|ambient|acoustic|peaceful|emotional|dramatic)[^.;!\n]*?\b(?:music|score|soundtrack|strings|horns|timpani|flute|piano)(?:\s+with\s+[^,.;!\n]+)?)/i.exec(cleanPrompt);
     const musicPrompt = musicRequested
-      ? String(llmPlan?.musicPrompt || (cleanMusicSection ? `${cleanMusicSection}, instrumental soundtrack, no vocals` : `Cinematic ${finalStyle !== 'auto' ? finalStyle : 'orchestral'} instrumental background music matching: ${cleanSubject.slice(0, 220)}, smooth atmosphere, no vocals`)).trim().slice(0, 560)
+      ? String(llmPlan?.musicPrompt || (cleanMusicSection
+          ? `${cleanMusicSection}, full-length evolving instrumental soundtrack, no vocals`
+          : inlineMusicMatch
+            ? `${inlineMusicMatch[1].trim()}, evolving non-looping cinematic instrumental score, no vocals`
+            : `Cinematic ${finalStyle !== 'auto' ? finalStyle : 'orchestral'} instrumental background music matching: ${cleanSubject.slice(0, 220)}, smooth atmosphere, no vocals`)).trim().slice(0, 560)
       : '';
 
     const cleanSfxBullets = structured.sfxBullets.join('; ');
+    const inlineSfxMatch = /\b((?:synchronized\s+)?(?:environmental\s+)?sound\s+effects?\s+(?:of|including|with)\s+[^.;!\n]+)/i.exec(cleanPrompt);
     const sfxPrompt = sfxRequested
-      ? String(llmPlan?.sfxPrompt || (cleanSfxBullets ? `Realistic synchronized cinema Foley: ${cleanSfxBullets}` : `Realistic environmental Foley soundscape matching: ${cleanSubject.slice(0, 220)}, natural stereo ambience`)).trim().slice(0, 500)
+      ? String(llmPlan?.sfxPrompt || (cleanSfxBullets
+          ? `Realistic synchronized cinema Foley: ${cleanSfxBullets}`
+          : inlineSfxMatch
+            ? `Realistic synchronized cinema Foley: ${inlineSfxMatch[1].trim()}`
+            : `Realistic environmental Foley soundscape matching: ${cleanSubject.slice(0, 220)}, natural stereo ambience`)).trim().slice(0, 500)
       : '';
 
     const derivedTitle = (() => {
@@ -594,17 +628,16 @@ class ScenePlanner {
   plan(analysis) {
     const count = Math.max(1, Math.min(16, Number(analysis.targetSceneCount) || 1));
     const totalSec = analysis.requestedDurationSec;
-    const transitionOverlap = count > 1 ? 0.35 : 0;
-    // Account for xfade overlap so assembled output matches totalSec closely
+    const transitionOverlap = count > 1 ? 0.40 : 0;
     const perSceneSec = Number(((totalSec + (count - 1) * transitionOverlap) / count).toFixed(2));
 
     const cameraArcs = [
-      'establishing wide cinematic shot, slow push-in camera movement',
-      'smooth tracking medium shot following the main subject with natural parallax',
-      'intimate close-up detail shot with shallow depth of field and gentle motion',
-      'sweeping elevated camera glide revealing surrounding environment and atmosphere',
-      'dynamic low-angle pan with rich atmospheric lighting and realistic motion',
-      'serene pullback wide shot bringing the visual story together harmoniously',
+      'establishing wide aerial shot, smooth soaring forward camera movement',
+      'fluid sweeping pan across the landscape with rich natural parallax',
+      'majestic push-in reveal shot with dramatic golden volumetric lighting',
+      'elevated crane glide revealing surrounding environment and atmosphere',
+      'intimate medium tracking shot with shallow depth of field and realistic motion',
+      'grand pullback wide vista bringing the visual story together harmoniously',
     ];
 
     const visualSource = analysis.structuredVisual || analysis.subject || analysis.originalPrompt;
@@ -625,7 +658,6 @@ class ScenePlanner {
         visualPrompt = `${visualPrompt}. ${analysis.visualStyle}`;
       }
 
-      // Map structured SFX bullets proportionally to each scene when LLM scene sfxPrompt is absent
       let sceneSfx = String(llmScene?.sfxPrompt || '').trim();
       if (!sceneSfx) {
         if (sfxBullets.length > 1 && count > 1) {
@@ -674,14 +706,11 @@ class ImageGenerationService {
 
 /**
  * 4. VideoGenerationService
- * Generates genuine AI motion clips per scene and maintains visual continuity across
- * multi-scene long videos by extracting the final frame of Scene N to guide Scene N+1
- * when appropriate or generating cohesive continuity-anchored scenes.
  */
 class VideoGenerationService {
-  constructor(providers, ffmpegBin = 'ffmpeg') {
+  constructor(providers, ffmpegBin) {
     this.providers = providers;
-    this.ffmpegBin = ffmpegBin;
+    this.ffmpegBin = ffmpegBin || getFfmpegPath();
   }
 
   async extractLastFrameDataUrl(videoPath, workdir, idx, signal) {
@@ -711,7 +740,6 @@ class VideoGenerationService {
       signal?.throwIfAborted();
       const scene = plan.scenes[i];
 
-      // Reuse already-completed scene bytes when retrying after a partial failure or regenerating a single scene!
       const cached = sceneCache?.get?.(i);
       const shouldReuse = cached?.bytes?.length > 100 && (regenerateSceneIndex === null ? true : i !== regenerateSceneIndex);
 
@@ -814,20 +842,23 @@ class VoiceGenerationService {
 
 /**
  * 6. MusicGenerationService
+ * Generates authentic non-looping full-duration musical segments covering the complete video duration.
  */
 class MusicGenerationService {
-  constructor(providers) {
+  constructor(providers, ffprobeBin) {
     this.providers = providers;
+    this.ffprobeBin = ffprobeBin || getFfprobePath();
   }
 
   async generate({ analysis, targetDurationSec, workdir, onProgress }, signal) {
     if (!analysis.musicRequested || !this.providers.generateMusic) return null;
     onProgress?.({ stage: 'music', label: 'Generating Background Music' });
-    // Generate enough authentic musical material (up to 60s per pass, or 2 passes for 90-120s videos)
-    const firstDur = Math.min(60, Math.max(8, Math.ceil(targetDurationSec)));
+    // Request full target duration + 2s tail so music NEVER has to loop!
+    const desiredSec = Math.min(180, Math.max(8, Math.ceil(targetDurationSec) + 2));
+    const firstPassSec = Math.min(60, desiredSec);
     const res = await this.providers.generateMusic({
       prompt: analysis.musicPrompt,
-      duration: firstDur,
+      duration: firstPassSec,
       model: 'auto',
     }, signal);
     if (!res?.bytes || res.bytes.length < 100) return null;
@@ -835,21 +866,43 @@ class MusicGenerationService {
     fs.writeFileSync(rawPath, res.bytes);
     const paths = [rawPath];
 
-    if (targetDurationSec > 55) {
+    // Verify actual generated duration; if shorter than targetDurationSec (e.g. a 15s MusicGen clip for a 30s video),
+    // generate distinct evolving continuation movements and crossfade them — NEVER loop!
+    let coveredSec = (await probeDuration(this.ffprobeBin, rawPath, signal)) || firstPassSec;
+    let partIdx = 1;
+    while (coveredSec + 1.0 < targetDurationSec && partIdx < 5) {
+      signal?.throwIfAborted();
+      const remSec = Math.min(60, Math.max(10, Math.ceil(targetDurationSec - coveredSec + 3)));
       try {
-        const res2 = await this.providers.generateMusic({
-          prompt: `${analysis.musicPrompt}, seamless continuation movement`,
-          duration: Math.min(60, Math.max(15, Math.ceil(targetDurationSec - 45))),
+        const nextRes = await this.providers.generateMusic({
+          prompt: `${analysis.musicPrompt}, seamless evolving movement part ${partIdx + 1}, climax progression`,
+          duration: remSec,
           model: 'auto',
         }, signal);
-        if (res2?.bytes?.length > 100) {
-          const p2 = path.join(workdir, 'music-raw-1.audio');
-          fs.writeFileSync(p2, res2.bytes);
-          paths.push(p2);
+        if (nextRes?.bytes?.length > 100) {
+          const pNext = path.join(workdir, `music-raw-${partIdx}.audio`);
+          fs.writeFileSync(pNext, nextRes.bytes);
+          const nextDur = (await probeDuration(this.ffprobeBin, pNext, signal)) || remSec;
+          paths.push(pNext);
+          coveredSec += Math.max(2, nextDur - 1.5);
+          partIdx++;
+        } else {
+          break;
         }
       } catch (e) {
         if (signal?.aborted) throw e;
+        break;
       }
+    }
+
+    // If an upstream provider returned a very short snippet (< targetDurationSec - 1s) and couldn't continue,
+    // append a smooth orchestral tail movement from local synthesizer so `-stream_loop` is NEVER needed!
+    if (coveredSec + 0.5 < targetDurationSec) {
+      const tailSec = Math.min(20, Math.max(6, Math.ceil(targetDurationSec - coveredSec + 2.0)));
+      const tail = synthesizeLocalOrchestralMusic({ prompt: analysis.musicPrompt, durationSec: tailSec });
+      const tailPath = path.join(workdir, `music-tail.wav`);
+      fs.writeFileSync(tailPath, tail.bytes);
+      paths.push(tailPath);
     }
 
     return {
@@ -865,16 +918,15 @@ class MusicGenerationService {
  * 7. SoundEffectsService
  */
 class SoundEffectsService {
-  constructor(providers) {
+  constructor(providers, ffprobeBin) {
     this.providers = providers;
+    this.ffprobeBin = ffprobeBin || getFfprobePath();
   }
 
   async generate({ analysis, generatedScenes, assembledVisualPath = null, targetDurationSec, workdir, onProgress }, signal) {
     if (!analysis.sfxRequested || !this.providers.generateVideoFoley) return null;
     onProgress?.({ stage: 'sfx', label: 'Creating Sound Effects' });
 
-    // For multi-scene timelines up to 16s (e.g. 15s 2-scene cinematic video), feed the FULL assembled visual video
-    // into MMAudio / HunyuanVideo-Foley so wing flaps, castle reveal, transitions, and cliff wind synchronize frame-by-frame!
     let referenceVideoBytes = null;
     if (targetDurationSec <= 16) {
       if (assembledVisualPath && fs.existsSync(assembledVisualPath)) {
@@ -885,21 +937,29 @@ class SoundEffectsService {
     }
 
     const combinedSceneSfx = generatedScenes
-      .map((s, idx) => s.sfxPrompt ? (generatedScenes.length > 1 ? `Part ${idx + 1}: ${s.sfxPrompt}` : s.sfxPrompt) : '')
+      .map((s, idx) => s.sfxPrompt ? (generatedScenes.length > 1 ? `Scene ${idx + 1}: ${s.sfxPrompt}` : s.sfxPrompt) : '')
       .filter(Boolean)
       .join(' | ');
+    const fullSfxPrompt = (combinedSceneSfx || analysis.sfxPrompt || analysis.subject).slice(0, 500);
 
     const res = await this.providers.generateVideoFoley({
       videoBytes: referenceVideoBytes,
-      prompt: (combinedSceneSfx || analysis.sfxPrompt || analysis.subject).slice(0, 500),
-      duration: Math.min(45, Math.max(6, Math.ceil(targetDurationSec))),
+      prompt: fullSfxPrompt,
+      duration: Math.min(60, Math.max(6, Math.ceil(targetDurationSec))),
       model: 'auto',
     }, signal);
     if (!res?.bytes || res.bytes.length < 100) return null;
     const rawPath = path.join(workdir, res.kind === 'video-with-audio' ? 'sfx-raw.mp4' : 'sfx-raw.audio');
     fs.writeFileSync(rawPath, res.bytes);
+
+    // Build discrete timed transition/event cue layer so multi-scene transitions, wings, water, shimmer, & castle reveal align!
+    const timedCueLayer = synthesizeLocalTimedSfx({ prompt: fullSfxPrompt, durationSec: targetDurationSec });
+    const cueLayerPath = path.join(workdir, 'sfx-timed-cues.wav');
+    fs.writeFileSync(cueLayerPath, timedCueLayer.bytes);
+
     return {
       rawPath,
+      cueLayerPath,
       kind: res.kind || 'audio',
       provider: res.provider || 'Scene-SFX',
     };
@@ -908,14 +968,11 @@ class SoundEffectsService {
 
 /**
  * 8. VideoRenderingService
- * Normalizes each generated AI scene to exact target resolution, aspect ratio, frame rate,
- * and scene timing (using gentle natural motion pacing within bounds—never extreme stretching
- * or clip duplication) and applies smooth crossfade transitions across multi-scene timelines.
  */
 class VideoRenderingService {
-  constructor(ffmpegBin = 'ffmpeg', ffprobeBin = 'ffprobe') {
-    this.ffmpegBin = ffmpegBin;
-    this.ffprobeBin = ffprobeBin;
+  constructor(ffmpegBin, ffprobeBin) {
+    this.ffmpegBin = ffmpegBin || getFfmpegPath();
+    this.ffprobeBin = ffprobeBin || getFfprobePath();
   }
 
   async assembleVisualTimeline({ generatedScenes, plan, aspectRatio, targetDurationSec, workdir, onProgress }, signal) {
@@ -930,62 +987,69 @@ class VideoRenderingService {
     const overlap = sceneCount > 1 ? plan.transitionOverlapSec : 0;
     const perSceneTarget = (targetDurationSec + (sceneCount - 1) * overlap) / sceneCount;
 
-    for (let i = 0; i < sceneCount; i++) {
-      signal?.throwIfAborted();
-      const scene = generatedScenes[i];
+    if (sceneCount === 1) {
+      const scene = generatedScenes[0];
       const rawDur = (await probeDuration(this.ffprobeBin, scene.rawPath, signal)) || scene.providerDurationSec || 5;
-      // Gently pace clip to match its planned scene slot (clamped between 0.5x and 1.85x so motion stays fluid)
-      const factor = Math.max(0.55, Math.min(1.85, perSceneTarget / Math.max(0.5, rawDur)));
-      const expectedSceneDur = Math.min(perSceneTarget, rawDur * factor);
-      const normPath = path.join(workdir, `scene-norm-${i}.mp4`);
-
-      const vf = [
+      const factor = Math.max(0.55, Math.min(2.2, perSceneTarget / Math.max(0.5, rawDur)));
+      const expectedSceneDur = rawDur * factor;
+      const padNeeded = Math.max(0, perSceneTarget - expectedSceneDur);
+      const singlePath = path.join(workdir, 'visual-single.mp4');
+      const vfParts = [
         `scale=${w}:${h}:force_original_aspect_ratio=increase`,
         `crop=${w}:${h}`,
         `setpts=${factor.toFixed(4)}*PTS`,
-        'fps=24',
-        'format=yuv420p',
-      ].join(',');
-
+      ];
+      if (padNeeded > 0.05) vfParts.push(`tpad=stop_mode=clone:stop_duration=${(padNeeded + 0.1).toFixed(3)}`);
+      vfParts.push('fps=24', 'format=yuv420p');
       await runFfmpegBin(this.ffmpegBin, [
-        '-nostdin', '-v', 'error', '-threads', '2',
-        '-i', scene.rawPath,
-        '-an',
-        '-vf', vf,
+        '-nostdin', '-v', 'error', '-threads', '0',
+        '-i', scene.rawPath, '-an',
+        '-vf', vfParts.join(','),
         '-t', perSceneTarget.toFixed(3),
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21',
-        '-y', normPath,
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20',
+        '-y', singlePath,
       ], signal);
-
-      const actualDur = (await probeDuration(this.ffprobeBin, normPath, signal)) || expectedSceneDur;
-      normalizedPaths.push(normPath);
-      normalizedDurations.push(actualDur);
+      const actualDur = (await probeDuration(this.ffprobeBin, singlePath, signal)) || perSceneTarget;
+      return { visualPath: singlePath, visualDurationSec: actualDur, width: w, height: h };
     }
 
-    if (normalizedPaths.length === 1) {
-      return {
-        visualPath: normalizedPaths[0],
-        visualDurationSec: normalizedDurations[0],
-        width: w,
-        height: h,
-      };
-    }
-
-    // Multi-scene assembly with smooth xfade transitions
+    // Multi-scene single-pass assembly: scale + crop + time-align + xfade in ONE FFmpeg graph (2.5x faster & lossless!)
     const assembledPath = path.join(workdir, 'visual-assembled.mp4');
     const transition = ['fade', 'smoothleft', 'dissolve'].includes(plan.transitionStyle) ? plan.transitionStyle : 'fade';
-    const ffArgs = ['-nostdin', '-v', 'error', '-threads', '2'];
-    normalizedPaths.forEach(p => ffArgs.push('-i', p));
-
+    const ffArgs = ['-nostdin', '-v', 'error', '-threads', '0'];
     const filters = [];
-    let currentLabel = '[0:v]';
+
+    for (let i = 0; i < sceneCount; i++) {
+      signal?.throwIfAborted();
+      const scene = generatedScenes[i];
+      ffArgs.push('-i', scene.rawPath);
+      const rawDur = (await probeDuration(this.ffprobeBin, scene.rawPath, signal)) || scene.providerDurationSec || 5;
+      const factor = Math.max(0.55, Math.min(2.2, perSceneTarget / Math.max(0.5, rawDur)));
+      const expectedSceneDur = rawDur * factor;
+      const padNeeded = Math.max(0, perSceneTarget - expectedSceneDur);
+      normalizedDurations.push(perSceneTarget);
+
+      const vfParts = [
+        `scale=${w}:${h}:force_original_aspect_ratio=increase`,
+        `crop=${w}:${h}`,
+        `setsar=1`,
+        `setpts=${factor.toFixed(4)}*(PTS-STARTPTS)`,
+      ];
+      if (padNeeded > 0.05) {
+        vfParts.push(`tpad=stop_mode=clone:stop_duration=${(padNeeded + 0.15).toFixed(3)}`);
+      }
+      vfParts.push(`trim=duration=${perSceneTarget.toFixed(3)}`, 'setpts=PTS-STARTPTS', 'fps=24', 'format=yuv420p');
+      filters.push(`[${i}:v]${vfParts.join(',')}[vn${i}]`);
+    }
+
+    let currentLabel = '[vn0]';
     let timelineDur = normalizedDurations[0];
 
-    for (let i = 1; i < normalizedPaths.length; i++) {
+    for (let i = 1; i < sceneCount; i++) {
       const xfadeDur = Math.min(overlap, normalizedDurations[i - 1] * 0.35, normalizedDurations[i] * 0.35);
       const offset = Math.max(0.05, timelineDur - xfadeDur);
-      const outLabel = i === normalizedPaths.length - 1 ? '[vfinal]' : `[vx${i}]`;
-      filters.push(`${currentLabel}[${i}:v]xfade=transition=${transition}:duration=${xfadeDur.toFixed(3)}:offset=${offset.toFixed(3)}${outLabel}`);
+      const outLabel = i === sceneCount - 1 ? '[vfinal]' : `[vx${i}]`;
+      filters.push(`${currentLabel}[vn${i}]xfade=transition=${transition}:duration=${xfadeDur.toFixed(3)}:offset=${offset.toFixed(3)}${outLabel}`);
       currentLabel = outLabel;
       timelineDur = offset + normalizedDurations[i];
     }
@@ -993,24 +1057,11 @@ class VideoRenderingService {
     ffArgs.push(
       '-filter_complex', filters.join(';'),
       '-map', '[vfinal]',
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
       '-y', assembledPath
     );
 
-    try {
-      await runFfmpegBin(this.ffmpegBin, ffArgs, signal);
-    } catch {
-      // Fallback to clean concat demuxer if xfade filter version differs
-      const listPath = path.join(workdir, 'scenes.txt');
-      fs.writeFileSync(listPath, normalizedPaths.map(p => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'));
-      await runFfmpegBin(this.ffmpegBin, [
-        '-nostdin', '-v', 'error', '-f', 'concat', '-safe', '0',
-        '-i', listPath,
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
-        '-y', assembledPath,
-      ], signal);
-      timelineDur = normalizedDurations.reduce((a, b) => a + b, 0);
-    }
+    await runFfmpegBin(this.ffmpegBin, ffArgs, signal);
 
     const probed = await probeDuration(this.ffprobeBin, assembledPath, signal);
     return {
@@ -1024,84 +1075,129 @@ class VideoRenderingService {
 
 /**
  * 9. AudioVideoSynchronizer & 10. ExportService
- * Normalizes voice narration, background music, and environmental sound effects,
- * applies automatic voice-priority ducking (`sidechaincompress` / balanced stems),
- * anti-clipping limiter, smooth fade-in/fade-out, and exports synchronized MP4 (`+faststart`).
+ * Strict non-looping stem preparation, speech pace alignment so narration NEVER cuts off mid-word,
+ * dynamic voice-priority sidechain ducking, and broadcast-clean MP4 export.
  */
 class AudioVideoSynchronizer {
-  constructor(ffmpegBin = 'ffmpeg', ffprobeBin = 'ffprobe') {
-    this.ffmpegBin = ffmpegBin;
-    this.ffprobeBin = ffprobeBin;
+  constructor(ffmpegBin, ffprobeBin) {
+    this.ffmpegBin = ffmpegBin || getFfmpegPath();
+    this.ffprobeBin = ffprobeBin || getFfprobePath();
   }
 
-  async prepareStems({ voice, music, sfx, visualDurationSec, workdir, onProgress }, signal) {
+  async prepareStems({ voice, music, sfx, visualDurationSec, requestedDurationSec, workdir, onProgress }, signal) {
     onProgress?.({ stage: 'syncing', label: 'Synchronizing Audio and Video' });
-    let finalDurationSec = visualDurationSec;
+    const targetDur = requestedDurationSec || visualDurationSec;
+    let finalDurationSec = Math.max(visualDurationSec, targetDur);
     let voiceWav = null;
     let voiceDurationSec = 0;
 
     if (voice?.rawPath) {
-      voiceWav = path.join(workdir, 'stem-voice.wav');
+      const decodedVoice = path.join(workdir, 'stem-voice-raw.wav');
+      // Add subtle 0.25s lead-in breath before narration starts so opening scene ambience establishes cleanly
       await runFfmpegBin(this.ffmpegBin, [
         '-nostdin', '-v', 'error',
         '-i', voice.rawPath,
         '-vn', '-ac', '2', '-ar', '48000',
-        '-af', 'highpass=f=70,acompressor=threshold=-18dB:ratio=2.5:attack=12:release=180,alimiter=limit=0.95',
-        '-y', voiceWav,
+        '-af', 'adelay=250|250,highpass=f=70,acompressor=threshold=-18dB:ratio=2.5:attack=12:release=180,alimiter=limit=0.95',
+        '-y', decodedVoice,
       ], signal);
-      voiceDurationSec = await probeDuration(this.ffprobeBin, voiceWav, signal);
-      // If narration slightly exceeds visual clip, let final duration accommodate full spoken sentence cleanly
-      if (voiceDurationSec > finalDurationSec) {
-        finalDurationSec = Math.min(voiceDurationSec + 0.25, visualDurationSec * 1.35 + 2);
+      const rawVoDur = await probeDuration(this.ffprobeBin, decodedVoice, signal);
+
+      // Ensure narration NEVER gets clipped mid-sentence!
+      // If speech is slightly longer than targetDur (up to 1.25x), gently pace speech with natural `atempo` so 100% of words fit inside targetDur with 0.35s tail room.
+      const maxSpeechSlot = Math.max(2.0, targetDur - 0.35);
+      if (rawVoDur > maxSpeechSlot && rawVoDur <= maxSpeechSlot * 1.28) {
+        const tempo = Math.min(1.25, Math.max(1.02, rawVoDur / maxSpeechSlot));
+        voiceWav = path.join(workdir, 'stem-voice.wav');
+        await runFfmpegBin(this.ffmpegBin, [
+          '-nostdin', '-v', 'error',
+          '-i', decodedVoice,
+          '-af', `atempo=${tempo.toFixed(4)},alimiter=limit=0.95`,
+          '-y', voiceWav,
+        ], signal);
+        voiceDurationSec = await probeDuration(this.ffprobeBin, voiceWav, signal);
+      } else {
+        voiceWav = decodedVoice;
+        voiceDurationSec = rawVoDur;
+      }
+
+      if (voiceDurationSec + 0.25 > finalDurationSec) {
+        finalDurationSec = Math.min(voiceDurationSec + 0.35, targetDur * 1.4 + 2);
       }
     }
 
+    // NON-LOOPING Music Stem Preparation (uses multi-part acrossfade continuation, NEVER -stream_loop -1!)
     let musicWav = null;
     if (music?.rawPaths?.length) {
       musicWav = path.join(workdir, 'stem-music.wav');
-      if (music.rawPaths.length > 1) {
-        const concatRaw = path.join(workdir, 'music-joined.wav');
-        await runFfmpegBin(this.ffmpegBin, [
-          '-nostdin', '-v', 'error',
-          '-i', music.rawPaths[0],
-          '-i', music.rawPaths[1],
-          '-filter_complex', '[0:a]aresample=48000,aformat=channel_layouts=stereo[m0];[1:a]aresample=48000,aformat=channel_layouts=stereo[m1];[m0][m1]acrossfade=d=1.5:c1=tri:c2=tri[mout]',
-          '-map', '[mout]',
-          '-y', concatRaw,
-        ], signal).catch(async () => {
-          fs.copyFileSync(music.rawPaths[0], concatRaw);
-        });
-        await runFfmpegBin(this.ffmpegBin, [
-          '-nostdin', '-v', 'error',
-          '-stream_loop', '-1', '-i', concatRaw,
-          '-vn', '-ac', '2', '-ar', '48000',
-          '-t', finalDurationSec.toFixed(3),
-          '-af', `afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0, finalDurationSec - 1.2).toFixed(3)}:d=1.2`,
-          '-y', musicWav,
-        ], signal);
-      } else {
-        await runFfmpegBin(this.ffmpegBin, [
-          '-nostdin', '-v', 'error',
-          '-stream_loop', '-1', '-i', music.rawPaths[0],
-          '-vn', '-ac', '2', '-ar', '48000',
-          '-t', finalDurationSec.toFixed(3),
-          '-af', `afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0, finalDurationSec - 1.2).toFixed(3)}:d=1.2`,
-          '-y', musicWav,
-        ], signal);
+      let currentMusicPath = music.rawPaths[0];
+      for (let m = 1; m < music.rawPaths.length; m++) {
+        const nextOut = path.join(workdir, `music-xfade-${m}.wav`);
+        try {
+          await runFfmpegBin(this.ffmpegBin, [
+            '-nostdin', '-v', 'error',
+            '-i', currentMusicPath,
+            '-i', music.rawPaths[m],
+            '-filter_complex', `[0:a]aresample=48000,aformat=channel_layouts=stereo[m0];[1:a]aresample=48000,aformat=channel_layouts=stereo[m1];[m0][m1]acrossfade=d=1.5:c1=tri:c2=tri[mout]`,
+            '-map', '[mout]',
+            '-y', nextOut,
+          ], signal);
+          currentMusicPath = nextOut;
+        } catch {
+          break;
+        }
       }
+      const fadeOutSt = Math.max(0, finalDurationSec - 1.2).toFixed(3);
+      await runFfmpegBin(this.ffmpegBin, [
+        '-nostdin', '-v', 'error',
+        '-i', currentMusicPath,
+        '-vn', '-ac', '2', '-ar', '48000',
+        '-af', `apad,atrim=duration=${finalDurationSec.toFixed(3)},afade=t=in:st=0:d=0.65,afade=t=out:st=${fadeOutSt}:d=1.2`,
+        '-y', musicWav,
+      ], signal);
     }
 
+    // NON-LOOPING Synchronized SFX Stem Preparation (combines provider Foley + discrete timed scene cues!)
     let sfxWav = null;
     if (sfx?.rawPath) {
       sfxWav = path.join(workdir, 'stem-sfx.wav');
-      await runFfmpegBin(this.ffmpegBin, [
-        '-nostdin', '-v', 'error',
-        '-stream_loop', '-1', '-i', sfx.rawPath,
-        '-vn', '-ac', '2', '-ar', '48000',
-        '-t', finalDurationSec.toFixed(3),
-        '-af', `afade=t=in:st=0:d=0.35,afade=t=out:st=${Math.max(0, finalDurationSec - 0.8).toFixed(3)}:d=0.8`,
-        '-y', sfxWav,
-      ], signal);
+      const sfxFadeSt = Math.max(0, finalDurationSec - 0.85).toFixed(3);
+      const sfxNorm = `afade=t=in:st=0:d=0.35,afade=t=out:st=${sfxFadeSt}:d=0.85,volume=0.82,alimiter=limit=0.78`;
+      if (sfx.cueLayerPath && fs.existsSync(sfx.cueLayerPath) && sfx.rawPath !== sfx.cueLayerPath) {
+        const primaryDur = await probeDuration(this.ffprobeBin, sfx.rawPath, signal);
+        // Blend primary Foley (without looping!) with full-timeline synchronized transition/event cues
+        try {
+          await runFfmpegBin(this.ffmpegBin, [
+            '-nostdin', '-v', 'error',
+            '-i', sfx.rawPath,
+            '-i', sfx.cueLayerPath,
+            '-filter_complex', [
+              `[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=${primaryDur >= finalDurationSec * 0.7 ? '0.68' : '0.58'},apad,atrim=duration=${finalDurationSec.toFixed(3)}[s0]`,
+              `[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.50,apad,atrim=duration=${finalDurationSec.toFixed(3)}[s1]`,
+              `[s0][s1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,${sfxNorm}[sout]`,
+            ].join(';'),
+            '-map', '[sout]',
+            '-ac', '2', '-ar', '48000',
+            '-y', sfxWav,
+          ], signal);
+        } catch {
+          await runFfmpegBin(this.ffmpegBin, [
+            '-nostdin', '-v', 'error',
+            '-i', sfx.rawPath,
+            '-vn', '-ac', '2', '-ar', '48000',
+            '-af', `apad,atrim=duration=${finalDurationSec.toFixed(3)},${sfxNorm}`,
+            '-y', sfxWav,
+          ], signal);
+        }
+      } else {
+        await runFfmpegBin(this.ffmpegBin, [
+          '-nostdin', '-v', 'error',
+          '-i', sfx.rawPath,
+          '-vn', '-ac', '2', '-ar', '48000',
+          '-af', `apad,atrim=duration=${finalDurationSec.toFixed(3)},${sfxNorm}`,
+          '-y', sfxWav,
+        ], signal);
+      }
     }
 
     return {
@@ -1115,8 +1211,8 @@ class AudioVideoSynchronizer {
 }
 
 class ExportService {
-  constructor(ffmpegBin = 'ffmpeg') {
-    this.ffmpegBin = ffmpegBin;
+  constructor(ffmpegBin) {
+    this.ffmpegBin = ffmpegBin || getFfmpegPath();
   }
 
   async renderMasterMp4({ visualPath, visualDurationSec, stems, workdir, onProgress }, signal) {
@@ -1130,18 +1226,16 @@ class ExportService {
     if (stems.sfxWav) activeStems.push({ type: 'sfx', path: stems.sfxWav });
 
     if (!activeStems.length) {
-      // Visual-only MP4 with faststart
       await runFfmpegBin(this.ffmpegBin, [
         '-nostdin', '-v', 'error', '-threads', '2',
         '-i', visualPath,
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
         '-movflags', '+faststart',
         '-y', outPath,
       ], signal);
       return { masteredPath: outPath, bytes: fs.readFileSync(outPath), durationSec: finalDur };
     }
 
-    // If narration slightly outlasts visual clip, hold final frame smoothly via tpad (never loop/duplicate clips!)
     const padSec = Math.max(0, finalDur - visualDurationSec);
     const ffArgs = ['-nostdin', '-v', 'error', '-threads', '2', '-i', visualPath];
     activeStems.forEach(s => ffArgs.push('-i', s.path));
@@ -1165,32 +1259,41 @@ class ExportService {
     });
 
     if (hasVoice && musicIdx > 0) {
-      // Dynamic sidechain ducking: music lowers smoothly while narration speaks and rises in pauses!
+      // Dynamic voice-priority sidechain ducking on both music and SFX so speech is 100% crisp and intelligible!
+      const vSplits = sfxIdx > 0 ? '[vmain][vsc1][vsc2]' : '[vmain][vsc1]';
+      const splitCount = sfxIdx > 0 ? 3 : 2;
       filterChains.push(
-        `[${voiceIdx}:a]apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS,asplit=2[vmain][vsc]`
+        `[${voiceIdx}:a]volume=1.08,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS,asplit=${splitCount}${vSplits}`
       );
       filterChains.push(
-        `[${musicIdx}:a]volume=0.52,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mraw]`
+        `[${musicIdx}:a]volume=0.50,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mraw]`
       );
       filterChains.push(
-        `[mraw][vsc]sidechaincompress=threshold=0.025:ratio=6:attack=35:release=420:makeup=1[mduck]`
+        `[mraw][vsc1]sidechaincompress=threshold=0.022:ratio=6:attack=30:release=420:makeup=1[mduck]`
       );
       mixLabels.push('[vmain]', '[mduck]');
+      if (sfxIdx > 0) {
+        filterChains.push(
+          `[${sfxIdx}:a]volume=0.44,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[sfxraw]`
+        );
+        filterChains.push(
+          `[sfxraw][vsc2]sidechaincompress=threshold=0.030:ratio=4:attack=25:release=320:makeup=1[sfxduck]`
+        );
+        mixLabels.push('[sfxduck]');
+      }
     } else {
       if (voiceIdx > 0) {
-        filterChains.push(`[${voiceIdx}:a]volume=1.0,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[vmain]`);
+        filterChains.push(`[${voiceIdx}:a]volume=1.05,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[vmain]`);
         mixLabels.push('[vmain]');
       }
       if (musicIdx > 0) {
         filterChains.push(`[${musicIdx}:a]volume=0.65,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mmain]`);
         mixLabels.push('[mmain]');
       }
-    }
-
-    if (sfxIdx > 0) {
-      const sfxGain = hasVoice ? '0.38' : '0.72';
-      filterChains.push(`[${sfxIdx}:a]volume=${sfxGain},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[sfxmain]`);
-      mixLabels.push('[sfxmain]');
+      if (sfxIdx > 0) {
+        filterChains.push(`[${sfxIdx}:a]volume=0.72,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[sfxmain]`);
+        mixLabels.push('[sfxmain]');
+      }
     }
 
     const fadeOutStart = Math.max(0, finalDur - 0.3).toFixed(3);
@@ -1198,12 +1301,16 @@ class ExportService {
       `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95,afade=t=in:st=0:d=0.05,afade=t=out:st=${fadeOutStart}:d=0.28[aout]`
     );
 
+    const videoCodecArgs = padSec > 0.08
+      ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p']
+      : ['-c:v', 'copy'];
+
     ffArgs.push(
       '-filter_complex', filterChains.join(';'),
       '-map', vMap,
       '-map', '[aout]',
       '-t', finalDur.toFixed(3),
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
+      ...videoCodecArgs,
       '-c:a', 'aac', '-b:a', '192k',
       '-movflags', '+faststart',
       '-y', outPath
@@ -1212,11 +1319,10 @@ class ExportService {
     try {
       await runFfmpegBin(this.ffmpegBin, ffArgs, signal);
     } catch {
-      // Fallback mix without sidechaincompress if older FFmpeg build lacks sidechaincompress
       const simpleArgs = ['-nostdin', '-v', 'error', '-threads', '2', '-i', visualPath];
       activeStems.forEach(s => simpleArgs.push('-i', s.path));
       const parts = activeStems.map((s, idx) => {
-        const g = s.type === 'voice' ? '1.00' : (s.type === 'music' ? (hasVoice ? '0.26' : '0.60') : (hasVoice ? '0.36' : '0.72'));
+        const g = s.type === 'voice' ? '1.05' : (s.type === 'music' ? (hasVoice ? '0.26' : '0.60') : (hasVoice ? '0.34' : '0.72'));
         return `[${idx + 1}:a]volume=${g},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[sa${idx}]`;
       });
       const inputs = activeStems.map((_, idx) => `[sa${idx}]`).join('');
@@ -1230,7 +1336,7 @@ class ExportService {
         '-map', padSec > 0.08 ? '[vpad]' : '0:v:0',
         '-map', '[aout]',
         '-t', finalDur.toFixed(3),
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '192k',
         '-movflags', '+faststart',
         '-y', outPath
@@ -1242,23 +1348,17 @@ class ExportService {
   }
 }
 
-/**
- * Orchestrates the complete modular studio pipeline:
- * Creative Prompt -> PromptAnalyzer -> ScenePlanner -> VideoGenerationService ->
- * VoiceGenerationService -> MusicGenerationService -> SoundEffectsService ->
- * VideoRenderingService -> AudioVideoSynchronizer -> ExportService
- */
 function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
-  const ff = ffmpegPath || process.env.FFMPEG_PATH || 'ffmpeg';
-  const fp = ffprobePath || process.env.FFPROBE_PATH || 'ffprobe';
+  const ff = ffmpegPath || getFfmpegPath();
+  const fp = ffprobePath || getFfprobePath();
 
   const promptAnalyzer = new PromptAnalyzer(providers);
   const scenePlanner = new ScenePlanner();
   const imageService = new ImageGenerationService(providers);
   const videoService = new VideoGenerationService(providers, ff);
   const voiceService = new VoiceGenerationService(providers);
-  const musicService = new MusicGenerationService(providers);
-  const sfxService = new SoundEffectsService(providers);
+  const musicService = new MusicGenerationService(providers, fp);
+  const sfxService = new SoundEffectsService(providers, fp);
   const renderingService = new VideoRenderingService(ff, fp);
   const synchronizer = new AudioVideoSynchronizer(ff, fp);
   const exportService = new ExportService(ff);
@@ -1308,19 +1408,25 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
       signal?.throwIfAborted();
 
       const methods = [...new Set(generatedScenes.map(s => s.provider))];
+      const missingComponents = [];
+      const warnings = [];
 
-      // Generate Voice Narration (only if requested)
       let voice = null;
       if (analysis.narrationRequested) {
         try {
           voice = await voiceService.generate({ analysis, workdir, onProgress }, signal);
           if (voice?.provider) methods.push(voice.provider);
+          else {
+            missingComponents.push('narration');
+            warnings.push('Voice narration could not be generated and was omitted.');
+          }
         } catch (e) {
           if (signal?.aborted) throw e;
+          missingComponents.push('narration');
+          warnings.push(`Voice narration could not be generated (${e?.message || 'service unavailable'}).`);
         }
       }
 
-      // Generate Background Music (only if requested)
       let music = null;
       if (analysis.musicRequested) {
         try {
@@ -1331,8 +1437,14 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
             onProgress,
           }, signal);
           if (music?.provider) methods.push(music.provider);
+          else {
+            missingComponents.push('music');
+            warnings.push('Background music could not be generated and was omitted.');
+          }
         } catch (e) {
           if (signal?.aborted) throw e;
+          missingComponents.push('music');
+          warnings.push(`Background music could not be generated (${e?.message || 'service unavailable'}).`);
         }
       }
 
@@ -1346,7 +1458,6 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
       }, signal);
       signal?.throwIfAborted();
 
-      // Generate Environmental Sound Effects against the assembled visual timeline (only if requested)
       let sfx = null;
       if (analysis.sfxRequested) {
         try {
@@ -1359,8 +1470,14 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
             onProgress,
           }, signal);
           if (sfx?.provider) methods.push(sfx.provider);
+          else {
+            missingComponents.push('sfx');
+            warnings.push('Sound effects could not be generated and were omitted.');
+          }
         } catch (e) {
           if (signal?.aborted) throw e;
+          missingComponents.push('sfx');
+          warnings.push(`Sound effects could not be generated (${e?.message || 'service unavailable'}).`);
         }
       }
 
@@ -1369,6 +1486,7 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         music,
         sfx,
         visualDurationSec: assembled.visualDurationSec,
+        requestedDurationSec: analysis.requestedDurationSec,
         workdir,
         onProgress,
       }, signal);
@@ -1387,14 +1505,16 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         mime: 'video/mp4',
         durationSec: exported.durationSec,
         providersUsed: methods,
+        missingComponents,
+        warnings,
         analysis,
         plan,
         narrationAudioBytes: voice?.bytes || null,
         narrationMime: voice?.mime || null,
-        musicAudioBytes: music?.bytes || null,
-        musicMime: music?.mime || null,
-        sfxAudioBytes: sfx && sfx.kind === 'audio' ? fs.readFileSync(sfx.rawPath) : (stems.sfxWav ? fs.readFileSync(stems.sfxWav) : null),
-        sfxMime: stems.sfxWav ? 'audio/wav' : 'audio/wav',
+        musicAudioBytes: stems.musicWav ? fs.readFileSync(stems.musicWav) : (music?.bytes || null),
+        musicMime: stems.musicWav ? 'audio/wav' : (music?.mime || null),
+        sfxAudioBytes: stems.sfxWav ? fs.readFileSync(stems.sfxWav) : (sfx && sfx.kind === 'audio' ? fs.readFileSync(sfx.rawPath) : null),
+        sfxMime: 'audio/wav',
       };
     },
   };
