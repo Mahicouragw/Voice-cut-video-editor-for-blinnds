@@ -4579,8 +4579,8 @@
             aspectRatio: ['16:9', '9:16', '1:1'].includes(aspectRatio) ? aspectRatio : (aspectRatio === '4:5' ? '9:16' : '16:9'),
             duration: sc.providerDurationSec,
             imageDataUrl: i === 0 ? imageDataUrl : null,
-            includeSceneAudio: isSingle ? Boolean(finalAnalysis.sfxRequested) : Boolean(finalAnalysis.sfxRequested && i === 0),
-            sfxPrompt: finalAnalysis.sfxPrompt || '',
+            includeSceneAudio: Boolean(finalAnalysis.sfxRequested),
+            sfxPrompt: sc.sfxPrompt || finalAnalysis.sfxPrompt || '',
             includeMusic: isSingle ? Boolean(finalAnalysis.musicRequested) : false,
             musicPrompt: finalAnalysis.musicPrompt || '',
             voiceLanguage: isSingle && finalAnalysis.narrationRequested ? finalAnalysis.narrationLanguage : 'none',
@@ -4631,6 +4631,52 @@
           } catch {}
         }
 
+        renderStudioStageProgress('syncing', 'Synchronizing Audio and Video', finalAnalysis);
+        let masterAudio = null;
+        if (scenes.length > 1 && (narrationBlob || musicBlob)) {
+          try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) {
+              const decCtx = new AC({ sampleRate: 48000 });
+              const decodeOpt = async (b) => {
+                if (!b) return null;
+                try { return await decCtx.decodeAudioData((await b.arrayBuffer()).slice(0)); } catch { return null; }
+              };
+              const [voBuf, musBuf] = await Promise.all([decodeOpt(narrationBlob), decodeOpt(musicBlob)]);
+              try { await decCtx.close(); } catch {}
+              const sr = 48000;
+              const targetSamples = Math.max(
+                Math.round(duration * sr),
+                voBuf ? voBuf.length : 0
+              );
+              const left = new Float32Array(targetSamples);
+              const right = new Float32Array(targetSamples);
+              let env = 0;
+              const voL = voBuf ? voBuf.getChannelData(0) : null;
+              const voR = voBuf ? (voBuf.numberOfChannels > 1 ? voBuf.getChannelData(1) : voL) : null;
+              const muL = musBuf ? musBuf.getChannelData(0) : null;
+              const muR = musBuf ? (musBuf.numberOfChannels > 1 ? musBuf.getChannelData(1) : muL) : null;
+              for (let s = 0; s < targetSamples; s++) {
+                const vl = voL && s < voL.length ? voL[s] : 0;
+                const vr = voR && s < voR.length ? voR[s] : 0;
+                const vAbs = Math.max(Math.abs(vl), Math.abs(vr));
+                env = vAbs > env ? env + (vAbs - env) * 0.015 : env + (vAbs - env) * 0.0008;
+                // Smooth automatic voice-priority ducking on background music
+                const duckGain = voL ? Math.max(0.22, 0.55 - Math.min(0.33, env * 2.2)) : 0.62;
+                const ml = muL && muL.length ? muL[s % muL.length] * duckGain : 0;
+                const mr = muR && muR.length ? muR[s % muR.length] * duckGain : 0;
+                // Smooth fade-in (0.4s) & fade-out (0.8s)
+                const fadeIn = Math.min(1, s / (0.4 * sr));
+                const fadeOut = Math.min(1, (targetSamples - 1 - s) / (0.8 * sr));
+                const f = Math.max(0, Math.min(fadeIn, fadeOut));
+                left[s] = Math.max(-0.95, Math.min(0.95, vl * 1.0 + ml * f));
+                right[s] = Math.max(-0.95, Math.min(0.95, vr * 1.0 + mr * f));
+              }
+              masterAudio = { sampleRate: sr, left, right };
+            }
+          } catch {}
+        }
+
         renderStudioStageProgress('assembling', 'Assembling Final Video', finalAnalysis);
         if (sceneFiles.length === 1) {
           videoBlob = sceneFiles[0];
@@ -4638,6 +4684,7 @@
           const mergeRes = await VoiceCutMerge.mergeMp4Files(sceneFiles, {
             isCancelled: () => abortCtrl.signal.aborted,
             onProgress: () => {},
+            masterAudio,
           });
           videoBlob = mergeRes?.file || mergeRes;
           if (mergeRes?.durationSec) finalDurationSec = mergeRes.durationSec;

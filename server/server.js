@@ -456,10 +456,33 @@ function createApp(options={}) {
         const masteredPath=path.join(workdir,'mastered.mp4');
         const ffArgs=['-nostdin','-v','error','-threads','2','-stream_loop','-1','-i',rawVidPath];
         audioStems.forEach(s=>ffArgs.push('-i',s.path));
-        const filterParts=audioStems.map((s,idx)=>`[${idx+1}:a]volume=${s.gain.toFixed(2)},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[a${idx}]`);
-        const mixInputs=audioStems.map((_,idx)=>`[a${idx}]`).join('');
-        const fadeOutStart=Math.max(0,finalDur-0.25).toFixed(3);
-        const filterGraph=`${filterParts.join(';')};${mixInputs}amix=inputs=${audioStems.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95,afade=t=in:st=0:d=0.04,afade=t=out:st=${fadeOutStart}:d=0.22[aout]`;
+        const hasVoStem=wantNarration&&audioStems.some(s=>s.gain===1.0);
+        const voIdx=hasVoStem?audioStems.findIndex(s=>s.gain===1.0)+1:-1;
+        const musIdx=wantMusic?audioStems.findIndex(s=>s.path.endsWith('music.wav'))+1:-1;
+        let filterGraph='';
+        if(voIdx>0&&musIdx>0) {
+          // Real dynamic voice-priority sidechain ducking for /api/generate-video too!
+          const parts=[
+            `[${voIdx}:a]apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS,asplit=2[vmain][vsc]`,
+            `[${musIdx}:a]volume=0.52,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mraw]`,
+            `[mraw][vsc]sidechaincompress=threshold=0.025:ratio=6:attack=35:release=420:makeup=1[mduck]`,
+          ];
+          const labels=['[vmain]','[mduck]'];
+          audioStems.forEach((s,idx)=>{
+            const inIdx=idx+1;
+            if(inIdx!==voIdx&&inIdx!==musIdx) {
+              parts.push(`[${inIdx}:a]volume=${s.gain.toFixed(2)},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[ax${inIdx}]`);
+              labels.push(`[ax${inIdx}]`);
+            }
+          });
+          const fadeOutStart=Math.max(0,finalDur-0.25).toFixed(3);
+          filterGraph=`${parts.join(';')};${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95,afade=t=in:st=0:d=0.04,afade=t=out:st=${fadeOutStart}:d=0.22[aout]`;
+        } else {
+          const filterParts=audioStems.map((s,idx)=>`[${idx+1}:a]volume=${s.gain.toFixed(2)},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[a${idx}]`);
+          const mixInputs=audioStems.map((_,idx)=>`[a${idx}]`).join('');
+          const fadeOutStart=Math.max(0,finalDur-0.25).toFixed(3);
+          filterGraph=`${filterParts.join(';')};${mixInputs}amix=inputs=${audioStems.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95,afade=t=in:st=0:d=0.04,afade=t=out:st=${fadeOutStart}:d=0.22[aout]`;
+        }
         ffArgs.push(
           '-filter_complex',filterGraph,
           '-map','0:v:0','-map','[aout]',
@@ -468,7 +491,16 @@ function createApp(options={}) {
           '-c:a','aac','-b:a','160k','-movflags','+faststart',
           '-y',masteredPath
         );
-        await runBin(ff,ffArgs);
+        try {
+          await runBin(ff,ffArgs);
+        } catch {
+          const fallbackArgs=['-nostdin','-v','error','-threads','2','-stream_loop','-1','-i',rawVidPath];
+          audioStems.forEach(s=>fallbackArgs.push('-i',s.path));
+          const fp2=audioStems.map((s,idx)=>`[${idx+1}:a]volume=${s.gain.toFixed(2)},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[a${idx}]`);
+          const mi2=audioStems.map((_,idx)=>`[a${idx}]`).join('');
+          fallbackArgs.push('-filter_complex',`${fp2.join(';')};${mi2}amix=inputs=${audioStems.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`,'-map','0:v:0','-map','[aout]','-t',finalDur.toFixed(3),'-c:v','libx264','-preset','ultrafast','-crf','22','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k','-movflags','+faststart','-y',masteredPath);
+          await runBin(ff,fallbackArgs);
+        }
         signal.throwIfAborted();
         const masteredBytes=fs.readFileSync(masteredPath);
         res.set('Content-Type','video/mp4');

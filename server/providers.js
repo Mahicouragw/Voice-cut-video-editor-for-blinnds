@@ -582,7 +582,7 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
     },
     async generateVideoFoley({videoBytes,prompt,duration=8,model='auto'},signal) {
       const cleanPrompt=String(prompt||'ambient realistic scene sound effects').trim().slice(0,500);
-      const dur=Math.max(2,Math.min(15,Number(duration)||8));
+      const dur=Math.max(2,Math.min(16,Number(duration)||8));
       const picked=String(model||'auto').toLowerCase();
       const {Client,handle_file}=await loadGradioClient();
       const opts=hfToken?{token:hfToken}:{};
@@ -598,7 +598,7 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
             seed:-1,
             num_steps:25,
             cfg_strength:4.5,
-            duration:Math.min(12,dur),
+            duration:Math.min(16,dur),
           });
           const url=extractGradioMediaUrl(res?.data);
           if(!url) throw new ServiceError(502,'BAD_AUDIO_RESPONSE','MMAudio video-to-audio returned no media URL.');

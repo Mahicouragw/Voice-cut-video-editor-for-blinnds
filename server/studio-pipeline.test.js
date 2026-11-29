@@ -115,7 +115,7 @@ test('PromptAnalyzer & ScenePlanner cover English narration, genuine Telugu narr
   assert.equal(sadPrompt.voiceStyle, 'sad');
 
   const intensePrompt = await pipeline.promptAnalyzer.analyze({
-    prompt: 'Create a 15 second intense urgent thriller chase scene with dramatic voiceover.',
+    prompt: 'Create a 15 second intense urgent thriller chase scene with voiceover.',
     durationSec: 15,
   });
   assert.equal(intensePrompt.voiceStyle, 'intense');
@@ -125,6 +125,65 @@ test('PromptAnalyzer & ScenePlanner cover English narration, genuine Telugu narr
     durationSec: 15,
   });
   assert.equal(seriousPrompt.voiceStyle, 'serious');
+
+  // Structured multi-section director prompt: must NOT false-trigger "silent video" negation on
+  // "Do not generate a silent video", must extract exact quoted narration verbatim, isolate VISUAL VIDEO PROMPT
+  // from audio/mixing instructions, split chronological transition beats across scenes, and map SFX bullets per scene!
+  const structuredDirectorPrompt = [
+    'Create a 15-second cinematic fantasy adventure video with high-quality visuals and perfectly synchronized audio.',
+    '',
+    'VISUAL VIDEO PROMPT:',
+    'A mysterious ancient kingdom surrounded by enormous mountains, beautiful waterfalls, glowing forests, and a massive golden castle. Begin with a cinematic aerial camera movement across the mountains toward the castle. Dark clouds slowly move across the sky as golden sunlight breaks through them. A majestic eagle flies across the screen. Show magical glowing particles floating in the air. Transition smoothly to a brave warrior standing on a mountain cliff, looking toward the kingdom. Use realistic lighting, detailed environments, cinematic camera movements, dramatic atmosphere, and professional Hollywood-style visual quality.',
+    '',
+    'BACKGROUND MUSIC:',
+    'Generate original cinematic orchestral fantasy background music. Start with soft atmospheric pads and emotional piano. Gradually introduce deep orchestral drums, powerful strings, brass, and epic choir textures. Build intensity toward the final scene. Keep the music immersive and balanced underneath the voice narration.',
+    '',
+    'SOUND EFFECTS:',
+    '- Gentle mountain wind blowing throughout the opening.',
+    '- Realistic eagle wings flapping during the aerial shot.',
+    '- Waterfall ambience in the kingdom scene.',
+    '- Deep cinematic whoosh during scene transitions.',
+    '- Magical sparkling sounds when glowing particles appear.',
+    '- Powerful cinematic impact when the castle is revealed.',
+    '- Low atmospheric rumble during the dramatic ending.',
+    '',
+    'ENGLISH VOICE NARRATION:',
+    'Use a deep, clear, professional male English narrator with a cinematic storytelling voice.',
+    'Narration:',
+    '"Beyond the mountains, beyond the clouds, lies a kingdom forgotten by time. A land of mystery, courage, and ancient legends. But destiny is calling... and a new adventure is about to begin."',
+    '',
+    'AUDIO MIXING AND QUALITY:',
+    '- Keep narration louder than background music.',
+    '- Automatically reduce background music volume while narration is playing.',
+    '',
+    'FINAL OUTPUT:',
+    'Generate a complete cinematic video with synchronized visuals, original background music, realistic sound effects, and English voice narration. Do not generate a silent video. Do not omit any audio layer.',
+  ].join('\n');
+
+  const { analysis: dirAnalysis, plan: dirPlan } = await pipeline.analyzeAndPlan({
+    prompt: structuredDirectorPrompt,
+    durationSec: 15,
+    aspectRatio: '16:9',
+  });
+  assert.equal(dirAnalysis.narrationRequested, true, '"Do not generate a silent video" must NEVER disable narration');
+  assert.equal(dirAnalysis.narrationLanguage, 'en');
+  assert.equal(dirAnalysis.voiceGender, 'male');
+  assert.equal(dirAnalysis.voiceStyle, 'storytelling');
+  assert.equal(
+    dirAnalysis.narrationScript,
+    'Beyond the mountains, beyond the clouds, lies a kingdom forgotten by time. A land of mystery, courage, and ancient legends. But destiny is calling... and a new adventure is about to begin.'
+  );
+  assert.equal(dirAnalysis.musicRequested, true);
+  assert.match(dirAnalysis.musicPrompt, /orchestral fantasy/i);
+  assert.doesNotMatch(dirAnalysis.musicPrompt, /AUDIO MIXING/i);
+  assert.equal(dirAnalysis.sfxRequested, true);
+  assert.match(dirAnalysis.sfxPrompt, /eagle wings flapping/i);
+  assert.equal(dirPlan.scenes.length, 2);
+  assert.match(dirPlan.scenes[0].visualPrompt, /eagle flies across the screen/i);
+  assert.doesNotMatch(dirPlan.scenes[0].visualPrompt, /AUDIO MIXING|BACKGROUND MUSIC|SOUND EFFECTS/i, 'visual prompt stays pure visual');
+  assert.match(dirPlan.scenes[1].visualPrompt, /brave warrior standing on a mountain cliff/i);
+  assert.match(dirPlan.scenes[0].sfxPrompt, /eagle wings/i);
+  assert.match(dirPlan.scenes[1].sfxPrompt, /whoosh|rumble/i);
 
   // Test 7 & 8: 30s and 60s multi-scene planning (never restricts to a single 6s clip)
   const plan30 = pipeline.scenePlanner.plan({ ...enAnalysis, requestedDurationSec: 30, targetSceneCount: 3 });

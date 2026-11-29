@@ -55,5 +55,37 @@ test('analyzeCreativePromptLocally detects language, narration intent, and Auto 
   });
   assert.equal(sadPlan.analysis.voiceStyle, 'sad');
   assert.equal(sadPlan.analysis.musicRequested, false);
+
+  // Structured multi-section prompt with "Do not generate a silent video" + quoted narration + transition beat
+  const structuredClient = Studio.analyzeCreativePromptLocally({
+    prompt: [
+      'Create a 15-second cinematic fantasy adventure video.',
+      'VISUAL VIDEO PROMPT:',
+      'A mysterious ancient kingdom with enormous mountains and a golden castle. A majestic eagle flies across the screen. Transition smoothly to a brave warrior standing on a mountain cliff, looking toward the kingdom.',
+      'BACKGROUND MUSIC:',
+      'Generate original cinematic orchestral fantasy background music with piano, drums, strings, brass, and choir.',
+      'SOUND EFFECTS:',
+      '- Gentle mountain wind blowing.',
+      '- Realistic eagle wings flapping.',
+      '- Deep cinematic whoosh during scene transitions.',
+      '- Low atmospheric rumble during the dramatic ending.',
+      'ENGLISH VOICE NARRATION:',
+      'Use a deep, clear, professional male English narrator with a cinematic storytelling voice.',
+      'Narration:',
+      '"Beyond the mountains, beyond the clouds, lies a kingdom forgotten by time."',
+      'FINAL OUTPUT:',
+      'Do not generate a silent video. Do not omit any audio layer.',
+    ].join('\n'),
+    durationSec: 15,
+    aspectRatio: '16:9',
+  });
+  assert.equal(structuredClient.analysis.narrationRequested, true, 'double negative "Do not generate a silent video" keeps narration enabled');
+  assert.equal(structuredClient.analysis.voiceGender, 'male');
+  assert.equal(structuredClient.analysis.voiceStyle, 'storytelling');
+  assert.equal(structuredClient.analysis.narrationScript, 'Beyond the mountains, beyond the clouds, lies a kingdom forgotten by time.');
+  assert.equal(structuredClient.scenes.length, 2);
+  assert.match(structuredClient.scenes[0].visualPrompt, /eagle flies/);
+  assert.doesNotMatch(structuredClient.scenes[0].visualPrompt, /FINAL OUTPUT|BACKGROUND MUSIC/);
+  assert.match(structuredClient.scenes[1].visualPrompt, /brave warrior/);
 });
 
