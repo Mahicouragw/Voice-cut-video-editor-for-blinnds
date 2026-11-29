@@ -368,6 +368,96 @@
     { code: 'ko', words: /\b(korean|한국어)\b/i, script: /[\uAC00-\uD7AF]/ },
   ];
 
+  const CLIENT_SECTION_DEFS = [
+    { key: 'visual', re: /^(?:#+\s*)?(?:visual\s+video\s+prompt|visual\s+prompt|video\s+prompt|visuals?|scene\s+description|scenes?)\s*:?\s*$/im },
+    { key: 'music', re: /^(?:#+\s*)?(?:background\s+music|music\s+prompt|musical\s+score|soundtrack|bgm|music)\s*:?\s*$/im },
+    { key: 'sfx', re: /^(?:#+\s*)?(?:sound\s+effects?|sfx\s+prompt|environmental\s+sounds?|foley|sfx)\s*:?\s*$/im },
+    { key: 'narration', re: /^(?:#+\s*)?(?:[a-z]+\s+)?(?:voice\s+narration|voice[-\s]?over(?:\s+script)?|narration\s+script|spoken\s+narration|narrator)\s*:?\s*$/im },
+    { key: 'mixing', re: /^(?:#+\s*)?(?:audio\s+mixing(?:\s+and\s+quality)?|mixing\s+and\s+mastering|audio\s+quality|mixing)\s*:?\s*$/im },
+    { key: 'final', re: /^(?:#+\s*)?(?:final\s+output|output\s+requirements?|deliverables?|important\s+rules?)\s*:?\s*$/im },
+  ];
+
+  function parseStructuredPromptClient(rawPrompt) {
+    const full = String(rawPrompt || '').replace(/\r\n/g, '\n').trim();
+    const buckets = { preamble: [], visual: [], music: [], sfx: [], narration: [], mixing: [], final: [] };
+    let current = 'preamble';
+    for (const line of full.split('\n')) {
+      const trimmed = line.trim();
+      let switched = false;
+      for (const def of CLIENT_SECTION_DEFS) {
+        if (def.re.test(trimmed)) { current = def.key; switched = true; break; }
+      }
+      if (switched) continue;
+      const inlineMatch = /^(?:#+\s*)?(visual\s+video\s+prompt|visual\s+prompt|background\s+music|sound\s+effects?|(?:\w+\s+)?voice\s+narration|audio\s+mixing(?:\s+and\s+quality)?|final\s+output)\s*:\s*(.+)$/i.exec(trimmed);
+      if (inlineMatch) {
+        const lbl = inlineMatch[1].toLowerCase();
+        if (lbl.includes('visual')) current = 'visual';
+        else if (lbl.includes('music')) current = 'music';
+        else if (lbl.includes('sound')) current = 'sfx';
+        else if (lbl.includes('narration')) current = 'narration';
+        else if (lbl.includes('mixing')) current = 'mixing';
+        else if (lbl.includes('output')) current = 'final';
+        buckets[current].push(inlineMatch[2]);
+        continue;
+      }
+      buckets[current].push(line);
+    }
+    const join = arr => arr.join('\n').trim();
+    const narrationBlock = join(buckets.narration);
+    const sfxText = join(buckets.sfx);
+    const sfxBullets = sfxText
+      .split('\n')
+      .map(l => l.replace(/^\s*[-*•\d.)]+\s*/, '').trim())
+      .filter(l => l.length > 4 && !/^synchronize\s+every\s+sound/i.test(l));
+
+    let quotedNarration = '';
+    for (const src of (narrationBlock ? [narrationBlock, full] : [full])) {
+      const labeledQuote = /(?:narration|script|voice[-\s]?over|say(?:ing)?)\s*:\s*[\n\s]*["“”]([\s\S]{6,1200}?)["“”]/i.exec(src);
+      if (labeledQuote) { quotedNarration = labeledQuote[1].replace(/\s+/g, ' ').trim(); break; }
+      const quotes = [...src.matchAll(/["“”]([^"“”]{8,1200})["“”]/g)].map(m => m[1].replace(/\s+/g, ' ').trim());
+      if (quotes.length) { quotedNarration = quotes.sort((a, b) => b.length - a.length)[0]; break; }
+    }
+    return {
+      preamble: join(buckets.preamble),
+      visual: join(buckets.visual),
+      music: join(buckets.music),
+      sfx: sfxText,
+      sfxBullets,
+      narrationBlock,
+      quotedNarration,
+    };
+  }
+
+  function splitVisualBeatsClient(visualText, targetCount) {
+    const clean = String(visualText || '').replace(/\s+/g, ' ').trim();
+    if (!clean || targetCount <= 1) return [clean];
+    const sentences = clean.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+    const styleDirectives = [];
+    const actionSentences = [];
+    for (const s of sentences) {
+      if (/^(use\s+realistic\s+lighting|maintain\s+consistent|keep\s+the\s+camera\s+style|cinematic\s+quality|8k|photorealistic)/i.test(s)) styleDirectives.push(s);
+      else actionSentences.push(s);
+    }
+    const usable = actionSentences.length ? actionSentences : sentences;
+    if (usable.length <= 1) return Array.from({ length: targetCount }, () => clean);
+    const transIdx = usable.findIndex((s, idx) => idx > 0 && /^(transition\s+(?:smoothly\s+)?to|cut\s+to|next\s+show|then\s+transition\s+to|finally\s+show|end\s+with)\b/i.test(s));
+    if (targetCount === 2 && transIdx > 0) {
+      const suffix = styleDirectives.length ? ' ' + styleDirectives.join(' ') : '';
+      return [
+        usable.slice(0, transIdx).join(' ') + suffix,
+        `${usable.slice(transIdx).join(' ')} Context: ${usable[0]}${suffix}`,
+      ];
+    }
+    return Array.from({ length: targetCount }, (_, i) => {
+      const start = Math.floor((i * usable.length) / targetCount);
+      const end = Math.max(start + 1, Math.floor(((i + 1) * usable.length) / targetCount));
+      const chunk = usable.slice(start, end).join(' ');
+      const withAnchor = i > 0 && start > 0 ? `${chunk} Visual world: ${usable[0]}` : chunk;
+      const suffix = styleDirectives.length ? ' ' + styleDirectives.join(' ') : '';
+      return (withAnchor + suffix).trim();
+    });
+  }
+
   function analyzeCreativePromptLocally({
     prompt = '',
     mode = 'text-to-video',
@@ -382,72 +472,90 @@
   } = {}) {
     const text = String(prompt || '').trim();
     const dur = Math.max(4, Math.min(180, Math.round(Number(durationSec) || 10)));
+    const structured = parseStructuredPromptClient(text);
+    const langSearch = structured.narrationBlock || text;
 
     let lang = voiceLanguage && voiceLanguage !== 'auto' && voiceLanguage !== 'none' ? voiceLanguage : '';
     if (!lang) {
-      for (const r of CLIENT_LANG_RULES) { if (r.words && r.words.test(text)) { lang = r.code; break; } }
+      for (const r of CLIENT_LANG_RULES) { if (r.words && r.words.test(langSearch)) { lang = r.code; break; } }
     }
     if (!lang) {
-      for (const r of CLIENT_LANG_RULES) { if (r.script && r.script.test(text)) { lang = r.code; break; } }
+      for (const r of CLIENT_LANG_RULES) { if (r.script && r.script.test(langSearch)) { lang = r.code; break; } }
     }
     if (!lang) lang = 'en';
 
+    const voiceScope = structured.narrationBlock ? `${structured.narrationBlock}\n${structured.preamble || ''}` : text;
     let gender = voiceGender && voiceGender !== 'auto' ? voiceGender : '';
     if (!gender) {
-      if (/\b(male|man|boy|gentleman|deep voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(text)) gender = 'male';
+      if (/\b(male|man|boy|gentleman|deep voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(voiceScope) || /\b(male|man|boy|gentleman|deep voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(text)) gender = 'male';
       else gender = 'female';
     }
 
     let style = voiceStyle && voiceStyle !== 'auto' ? voiceStyle : '';
     if (!style) {
-      if (/\b(epic|heroic|legendary|grand|trailer|blockbuster)\b/i.test(text)) style = 'epic';
-      else if (/\b(intense|urgent|fierce|powerful|thrilling|suspense|dramatic)\b/i.test(text)) style = 'intense';
-      else if (/\b(sad|sadness|sorrow|somber|melanchol(?:y|ic)|grief|tragic|heartbreak)\b/i.test(text)) style = 'sad';
-      else if (/\b(serious|grave|solemn|stern|authoritative)\b/i.test(text)) style = 'serious';
-      else if (/\b(emotional|heartfelt|devotional|worship|touching|moving)\b/i.test(text)) style = 'emotional';
-      else if (/\b(cinematic|film|movie)\b/i.test(text)) style = 'cinematic';
-      else if (/\b(documentary|educational|informative|history)\b/i.test(text)) style = 'documentary';
-      else if (/\b(professional|corporate|clear|news|presenter)\b/i.test(text)) style = 'professional';
-      else if (/\b(storytelling|story|narrative|fable)\b/i.test(text)) style = 'storytelling';
-      else if (/\b(calm|peaceful|serene|meditative|gentle|soothing)\b/i.test(text)) style = 'calm';
-      else if (/\b(excited|energetic|inspiring|motivational|uplifting)\b/i.test(text)) style = 'excited';
-      else style = 'auto';
+      const checkStyle = (src) => {
+        if (!src) return '';
+        if (/\b(cinematic\s+storytelling|storytelling|story|narrative|fable)\b/i.test(src) && src === structured.narrationBlock) return 'storytelling';
+        if (/\b(epic|heroic|legendary|grand|trailer|blockbuster)\b/i.test(src)) return 'epic';
+        if (/\b(intense|urgent|fierce|thrilling|suspense)\b/i.test(src)) return 'intense';
+        if (/\b(sad|sadness|sorrow|somber|melanchol(?:y|ic)|grief|tragic|heartbreak)\b/i.test(src)) return 'sad';
+        if (/\b(serious|grave|solemn|stern|authoritative)\b/i.test(src)) return 'serious';
+        if (/\b(emotional|heartfelt|devotional|worship|touching|moving)\b/i.test(src)) return 'emotional';
+        if (/\b(cinematic|film|movie)\b/i.test(src)) return 'cinematic';
+        if (/\b(documentary|educational|informative|history)\b/i.test(src)) return 'documentary';
+        if (/\b(professional|corporate|clear|news|presenter)\b/i.test(src)) return 'professional';
+        if (/\b(storytelling|story|narrative|fable)\b/i.test(src)) return 'storytelling';
+        if (/\b(calm|peaceful|serene|meditative|gentle|soothing)\b/i.test(src)) return 'calm';
+        if (/\b(excited|energetic|inspiring|motivational|uplifting)\b/i.test(src)) return 'excited';
+        return '';
+      };
+      style = checkStyle(structured.narrationBlock) || checkStyle(structured.preamble) || checkStyle(text) || 'auto';
     }
 
+    // Strip double-negatives like "Do not generate a silent video" before checking negation keywords
+    const sanitizedNeg = text
+      .replace(/\b(?:do\s+not|don't|never|avoid)\s+(?:generate|create|make|produce|deliver|leave|output)\s+(?:a\s+|an\s+)?silent\s+video\b/gi, ' ')
+      .replace(/\bnot\s+a\s+silent\s+video\b/gi, ' ');
+
     const noNarration = voicePreference === 'off'
-      || /\b(no\s+(?:voice|narration|voiceover|voice-over|speech|dialogue|talking)|without\s+(?:voice|narration|voiceover|voice-over|speech|talking)|silent\s+video|visuals?\s+only|instrumental\s+only|mute\s+voice)\b/i.test(text);
+      || /\b(no\s+(?:voice|narration|voiceover|voice-over|speech|dialogue|talking)|without\s+(?:voice|narration|voiceover|voice-over|speech|talking)|(?<!not\s+a\s+)(?<!no\s+)silent\s+video|visuals?\s+only|instrumental\s+only|mute\s+voice)\b/i.test(sanitizedNeg);
     const narrationRequested = !noNarration && (
       voicePreference === 'on'
+      || Boolean(structured.narrationBlock || structured.quotedNarration)
       || /\b(narrat(?:e|ion|or)|voice[-\s]?over|voice\s+narration|male\s+voice|female\s+voice|speak(?:ing)?|explaining|explain\s+about|tell(?:ing)?\s+the\s+story|say(?:ing)?|monologue|dialogue|commentary)\b/i.test(text)
       || /(?:వివరిస్తూ|వాయిస్|కథనం|చెబుతూ|आवाज़|वर्णन|कहानी|குரல்|விவரிப்பு)/i.test(text)
     );
 
     const noMusic = musicPreference === 'off'
-      || /\b(no\s+(?:background\s+)?music|without\s+(?:background\s+)?music|music[-\s]?free|no\s+soundtrack|no\s+bgm)\b/i.test(text);
+      || /\b(no\s+(?:background\s+)?music|without\s+(?:background\s+)?music|music[-\s]?free|no\s+soundtrack|no\s+bgm)\b/i.test(sanitizedNeg);
     const musicRequested = !noMusic && (
       musicPreference === 'on'
+      || Boolean(structured.music)
       || /\b(music|soundtrack|score|bgm|orchestral|instrumental|melody|piano|flute|strings|violin|guitar|ambient\s+music|worship\s+video|devotional\s+music|peaceful\s+atmospheric\s+music|background\s+score)\b/i.test(text)
     );
 
     const noSfx = sfxPreference === 'off'
-      || /\b(no\s+(?:sound\s+effects?|sfx|foley|ambient\s+sounds?)|without\s+(?:sound\s+effects?|sfx|ambient\s+sounds?)|completely\s+silent)\b/i.test(text);
+      || /\b(no\s+(?:sound\s+effects?|sfx|foley|ambient\s+sounds?)|without\s+(?:sound\s+effects?|sfx|ambient\s+sounds?)|(?<!not\s+)completely\s+silent)\b/i.test(sanitizedNeg);
     const sfxRequested = !noSfx && (
       sfxPreference === 'on'
+      || Boolean(structured.sfx)
       || /\b(sound\s+effects?|sfx|foley|ambient\s+sound|natural\s+sound|environmental\s+sound|birds?|wind|breeze|rain|thunder|waves?|ocean|water|river|waterfall|footsteps|fire|crowd|traffic)\b/i.test(text)
     );
 
-    const cleanSubject = text
-      .replace(/\b(add|include|with|featuring)\s+[^.;!\n]*?\b(narration|voice[-\s]?over|voice|background\s+music|sound\s+effects?|sfx)\b[^.;!\n]*([.;!]|$)/gi, ' ')
-      .replace(/\b(no|without)\s+(?:background\s+)?(?:music|narration|voice[-\s]?over|sound\s+effects?)\b/gi, ' ')
-      .replace(/\s+/g, ' ')
-      .trim() || text;
+    const cleanSubject = structured.visual
+      ? structured.visual.replace(/\s+/g, ' ').trim()
+      : (text
+        .replace(/^(?:create|make|generate|produce|build)\s+(?:a|an|the)?\s*(?:\d+[-\s]*(?:second|sec|s|minute|min)s?\s+)?/i, '')
+        .replace(/\b(add|include|with|featuring)\s+[^.;!\n]*?\b(narration|voice[-\s]?over|voice|background\s+music|sound\s+effects?|sfx)\b[^.;!\n]*([.;!]|$)/gi, ' ')
+        .replace(/\b(no|without)\s+(?:background\s+)?(?:music|narration|voice[-\s]?over|sound\s+effects?)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || text);
 
     let narrationScript = '';
     if (narrationRequested) {
-      const quoted = /["“”]([^"“”]{6,600})["“”]/.exec(text);
       const langRule = CLIENT_LANG_RULES.find(l => l.code === lang);
-      if (quoted && (!langRule?.script || langRule.script.test(quoted[1]))) {
-        narrationScript = quoted[1].trim();
+      if (structured.quotedNarration && (!langRule?.script || langRule.script.test(structured.quotedNarration))) {
+        narrationScript = structured.quotedNarration;
       } else if (lang === 'te') {
         const teLines = [
           'ప్రకృతి అందాలను మరియు అద్భుతమైన దృశ్యాలను ఇప్పుడు మనం చూస్తున్నాము.',
@@ -514,20 +622,39 @@
       'intimate close-up shot with shallow depth of field',
       'sweeping elevated camera glide revealing surrounding atmosphere',
     ];
-    const scenes = Array.from({ length: sceneCount }, (_, i) => ({
-      index: i,
-      sceneNumber: i + 1,
-      durationSec: perSceneSec,
-      providerDurationSec: Math.max(5, Math.min(12, Math.ceil(perSceneSec))),
-      cameraMovement: cameraArcs[i % cameraArcs.length],
-      visualPrompt: sceneCount === 1
-        ? `${cleanSubject}, ${cameraArcs[0]}, cinematic lighting, photorealistic`
-        : `Scene ${i + 1} of ${sceneCount}: ${cleanSubject}. ${cameraArcs[i % cameraArcs.length]}, cohesive cinematic lighting`,
-    }));
+    const visualBeats = splitVisualBeatsClient(cleanSubject, sceneCount);
+    const sfxBullets = structured.sfxBullets || [];
+    const scenes = Array.from({ length: sceneCount }, (_, i) => {
+      const beat = visualBeats[i % visualBeats.length] || cleanSubject;
+      let sceneSfx = '';
+      if (sfxBullets.length > 1 && sceneCount > 1) {
+        const sStart = Math.floor((i * sfxBullets.length) / sceneCount);
+        const sEnd = Math.max(sStart + 1, Math.floor(((i + 1) * sfxBullets.length) / sceneCount));
+        sceneSfx = `Realistic synchronized Foley: ${sfxBullets.slice(sStart, sEnd).join('; ')}`;
+      }
+      return {
+        index: i,
+        sceneNumber: i + 1,
+        durationSec: perSceneSec,
+        providerDurationSec: Math.max(5, Math.min(12, Math.ceil(perSceneSec))),
+        cameraMovement: cameraArcs[i % cameraArcs.length],
+        sfxPrompt: sceneSfx,
+        visualPrompt: sceneCount === 1
+          ? `${beat}, ${cameraArcs[0]}, cinematic lighting, photorealistic`
+          : `${beat}. ${cameraArcs[i % cameraArcs.length]}, cohesive cinematic lighting`,
+      };
+    });
+
+    const cleanMusicSection = structured.music
+      .replace(/\b(?:generate\s+original\s+|keep\s+the\s+music\s+[^.;!\n]+([.;!]|$))/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleanSfxBullets = sfxBullets.join('; ');
+    const titleWords = (structured.visual || cleanSubject).replace(/^(?:a|an|the)\s+/i, '').split(/[,.!?\n]/)[0].trim();
 
     return {
       analysis: {
-        title: cleanSubject.split(/\s+/).slice(0, 5).join(' ').slice(0, 48) || 'AI Studio Video',
+        title: titleWords.split(/\s+/).slice(0, 6).join(' ').slice(0, 48) || 'AI Studio Video',
         mode,
         aspectRatio,
         requestedDurationSec: dur,
@@ -537,9 +664,13 @@
         voiceStyle: style,
         narrationScript,
         musicRequested,
-        musicPrompt: musicRequested ? `Instrumental cinematic background score matching: ${cleanSubject.slice(0, 180)}` : '',
+        musicPrompt: musicRequested
+          ? (cleanMusicSection ? `${cleanMusicSection}, instrumental soundtrack, no vocals`.slice(0, 520) : `Instrumental cinematic background score matching: ${cleanSubject.slice(0, 180)}`)
+          : '',
         sfxRequested,
-        sfxPrompt: sfxRequested ? `Realistic environmental sound effects for: ${cleanSubject.slice(0, 180)}` : '',
+        sfxPrompt: sfxRequested
+          ? (cleanSfxBullets ? `Realistic synchronized cinema Foley: ${cleanSfxBullets}`.slice(0, 480) : `Realistic environmental sound effects for: ${cleanSubject.slice(0, 180)}`)
+          : '',
       },
       scenes,
     };

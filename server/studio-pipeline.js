@@ -93,6 +93,141 @@ function extractJsonObject(raw) {
   return JSON.parse(candidate.slice(start, end + 1));
 }
 
+const STRUCTURED_SECTION_DEFS = [
+  { key: 'visual', re: /^(?:#+\s*)?(?:visual\s+video\s+prompt|visual\s+prompt|video\s+prompt|visuals?|scene\s+description|scenes?)\s*:?\s*$/im },
+  { key: 'music', re: /^(?:#+\s*)?(?:background\s+music|music\s+prompt|musical\s+score|soundtrack|bgm|music)\s*:?\s*$/im },
+  { key: 'sfx', re: /^(?:#+\s*)?(?:sound\s+effects?|sfx\s+prompt|environmental\s+sounds?|foley|sfx)\s*:?\s*$/im },
+  { key: 'narration', re: /^(?:#+\s*)?(?:[a-z]+\s+)?(?:voice\s+narration|voice[-\s]?over(?:\s+script)?|narration\s+script|spoken\s+narration|narrator)\s*:?\s*$/im },
+  { key: 'mixing', re: /^(?:#+\s*)?(?:audio\s+mixing(?:\s+and\s+quality)?|mixing\s+and\s+mastering|audio\s+quality|mixing)\s*:?\s*$/im },
+  { key: 'final', re: /^(?:#+\s*)?(?:final\s+output|output\s+requirements?|deliverables?|important\s+rules?)\s*:?\s*$/im },
+];
+
+function parseStructuredCreativePrompt(rawPrompt) {
+  const full = String(rawPrompt || '').replace(/\r\n/g, '\n').trim();
+  if (!full) {
+    return { hasSections: false, preamble: '', visual: '', music: '', sfx: '', sfxBullets: [], narrationBlock: '', quotedNarration: '', mixing: '', final: '' };
+  }
+
+  const lines = full.split('\n');
+  const buckets = { preamble: [], visual: [], music: [], sfx: [], narration: [], mixing: [], final: [] };
+  let current = 'preamble';
+  let matchedSections = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    let switched = false;
+    // Check standalone header line (e.g. "VISUAL VIDEO PROMPT:") or inline header ("Narration: \"...\"")
+    for (const def of STRUCTURED_SECTION_DEFS) {
+      if (def.re.test(trimmed)) {
+        current = def.key;
+        matchedSections++;
+        switched = true;
+        break;
+      }
+    }
+    if (switched) continue;
+
+    // Also catch inline section starts like "VISUAL VIDEO PROMPT: A mysterious..."
+    const inlineMatch = /^(?:#+\s*)?(visual\s+video\s+prompt|visual\s+prompt|background\s+music|sound\s+effects?|(?:\w+\s+)?voice\s+narration|audio\s+mixing(?:\s+and\s+quality)?|final\s+output)\s*:\s*(.+)$/i.exec(trimmed);
+    if (inlineMatch) {
+      const label = inlineMatch[1].toLowerCase();
+      if (label.includes('visual')) current = 'visual';
+      else if (label.includes('music')) current = 'music';
+      else if (label.includes('sound')) current = 'sfx';
+      else if (label.includes('narration')) current = 'narration';
+      else if (label.includes('mixing')) current = 'mixing';
+      else if (label.includes('output')) current = 'final';
+      matchedSections++;
+      buckets[current].push(inlineMatch[2]);
+      continue;
+    }
+
+    buckets[current].push(line);
+  }
+
+  const joinClean = arr => arr.join('\n').trim();
+  const narrationBlock = joinClean(buckets.narration);
+  const sfxText = joinClean(buckets.sfx);
+  const sfxBullets = sfxText
+    .split('\n')
+    .map(l => l.replace(/^\s*[-*•\d.)]+\s*/, '').trim())
+    .filter(l => l.length > 4 && !/^synchronize\s+every\s+sound/i.test(l));
+
+  // Extract explicit Narration: "..." or quoted spoken script from narration section first, then full prompt
+  let quotedNarration = '';
+  const searchOrder = narrationBlock ? [narrationBlock, full] : [full];
+  for (const src of searchOrder) {
+    const labeledQuote = /(?:narration|script|voice[-\s]?over|say(?:ing)?)\s*:\s*[\n\s]*["“”]([\s\S]{6,1200}?)["“”]/i.exec(src);
+    if (labeledQuote) { quotedNarration = labeledQuote[1].replace(/\s+/g, ' ').trim(); break; }
+    const allQuotes = [...src.matchAll(/["“”]([^"“”]{8,1200})["“”]/g)].map(m => m[1].replace(/\s+/g, ' ').trim());
+    if (allQuotes.length) {
+      // Pick longest substantial spoken quote
+      quotedNarration = allQuotes.sort((a, b) => b.length - a.length)[0];
+      break;
+    }
+  }
+
+  return {
+    hasSections: matchedSections >= 1,
+    preamble: joinClean(buckets.preamble),
+    visual: joinClean(buckets.visual),
+    music: joinClean(buckets.music),
+    sfx: sfxText,
+    sfxBullets,
+    narrationBlock,
+    quotedNarration,
+    mixing: joinClean(buckets.mixing),
+    final: joinClean(buckets.final),
+  };
+}
+
+function splitVisualNarrativeBeats(visualText, targetCount) {
+  const clean = String(visualText || '').replace(/\s+/g, ' ').trim();
+  if (!clean || targetCount <= 1) return [clean];
+
+  // Separate persistent style/quality directives at the end from chronological story beats
+  const sentences = clean
+    .split(/(?<=[.!?])\s+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  const styleDirectives = [];
+  const actionSentences = [];
+  for (const s of sentences) {
+    if (/^(use\s+realistic\s+lighting|maintain\s+consistent|keep\s+the\s+camera\s+style|cinematic\s+quality|8k|photorealistic)/i.test(s)) {
+      styleDirectives.push(s);
+    } else {
+      actionSentences.push(s);
+    }
+  }
+
+  const usable = actionSentences.length ? actionSentences : sentences;
+  if (usable.length <= 1) return Array.from({ length: targetCount }, () => clean);
+
+  // Check for explicit transition boundary ("Transition smoothly to...", "Next scene...", "Finally...")
+  const transIdx = usable.findIndex((s, idx) => idx > 0 && /^(transition\s+(?:smoothly\s+)?to|cut\s+to|next\s+show|then\s+transition\s+to|finally\s+show|end\s+with)\b/i.test(s));
+  if (targetCount === 2 && transIdx > 0) {
+    const firstHalf = usable.slice(0, transIdx).join(' ');
+    // Keep anchor context from first sentence so Scene 2 knows what "the kingdom" / subject looks like!
+    const anchor = usable[0];
+    const secondHalf = `${usable.slice(transIdx).join(' ')} Context: ${anchor}`;
+    const suffix = styleDirectives.length ? ' ' + styleDirectives.join(' ') : '';
+    return [firstHalf + suffix, secondHalf + suffix];
+  }
+
+  // Evenly group chronological sentences across targetCount scenes
+  const beats = [];
+  for (let i = 0; i < targetCount; i++) {
+    const start = Math.floor((i * usable.length) / targetCount);
+    const end = Math.max(start + 1, Math.floor(((i + 1) * usable.length) / targetCount));
+    const chunk = usable.slice(start, end).join(' ');
+    const withAnchor = i > 0 && start > 0 ? `${chunk} Visual world: ${usable[0]}` : chunk;
+    const suffix = styleDirectives.length ? ' ' + styleDirectives.join(' ') : '';
+    beats.push((withAnchor + suffix).trim());
+  }
+  return beats;
+}
+
 /**
  * 1. PromptAnalyzer
  * Analyzes natural-language creative instructions using connected LLM when configured
@@ -121,55 +256,68 @@ class PromptAnalyzer {
     return { code: 'en', name: 'English' };
   }
 
-  detectVoiceCharacteristics(prompt, voiceGender = 'auto', voiceStyle = 'auto') {
-    const text = String(prompt || '');
+  detectVoiceCharacteristics(prompt, voiceGender = 'auto', voiceStyle = 'auto', structured = null) {
+    const fullText = String(prompt || '');
+    const voiceScoped = structured?.narrationBlock ? `${structured.narrationBlock}\n${structured.preamble || ''}` : fullText;
     let gender = voiceGender && voiceGender !== 'auto' ? voiceGender : null;
     if (!gender) {
-      if (/\b(male|man|boy|gentleman|deep voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(text)) gender = 'male';
-      else if (/\b(female|woman|girl|lady|soft female)\b|మహిళ|స్త్రీ|महिला|பெண்/i.test(text)) gender = 'female';
+      if (/\b(male|man|boy|gentleman|deep voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(voiceScoped) || /\b(male|man|boy|gentleman|deep voice|baritone)\b|పురుష|पुरुष|ஆண்/i.test(fullText)) gender = 'male';
+      else if (/\b(female|woman|girl|lady|soft female)\b|మహిళ|స్త్రీ|महिला|பெண்/i.test(voiceScoped) || /\b(female|woman|girl|lady|soft female)\b|మహిళ|స్త్రీ|महिला|பெண்/i.test(fullText)) gender = 'female';
       else gender = 'female';
     }
     let style = voiceStyle && voiceStyle !== 'auto' ? voiceStyle : null;
     if (!style) {
-      if (/\b(epic|heroic|legendary|grand|trailer|blockbuster)\b/i.test(text)) style = 'epic';
-      else if (/\b(intense|urgent|fierce|powerful|thrilling|suspense|dramatic)\b/i.test(text)) style = 'intense';
-      else if (/\b(sad|sadness|sorrow|somber|melanchol(?:y|ic)|grief|tragic|heartbreak)\b/i.test(text)) style = 'sad';
-      else if (/\b(serious|grave|solemn|stern|authoritative)\b/i.test(text)) style = 'serious';
-      else if (/\b(emotional|heartfelt|devotional|worship|touching|moving)\b/i.test(text)) style = 'emotional';
-      else if (/\b(cinematic|film|movie)\b/i.test(text)) style = 'cinematic';
-      else if (/\b(documentary|educational|informative|history)\b/i.test(text)) style = 'documentary';
-      else if (/\b(professional|corporate|clear|news|presenter)\b/i.test(text)) style = 'professional';
-      else if (/\b(storytelling|story|narrative|fable)\b/i.test(text)) style = 'storytelling';
-      else if (/\b(calm|peaceful|serene|meditative|gentle|soothing)\b/i.test(text)) style = 'calm';
-      else if (/\b(excited|energetic|inspiring|motivational|uplifting)\b/i.test(text)) style = 'excited';
-      else style = 'auto';
+      const checkStyle = (src) => {
+        if (!src) return null;
+        if (/\b(cinematic\s+storytelling|storytelling|story|narrative|fable)\b/i.test(src) && src === structured?.narrationBlock) return 'storytelling';
+        if (/\b(epic|heroic|legendary|grand|trailer|blockbuster)\b/i.test(src)) return 'epic';
+        if (/\b(intense|urgent|fierce|thrilling|suspense)\b/i.test(src)) return 'intense';
+        if (/\b(sad|sadness|sorrow|somber|melanchol(?:y|ic)|grief|tragic|heartbreak)\b/i.test(src)) return 'sad';
+        if (/\b(serious|grave|solemn|stern|authoritative)\b/i.test(src)) return 'serious';
+        if (/\b(emotional|heartfelt|devotional|worship|touching|moving)\b/i.test(src)) return 'emotional';
+        if (/\b(cinematic|film|movie)\b/i.test(src)) return 'cinematic';
+        if (/\b(documentary|educational|informative|history)\b/i.test(src)) return 'documentary';
+        if (/\b(professional|corporate|clear|news|presenter)\b/i.test(src)) return 'professional';
+        if (/\b(storytelling|story|narrative|fable)\b/i.test(src)) return 'storytelling';
+        if (/\b(calm|peaceful|serene|meditative|gentle|soothing)\b/i.test(src)) return 'calm';
+        if (/\b(excited|energetic|inspiring|motivational|uplifting)\b/i.test(src)) return 'excited';
+        return null;
+      };
+      style = checkStyle(structured?.narrationBlock) || checkStyle(structured?.preamble) || checkStyle(fullText) || 'auto';
     }
     return { gender, style };
   }
 
-  detectAudioIntents(prompt, options = {}) {
+  detectAudioIntents(prompt, options = {}, structured = null) {
     const text = String(prompt || '');
+    // Ignore double-negative safety instructions like "Do not generate a silent video" or "Do not omit any audio layer"
+    const sanitizedForNegation = text
+      .replace(/\b(?:do\s+not|don't|never|avoid)\s+(?:generate|create|make|produce|deliver|leave|output)\s+(?:a\s+|an\s+)?silent\s+video\b/gi, ' ')
+      .replace(/\bnot\s+a\s+silent\s+video\b/gi, ' ');
 
-    // Negative checks MUST win whenever explicitly stated
-    const explicitNoNarration = /\b(no\s+(?:voice|narration|voiceover|voice-over|speech|dialogue|talking)|without\s+(?:voice|narration|voiceover|voice-over|speech|talking)|silent\s+video|visuals?\s+only|instrumental\s+only|mute\s+voice)\b/i.test(text)
+    // Negative checks MUST win ONLY when genuinely negating narration/music/SFX
+    const explicitNoNarration = /\b(no\s+(?:voice|narration|voiceover|voice-over|speech|dialogue|talking)|without\s+(?:voice|narration|voiceover|voice-over|speech|talking)|(?<!not\s+a\s+)(?<!no\s+)silent\s+video|visuals?\s+only|instrumental\s+only|mute\s+voice)\b/i.test(sanitizedForNegation)
       || options.voicePreference === 'off';
     const explicitWantNarration = !explicitNoNarration && (
       options.voicePreference === 'on'
+      || Boolean(structured?.narrationBlock || structured?.quotedNarration)
       || /\b(narrat(?:e|ion|or)|voice[-\s]?over|voice\s+narration|male\s+voice|female\s+voice|speak(?:ing)?|explaining|explain\s+about|tell(?:ing)?\s+the\s+story|say(?:ing)?|monologue|dialogue|commentary)\b/i.test(text)
       || /(?:వివరిస్తూ|వాయిస్|కథనం|చెబుతూ|आवाज़|वर्णन|कहानी|குரல்|விவரிப்பு)/i.test(text)
     );
 
-    const explicitNoMusic = /\b(no\s+(?:background\s+)?music|without\s+(?:background\s+)?music|music[-\s]?free|no\s+soundtrack|no\s+bgm)\b/i.test(text)
+    const explicitNoMusic = /\b(no\s+(?:background\s+)?music|without\s+(?:background\s+)?music|music[-\s]?free|no\s+soundtrack|no\s+bgm)\b/i.test(sanitizedForNegation)
       || options.musicPreference === 'off';
     const explicitWantMusic = !explicitNoMusic && (
       options.musicPreference === 'on'
+      || Boolean(structured?.music)
       || /\b(music|soundtrack|score|bgm|orchestral|instrumental|melody|piano|flute|strings|violin|guitar|ambient\s+music|worship\s+video|devotional\s+music|peaceful\s+atmospheric\s+music|background\s+score)\b/i.test(text)
     );
 
-    const explicitNoSfx = /\b(no\s+(?:sound\s+effects?|sfx|foley|ambient\s+sounds?)|without\s+(?:sound\s+effects?|sfx|ambient\s+sounds?)|completely\s+silent)\b/i.test(text)
+    const explicitNoSfx = /\b(no\s+(?:sound\s+effects?|sfx|foley|ambient\s+sounds?)|without\s+(?:sound\s+effects?|sfx|ambient\s+sounds?)|(?<!not\s+)completely\s+silent)\b/i.test(sanitizedForNegation)
       || options.sfxPreference === 'off';
     const explicitWantSfx = !explicitNoSfx && (
       options.sfxPreference === 'on'
+      || Boolean(structured?.sfx)
       || ENV_SFX_KEYWORDS.some(kw => text.toLowerCase().includes(kw))
       || /\b(realistic\s+\w+\s+sounds?|environmental\s+sounds?|natural\s+sounds?|appropriate\s+sound\s+effects?)\b/i.test(text)
     );
@@ -184,8 +332,12 @@ class PromptAnalyzer {
     };
   }
 
-  cleanVisualSubject(prompt) {
+  cleanVisualSubject(prompt, structured = null) {
+    if (structured?.visual) {
+      return structured.visual.replace(/\s+/g, ' ').trim();
+    }
     return String(prompt || '')
+      .replace(/^(?:create|make|generate|produce|build)\s+(?:a|an|the)?\s*(?:\d+[-\s]*(?:second|sec|s|minute|min)s?\s+)?/i, '')
       .replace(/\b(add|include|with|featuring)\s+[^.;!\n]*?\b(narration|voice[-\s]?over|voice|background\s+music|sound\s+effects?|sfx)\b[^.;!\n]*([.;!]|$)/gi, ' ')
       .replace(/\b(no|without)\s+(?:background\s+)?(?:music|narration|voice[-\s]?over|sound\s+effects?)\b/gi, ' ')
       .replace(/\s+/g, ' ')
@@ -266,9 +418,10 @@ class PromptAnalyzer {
     if (!cleanPrompt) throw new ServiceError(400, 'EMPTY_PROMPT', 'Describe the video you want to create first.');
 
     const clampedDuration = Math.max(4, Math.min(180, Math.round(Number(durationSec) || 10)));
-    const detectedLang = this.detectLanguage(cleanPrompt, voiceLanguage);
-    const voiceChars = this.detectVoiceCharacteristics(cleanPrompt, voiceGender, voiceStyle);
-    const intents = this.detectAudioIntents(cleanPrompt, { voicePreference, musicPreference, sfxPreference });
+    const structured = parseStructuredCreativePrompt(cleanPrompt);
+    const detectedLang = this.detectLanguage(structured.narrationBlock || cleanPrompt, voiceLanguage);
+    const voiceChars = this.detectVoiceCharacteristics(cleanPrompt, voiceGender, voiceStyle, structured);
+    const intents = this.detectAudioIntents(cleanPrompt, { voicePreference, musicPreference, sfxPreference }, structured);
 
     // Determine target scene count based on requested duration and mode
     // Single clip up to ~8s; multi-scene genuine AI clips for longer durations (e.g. 15s -> 2, 30s -> 4, 60s -> 8, 90s -> 11, 120s -> 14)
@@ -292,18 +445,18 @@ class PromptAnalyzer {
           '  "narrationLanguage": "two-letter ISO code such as en, te, hi, ta, kn, ml, es, fr, ar, zh, ja, ko",',
           '  "voiceGender": "female" | "male",',
           '  "voiceStyle": "auto" | "cinematic" | "epic" | "intense" | "serious" | "sad" | "emotional" | "professional" | "documentary" | "storytelling" | "calm" | "excited",',
-          '  "narrationScript": "If narrationRequested is true, write expressive spoken narration matching voiceStyle STRICTLY in narrationLanguage script (for te use authentic Telugu script తెలుగు, for hi use Devanagari हिन्दी, for ta use Tamil தமிழ், etc. NEVER translate requested Telugu/Hindi/Tamil narration into English). Roughly ' + wordsTarget + ' words matching ' + clampedDuration + ' seconds. Empty string if narrationRequested is false.",',
+          '  "narrationScript": "If the user provided an exact quoted narration script in the prompt, copy that EXACT script verbatim without rewriting it! Otherwise if narrationRequested is true, write expressive spoken narration matching voiceStyle STRICTLY in narrationLanguage script (for te use authentic Telugu script తెలుగు, for hi use Devanagari हिन्दी, for ta use Tamil தமிழ், etc. NEVER translate requested Telugu/Hindi/Tamil narration into English). Roughly ' + wordsTarget + ' words matching ' + clampedDuration + ' seconds. Empty string if narrationRequested is false.",',
           '  "musicRequested": boolean,',
-          '  "musicPrompt": "If musicRequested is true, detailed instrumental soundtrack description (genre, mood, tempo, instruments, atmosphere, no vocals). Empty string if false.",',
+          '  "musicPrompt": "If musicRequested is true, detailed instrumental soundtrack description preserving the user requested instruments, progression, and mood (no vocals). Empty string if false.",',
           '  "sfxRequested": boolean,',
           '  "sfxPrompt": "If sfxRequested is true, realistic environmental Foley sound effects description (no speech, no music). Empty string if false.",',
           '  "transitionStyle": "fade" | "smoothleft" | "dissolve",',
           '  "scenes": [',
           '    {',
           '      "sceneNumber": 1,',
-          '      "visualPrompt": "Detailed English visual generation prompt for this scene with subject, environment, lighting, camera movement, maintaining strict continuity with visualStyle. No text overlays.",',
+          '      "visualPrompt": "Detailed English visual generation prompt for ONLY this scene visual action, environment, lighting, and camera movement, maintaining strict continuity with visualStyle. NEVER include audio/music/mixing meta-instructions or text overlays.",',
           '      "cameraMovement": "Smooth camera motion description",',
-          '      "sfxPrompt": "Scene-specific ambient sound effect",',
+          '      "sfxPrompt": "Scene-specific synchronized Foley sound effects matching ONLY the visual actions happening in this scene (no speech, no music)",',
           '      "narrationSegment": "Portion of narration spoken during this scene (in narrationLanguage)"',
           '    }',
           '  ]',
@@ -311,6 +464,8 @@ class PromptAnalyzer {
           `Plan exactly ${targetSceneCount} scene(s) totaling ${clampedDuration} seconds for ${aspectRatio} (${mode}).`,
           'CRITICAL RULES:',
           '- Follow the user prompt faithfully. Do NOT force narration if the user did not ask for narration/voice/explanation.',
+          '- Note that phrases like "Do not generate a silent video" mean audio IS required (NOT silent!).',
+          '- If the user provides exact quoted narration text, preserve it verbatim in narrationScript.',
           '- Do NOT force music if the user asked for no music or only natural sounds.',
           '- If the user asks for Telugu narration, narrationLanguage MUST be "te" and narrationScript MUST be written in Telugu Unicode script (తెలుగు), NEVER English.',
         ].join('\n');
@@ -362,39 +517,55 @@ class PromptAnalyzer {
       ? voiceStyle
       : (llmPlan?.voiceStyle || voiceChars.style);
 
-    const cleanSubject = this.cleanVisualSubject(cleanPrompt);
+    const cleanSubject = this.cleanVisualSubject(cleanPrompt, structured);
     const visualStyle = String(llmPlan?.visualStyle || 'cinematic natural lighting, photorealistic detail, smooth camera motion, cohesive color grading').trim();
 
-    // Validate narration script language (if user asked for Telugu/Hindi/Tamil/etc., ensure native script is used!)
-    let narrationScript = narrationRequested ? String(llmPlan?.narrationScript || '').trim() : '';
+    // Validate narration script language & preserve user's exact quoted script when provided!
+    let narrationScript = '';
     const langRule = LANGUAGE_PATTERNS.find(l => l.code === finalLangCode);
     if (narrationRequested) {
-      const scriptMismatch = langRule?.script && narrationScript && !langRule.script.test(narrationScript);
-      if (!narrationScript || scriptMismatch) {
-        // If user wrote native-script text inside quotes in the prompt, use it; otherwise synthesize authentic script narration
-        const quoted = /["“”]([^"“”]{8,600})["“”]/.exec(cleanPrompt);
-        if (quoted && (!langRule?.script || langRule.script.test(quoted[1]))) {
-          narrationScript = quoted[1].trim();
-        } else {
+      if (structured.quotedNarration && (!langRule?.script || langRule.script.test(structured.quotedNarration))) {
+        // Explicit user-provided quoted narration always wins verbatim!
+        narrationScript = structured.quotedNarration;
+      } else {
+        narrationScript = String(llmPlan?.narrationScript || '').trim();
+        const scriptMismatch = langRule?.script && narrationScript && !langRule.script.test(narrationScript);
+        if (!narrationScript || scriptMismatch) {
           narrationScript = this.buildFallbackNarration(cleanSubject, finalLangCode, clampedDuration);
         }
       }
     }
 
+    const cleanMusicSection = structured.music
+      .replace(/\b(?:generate\s+original\s+|keep\s+the\s+music\s+[^.;!\n]+([.;!]|$))/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     const musicPrompt = musicRequested
-      ? String(llmPlan?.musicPrompt || `Cinematic ${finalStyle} instrumental background music matching: ${cleanSubject.slice(0, 220)}, smooth atmosphere, no vocals`).trim()
+      ? String(llmPlan?.musicPrompt || (cleanMusicSection ? `${cleanMusicSection}, instrumental soundtrack, no vocals` : `Cinematic ${finalStyle !== 'auto' ? finalStyle : 'orchestral'} instrumental background music matching: ${cleanSubject.slice(0, 220)}, smooth atmosphere, no vocals`)).trim().slice(0, 560)
       : '';
 
+    const cleanSfxBullets = structured.sfxBullets.join('; ');
     const sfxPrompt = sfxRequested
-      ? String(llmPlan?.sfxPrompt || `Realistic environmental Foley soundscape matching: ${cleanSubject.slice(0, 220)}, natural stereo ambience`).trim()
+      ? String(llmPlan?.sfxPrompt || (cleanSfxBullets ? `Realistic synchronized cinema Foley: ${cleanSfxBullets}` : `Realistic environmental Foley soundscape matching: ${cleanSubject.slice(0, 220)}, natural stereo ambience`)).trim().slice(0, 500)
       : '';
+
+    const derivedTitle = (() => {
+      if (llmPlan?.title) return String(llmPlan.title).trim();
+      const firstLine = (structured.visual || cleanSubject)
+        .replace(/^(?:a|an|the)\s+/i, '')
+        .split(/[,.!?\n]/)[0]
+        .trim();
+      return firstLine.split(/\s+/).slice(0, 6).join(' ').slice(0, 48) || 'AI Studio Video';
+    })();
 
     return {
       mode,
       originalPrompt: cleanPrompt,
-      title: String(llmPlan?.title || cleanSubject.split(/[,.!?]/)[0].slice(0, 48) || 'AI Studio Video').trim(),
+      title: derivedTitle,
       subject: String(llmPlan?.subject || cleanSubject).trim(),
       visualStyle,
+      structuredVisual: structured.visual || '',
+      structuredSfxBullets: structured.sfxBullets || [],
       aspectRatio: OUTPUT_RESOLUTIONS[aspectRatio] ? aspectRatio : '16:9',
       requestedDurationSec: clampedDuration,
       targetSceneCount,
@@ -436,10 +607,9 @@ class ScenePlanner {
       'serene pullback wide shot bringing the visual story together harmoniously',
     ];
 
-    const sentenceParts = analysis.originalPrompt
-      .split(/(?<=[.!?।॥])\s+/)
-      .map(s => s.trim())
-      .filter(s => s.length > 8 && !/^(add|include)\s+(natural\s+)?[a-z]+\s+(female|male)?\s*narration/i.test(s));
+    const visualSource = analysis.structuredVisual || analysis.subject || analysis.originalPrompt;
+    const visualBeats = splitVisualNarrativeBeats(visualSource, count);
+    const sfxBullets = Array.isArray(analysis.structuredSfxBullets) ? analysis.structuredSfxBullets : [];
 
     const scenes = [];
     for (let i = 0; i < count; i++) {
@@ -447,14 +617,24 @@ class ScenePlanner {
       const camera = String(llmScene?.cameraMovement || cameraArcs[i % cameraArcs.length]).trim();
       let visualPrompt = String(llmScene?.visualPrompt || '').trim();
       if (!visualPrompt) {
-        const beat = sentenceParts.length > 1
-          ? sentenceParts[i % sentenceParts.length]
-          : analysis.subject;
+        const beat = visualBeats[i % visualBeats.length] || analysis.subject;
         visualPrompt = count === 1
-          ? `${analysis.subject}, ${camera}, ${analysis.visualStyle}`
-          : `Scene ${i + 1} of ${count}: ${beat}. ${camera}. Continuity style: ${analysis.visualStyle}`;
+          ? `${beat}, ${camera}, ${analysis.visualStyle}`
+          : `${beat}. ${camera}. Continuity style: ${analysis.visualStyle}`;
       } else if (!visualPrompt.toLowerCase().includes(analysis.visualStyle.slice(0, 18).toLowerCase())) {
         visualPrompt = `${visualPrompt}. ${analysis.visualStyle}`;
+      }
+
+      // Map structured SFX bullets proportionally to each scene when LLM scene sfxPrompt is absent
+      let sceneSfx = String(llmScene?.sfxPrompt || '').trim();
+      if (!sceneSfx) {
+        if (sfxBullets.length > 1 && count > 1) {
+          const sStart = Math.floor((i * sfxBullets.length) / count);
+          const sEnd = Math.max(sStart + 1, Math.floor(((i + 1) * sfxBullets.length) / count));
+          sceneSfx = `Realistic synchronized Foley: ${sfxBullets.slice(sStart, sEnd).join('; ')}`;
+        } else {
+          sceneSfx = String(analysis.sfxPrompt || '').trim();
+        }
       }
 
       scenes.push({
@@ -464,7 +644,7 @@ class ScenePlanner {
         providerDurationSec: Math.max(4, Math.min(15, Math.ceil(perSceneSec))),
         visualPrompt: visualPrompt.slice(0, 1750),
         cameraMovement: camera,
-        sfxPrompt: String(llmScene?.sfxPrompt || analysis.sfxPrompt || '').trim(),
+        sfxPrompt: sceneSfx.slice(0, 480),
         useUploadedImage: analysis.mode === 'image-to-video' && i === 0,
         continueFromPreviousFrame: i > 0,
       });
@@ -689,13 +869,29 @@ class SoundEffectsService {
     this.providers = providers;
   }
 
-  async generate({ analysis, generatedScenes, targetDurationSec, workdir, onProgress }, signal) {
+  async generate({ analysis, generatedScenes, assembledVisualPath = null, targetDurationSec, workdir, onProgress }, signal) {
     if (!analysis.sfxRequested || !this.providers.generateVideoFoley) return null;
     onProgress?.({ stage: 'sfx', label: 'Creating Sound Effects' });
-    const firstClipBytes = generatedScenes[0]?.bytes || null;
+
+    // For multi-scene timelines up to 16s (e.g. 15s 2-scene cinematic video), feed the FULL assembled visual video
+    // into MMAudio / HunyuanVideo-Foley so wing flaps, castle reveal, transitions, and cliff wind synchronize frame-by-frame!
+    let referenceVideoBytes = null;
+    if (targetDurationSec <= 16) {
+      if (assembledVisualPath && fs.existsSync(assembledVisualPath)) {
+        referenceVideoBytes = fs.readFileSync(assembledVisualPath);
+      } else if (generatedScenes[0]?.bytes) {
+        referenceVideoBytes = generatedScenes[0].bytes;
+      }
+    }
+
+    const combinedSceneSfx = generatedScenes
+      .map((s, idx) => s.sfxPrompt ? (generatedScenes.length > 1 ? `Part ${idx + 1}: ${s.sfxPrompt}` : s.sfxPrompt) : '')
+      .filter(Boolean)
+      .join(' | ');
+
     const res = await this.providers.generateVideoFoley({
-      videoBytes: targetDurationSec <= 15 ? firstClipBytes : null,
-      prompt: analysis.sfxPrompt || generatedScenes[0]?.sfxPrompt || analysis.subject,
+      videoBytes: referenceVideoBytes,
+      prompt: (combinedSceneSfx || analysis.sfxPrompt || analysis.subject).slice(0, 500),
       duration: Math.min(45, Math.max(6, Math.ceil(targetDurationSec))),
       model: 'auto',
     }, signal);
@@ -1140,23 +1336,6 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         }
       }
 
-      // Generate Environmental Sound Effects (only if requested)
-      let sfx = null;
-      if (analysis.sfxRequested) {
-        try {
-          sfx = await sfxService.generate({
-            analysis,
-            generatedScenes,
-            targetDurationSec: analysis.requestedDurationSec,
-            workdir,
-            onProgress,
-          }, signal);
-          if (sfx?.provider) methods.push(sfx.provider);
-        } catch (e) {
-          if (signal?.aborted) throw e;
-        }
-      }
-
       const assembled = await renderingService.assembleVisualTimeline({
         generatedScenes,
         plan,
@@ -1166,6 +1345,24 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         onProgress,
       }, signal);
       signal?.throwIfAborted();
+
+      // Generate Environmental Sound Effects against the assembled visual timeline (only if requested)
+      let sfx = null;
+      if (analysis.sfxRequested) {
+        try {
+          sfx = await sfxService.generate({
+            analysis,
+            generatedScenes,
+            assembledVisualPath: assembled.visualPath,
+            targetDurationSec: assembled.visualDurationSec || analysis.requestedDurationSec,
+            workdir,
+            onProgress,
+          }, signal);
+          if (sfx?.provider) methods.push(sfx.provider);
+        } catch (e) {
+          if (signal?.aborted) throw e;
+        }
+      }
 
       const stems = await synchronizer.prepareStems({
         voice,

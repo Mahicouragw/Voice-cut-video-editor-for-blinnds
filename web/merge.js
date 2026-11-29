@@ -462,7 +462,28 @@
     scaleCanvas.width = outW; scaleCanvas.height = outH;
     const scaleCtx = scaleCanvas.getContext('2d');
     scaleCtx.fillStyle = '#000000';
-    // Stereo block assembler; the partial block carries across clips.
+        // Optional full-timeline mastered audio overlay (voiceover + ducked music + SFX)
+        // Allows Studio multi-scene fallback to bake complete narration, ducked music, and SFX into the MP4!
+        let extL = null, extR = null;
+        if (opts.masterAudio && opts.masterAudio.left && opts.masterAudio.right) {
+          const mRate = opts.masterAudio.sampleRate || outRate;
+          const resampleMaster = (src) => {
+            if (mRate === outRate) return src;
+            const ratio = outRate / mRate;
+            const n = Math.max(0, Math.floor(src.length * ratio));
+            const dst = new Float32Array(n);
+            for (let i = 0; i < n; i++) {
+              const pos = i / ratio;
+              const i0 = Math.floor(pos), f = pos - i0;
+              const a = src[Math.min(src.length - 1, i0)] || 0;
+              const b = src[Math.min(src.length - 1, i0 + 1)] || 0;
+              dst[i] = a + (b - a) * f;
+            }
+            return dst;
+          };
+          extL = resampleMaster(opts.masterAudio.left);
+          extR = resampleMaster(opts.masterAudio.right);
+        }
     let aCarryL = [], aCarryR = [], aCarryLen = 0;
     const pushStereo = (l, r) => {
       aCarryL.push(l); aCarryR.push(r); aCarryLen += l.length;
@@ -482,6 +503,16 @@
         }
         aCarryL = aCarryL.slice(qi); aCarryR = aCarryR.slice(qi);
         aCarryLen -= BLOCK;
+        const sampleBase = audioBlockCount * BLOCK;
+        if (extL && extR) {
+          for (let si = 0; si < BLOCK; si++) {
+            const idx = sampleBase + si;
+            const ml = idx < extL.length ? extL[idx] : 0;
+            const mr = idx < extR.length ? extR[idx] : 0;
+            out[si] = Math.max(-0.96, Math.min(0.96, out[si] * 0.42 + ml));
+            out[BLOCK + si] = Math.max(-0.96, Math.min(0.96, out[BLOCK + si] * 0.42 + mr));
+          }
+        }
         const ts = Math.round((audioBlockCount * BLOCK * 1000000) / outRate);
         audioBlockCount++;
         aenc.encode(new root.AudioData({
@@ -739,6 +770,16 @@
           out.set(hl.subarray(off), qp);
           out.set(hr.subarray(off), qp + BLOCK);
           qp += len;
+        }
+        const sampleBase = audioBlockCount * BLOCK;
+        if (extL && extR) {
+          for (let si = 0; si < qp; si++) {
+            const idx = sampleBase + si;
+            const ml = idx < extL.length ? extL[idx] : 0;
+            const mr = idx < extR.length ? extR[idx] : 0;
+            out[si] = Math.max(-0.96, Math.min(0.96, out[si] * 0.42 + ml));
+            out[BLOCK + si] = Math.max(-0.96, Math.min(0.96, out[BLOCK + si] * 0.42 + mr));
+          }
         }
         const ts = Math.round((audioBlockCount * BLOCK * 1000000) / outRate);
         audioBlockCount++;
