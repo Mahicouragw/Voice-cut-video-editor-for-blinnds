@@ -1,0 +1,26 @@
+name: apply-voicecut-fix
+
+on:
+  push:
+    branches: ["fix/accessibility-studio-cancel-dev-hash"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and commit
+        run: |
+          set -euo pipefail
+          git config user.name "voicecut-fix-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git apply --check voicecut-bugfixes.patch
+          git apply voicecut-bugfixes.patch
+          git rm -q voicecut-bugfixes.patch .github/workflows/apply-voicecut-fix.yml
+          git add -A
+          git commit -m "Fix screen-reader announcements, Studio cancel, dev backend hash, and encoder hangs"
+          git push origin HEAD:refs/heads/fix/accessibility-studio-cancel-dev-hash
