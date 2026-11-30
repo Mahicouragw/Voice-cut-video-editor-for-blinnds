@@ -218,6 +218,13 @@
         const parts = [];
         const drain = () => { for (const b of mux.takeBoxes()) parts.push(b); };
         let pendingV = null;
+        // Encoder callbacks cannot reject the surrounding promise. Record the
+        // error and re-throw it from the frame loop, otherwise a failed encode
+        // leaves the export waiting forever with no message.
+        let encodeError = null;
+        const onEncodeError = (e) => {
+          if (!encodeError) encodeError = e instanceof Error ? e : new Error('The video encoder stopped unexpectedly.');
+        };
         const venc = new root.VideoEncoder({
           output: (chunk, meta) => {
             if (meta?.decoderConfig?.description && !mux.videoCfg) {
@@ -232,7 +239,7 @@
             }
             pendingV = cur;
           },
-          error: (e) => { throw e; },
+          error: onEncodeError,
         });
         venc.configure({ codec: vCodec, width: dims.width, height: dims.height, bitrate: 4500000, framerate: fps, avc: { format: 'avc' } });
 
@@ -251,7 +258,7 @@
             mux.addAudioSample(chunk.timestamp, chunk.duration || Math.round(1024 / sampleRate * 1000000), data);
             drain();
           },
-          error: (e) => { throw e; },
+          error: onEncodeError,
         });
         aenc.configure({ codec: aCodec, sampleRate, numberOfChannels: 2, bitrate: 128000 });
 
@@ -274,6 +281,7 @@
           const vf = new root.VideoFrame(canvas, { timestamp: fi * frameUs, duration: frameUs });
           venc.encode(vf, { keyFrame: fi % fps === 0 });
           vf.close();
+          if (encodeError) throw encodeError;
           if (venc.encodeQueueSize > 30) await new Promise(r => setTimeout(r, 0));
           if (typeof onProgress === 'function' && (fi % 6 === 0 || fi === totalFrames - 1)) {
             onProgress(Math.round(((fi + 1) / totalFrames) * 85));
@@ -292,11 +300,13 @@
           });
           aenc.encode(ad);
           ad.close();
+          if (encodeError) throw encodeError;
           if (aenc.encodeQueueSize > 60) await new Promise(r => setTimeout(r, 0));
         }
 
         await venc.flush();
         await aenc.flush();
+        if (encodeError) { venc.close(); aenc.close(); throw encodeError; }
         venc.close();
         aenc.close();
         if (pendingV) {
@@ -317,6 +327,10 @@
     let actx = null, srcNode = null;
     if (audioBuffer && (root.AudioContext || root.webkitAudioContext)) {
       actx = new (root.AudioContext || root.webkitAudioContext)();
+      // Recording starts outside the click handler, so a context created here
+      // can still be suspended. Without resume() the exported file gets silent
+      // audio in browsers that fall back to MediaRecorder.
+      if (actx.state === 'suspended') { try { await actx.resume(); } catch {} }
       const dest = actx.createMediaStreamDestination();
       srcNode = actx.createBufferSource();
       srcNode.buffer = audioBuffer;

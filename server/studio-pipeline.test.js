@@ -242,7 +242,10 @@ test('Studio full pipeline executes Text-to-Video (9:16 & 16:9), Image-to-Video,
       assert.ok(jobId);
 
       let job = null;
-      for (let i = 0; i < 60; i++) {
+      // A 30s, 3-scene job runs several FFmpeg passes; on slow machines
+      // (static FFmpeg builds, shared CI runners) the job needs more than the
+      // old 9-second window. Wait up to 30 seconds for it to settle.
+      for (let i = 0; i < 200; i++) {
         await new Promise((r) => setTimeout(r, 150));
         job = await (await fetch(`${baseUrl}/api/studio/jobs/${jobId}`, {
           headers: { Authorization: 'Bearer ' + KEY },

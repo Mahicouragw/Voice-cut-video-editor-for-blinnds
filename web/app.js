@@ -80,7 +80,13 @@
     const h = location.hash || '';
     if (h.startsWith('#') && !h.startsWith('#/')) {
       // In-page anchor, not a route: stay on the current view.
-      const target = document.querySelector(h.split('?')[0]);
+      // Some hashes are settings, not selectors (for example the documented
+      // #dev-backend=…&dev-key=… developer address). querySelector would throw
+      // a SyntaxError there and abort the rest of startup, so only treat the
+      // hash as an anchor when it really is a valid selector, and leave it in
+      // place so the backend override still applies to this tab.
+      let target = null;
+      try { target = document.querySelector(h.split('?')[0]); } catch { target = null; return; }
       if (target && currentView === 'editor') target.scrollIntoView();
       history.replaceState(null, '', '#/' + (currentView || 'home'));
       return;
@@ -830,7 +836,7 @@
           announce(`Noise reduction for original audio set to ${val}.`);
         } else {
           const clip = project.clips.find(c=>c.id===id);
-          if (clip) { clip.noiseReduction = val; createAudioNodeForClip(clip); announce(`Noise reduction for ${escapeHTML(clip.name)} set to ${val}.`); }
+          if (clip) { clip.noiseReduction = val; createAudioNodeForClip(clip); announce(`Noise reduction for ${clip.name} set to ${val}.`); }
         }
         pushHistory();
         renderAll();
@@ -850,7 +856,7 @@
       return;
     }
     panel.classList.remove('hidden');
-    $('#selectedClipInfo').textContent = `${clipTypeLabel(clip.type)} Track. ${escapeHTML(clip.name)}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd))}. Duration ${formatTimeVerbose(clip.duration - clip.trimStart - clip.trimEnd)}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`;
+    $('#selectedClipInfo').textContent = `${clipTypeLabel(clip.type)} Track. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd))}. Duration ${formatTimeVerbose(clip.duration - clip.trimStart - clip.trimEnd)}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`;
     $('#selStartTime').value = formatTime(clip.startTime);
     $('#selEndTime').value = formatTime(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd));
     $('#selDuration').value = formatTime(clip.duration - clip.trimStart - clip.trimEnd);
@@ -870,7 +876,7 @@
     renderAll();
     const clip = project.clips.find(c=>c.id===id);
     if (clip) {
-      announce(`${clipTypeLabel(clip.type)} Track ${clip.trackIndex||''}. ${escapeHTML(clip.name)}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + clip.duration)}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`);
+      announce(`${clipTypeLabel(clip.type)} Track ${clip.trackIndex||''}. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + clip.duration)}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`);
       $('#selectedClipPanel').focus();
     } else {
       const seg = project.segments.find(s=>s.id===id);
@@ -1150,7 +1156,7 @@
       project.clips.push(clip);
       pushHistory();
       renderAll();
-      announce(`${clipTypeLabel(type)} Track ${nextTrackIndex} added at ${formatTimeVerbose(clip.startTime)}. ${escapeHTML(clip.name)}. Duration ${formatTimeVerbose(clip.duration)}. Volume ${clip.volume} percent.${stopped?` Previous song stopped here.`:''}`);
+      announce(`${clipTypeLabel(type)} Track ${nextTrackIndex} added at ${formatTimeVerbose(clip.startTime)}. ${clip.name}. Duration ${formatTimeVerbose(clip.duration)}. Volume ${clip.volume} percent.${stopped?` Previous song stopped here.`:''}`);
       // Auto play preview?
       createAudioNodeForClip(clip);
     });
@@ -1490,7 +1496,7 @@
     if (node) {
       node.element.currentTime = clip.trimStart;
       node.element.play();
-      announce(`Playing ${escapeHTML(clip.name)}. Volume ${clip.volume} percent.`);
+      announce(`Playing ${clip.name}. Volume ${clip.volume} percent.`);
       setTimeout(()=>{ node.element.pause(); }, 5000);
     }
   }
@@ -1502,7 +1508,7 @@
     if (node) node.gain.gain.value = clip.muted?0:clip.volume/100;
     pushHistory();
     renderAll();
-    announce(`${escapeHTML(clip.name)} ${clip.muted?'muted':'unmuted'}.`);
+    announce(`${clip.name} ${clip.muted?'muted':'unmuted'}.`);
   }
   function deleteClip(id) {
     const clip = project.clips.find(c=>c.id===id);
@@ -1518,7 +1524,7 @@
       }
       return;
     }
-    showConfirm(`Delete ${escapeHTML(clip.name)}?`, ()=>{
+    showConfirm(`Delete ${clip.name}?`, ()=>{
       project.clips = project.clips.filter(c=>c.id!==id);
       if (clip.isEnhancedOriginal) { project.originalAudio.enhanced = false; project.originalAudio.muted = false; }
       const node = audioNodes.get(id);
@@ -1526,7 +1532,7 @@
       if (selectedClipId===id) selectedClipId=null;
       pushHistory();
       renderAll();
-      announce(`${escapeHTML(clip.name)} deleted.`);
+      announce(`${clip.name} deleted.`);
     });
   }
 
@@ -1701,7 +1707,7 @@
     if (node) node.gain.gain.value = clip.muted?0:clip.volume/100;
     renderSelectedClip();
     renderTimeline(); autoSave();
-    announce(`Volume for ${escapeHTML(clip.name)} changed to ${clip.volume} percent.`);
+    announce(`Volume for ${clip.name} changed to ${clip.volume} percent.`);
   }
   function applyVolumeToScope(scope) {
     if (!selectedClipId) return;
@@ -3838,7 +3844,7 @@
       }
 
       clip.url = currentAIJob.enhancedUrl;
-      clip.file = new File([currentAIJob.enhancedBlob], `${escapeHTML(clip.name)}_enhanced_${Date.now()}.wav`, {type:'audio/wav'});
+      clip.file = new File([currentAIJob.enhancedBlob], `${clip.name}_enhanced_${Date.now()}.wav`, {type:'audio/wav'});
       const newDur = currentAIJob.enhancedBuffer && currentAIJob.enhancedBuffer.duration;
       if (Number.isFinite(newDur) && Math.abs(newDur - (clip.duration || 0)) > 0.05) {
         clip.duration = newDur; clip.trimStart = 0; clip.trimEnd = 0;
@@ -3858,7 +3864,7 @@
       pushHistory();
       renderAll();
       $('#aiProcessingDialog').close();
-      announce(`${currentAIJob.provider} applied to ${escapeHTML(clip.name)}. Original preserved for comparison; preview before exporting.`, true);
+      announce(`${currentAIJob.provider} applied to ${clip.name}. Original preserved for comparison; preview before exporting.`, true);
     }
 
     $('#aiOriginalAudio').pause(); $('#aiEnhancedAudio').pause();
@@ -4773,6 +4779,20 @@
       $('#studioPreviewHeading')?.focus({ preventScroll: false });
       announce(`AI video ready. ${summaryParts.join(', ')}. Use Preview Video, Download Video, Edit Video, or Save to Library.`);
     } catch (err) {
+      // Pressing Cancel aborts the in-flight request, which rejects the fetch.
+      // That is a user cancellation, not a failure: never show an error badge
+      // or a Retry button for it.
+      if (abortCtrl.signal.aborted) {
+        const cancelMsg = 'Video generation cancelled. Your prompt and settings are preserved.';
+        if ($('#studioProgressText')) $('#studioProgressText').textContent = cancelMsg;
+        if ($('#studioCurrentStageBadge')) {
+          $('#studioCurrentStageBadge').textContent = 'Cancelled';
+          $('#studioCurrentStageBadge').className = 'badge';
+        }
+        $('#btnStudioRetry')?.classList.add('hidden');
+        announce(cancelMsg, true);
+        return;
+      }
       const msg = err.message === 'SERVICE_UNAVAILABLE'
         ? 'Could not reach the AI generation service right now. Check your connection and press Retry Generation.'
         : err.message;
@@ -5687,7 +5707,7 @@
           const newClip = {...clip, id:uid(), name:clip.name+' Copy', startTime:clip.startTime + 5};
           project.clips.push(newClip);
           createAudioNodeForClip(newClip);
-          pushHistory(); renderAll(); announce(`${escapeHTML(clip.name)} duplicated.`);
+          pushHistory(); renderAll(); announce(`${clip.name} duplicated.`);
         }
       }
     });
@@ -5784,7 +5804,7 @@
     $('#selDelete').addEventListener('click', ()=>{ if(selectedClipId) deleteClip(selectedClipId); });
     $('#selDuplicate').addEventListener('click', ()=>{
       const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip) return;
-      const newClip={...clip, id:uid(), name:clip.name+' Copy', startTime:clip.startTime+2}; project.clips.push(newClip); createAudioNodeForClip(newClip); pushHistory(); renderAll(); announce(`${escapeHTML(clip.name)} duplicated.`);
+      const newClip={...clip, id:uid(), name:clip.name+' Copy', startTime:clip.startTime+2}; project.clips.push(newClip); createAudioNodeForClip(newClip); pushHistory(); renderAll(); announce(`${clip.name} duplicated.`);
     });
     $('#selAIEnhance').addEventListener('click', ()=>{
       if (!selectedClipId) { announce('No clip selected.', true); return; }
@@ -5812,7 +5832,7 @@
     $('#selApplyAllMusic').addEventListener('click', ()=>applyVolumeToScope('allMusic'));
     $('#selApplyAllAudio').addEventListener('click', ()=>applyVolumeToScope('allAudio'));
     $('#selNoiseReduction').addEventListener('change', (e)=>{
-      const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip) return; clip.noiseReduction=e.target.value; createAudioNodeForClip(clip); pushHistory(); renderAll(); announce(`Noise reduction for ${escapeHTML(clip.name)} set to ${e.target.value}.`);
+      const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip) return; clip.noiseReduction=e.target.value; createAudioNodeForClip(clip); pushHistory(); renderAll(); announce(`Noise reduction for ${clip.name} set to ${e.target.value}.`);
     });
     $('#selFadeIn').addEventListener('change', (e)=>{ const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip) return; clip.fadeIn=parseFloat(e.target.value); pushHistory(); renderAll(); announce(`Fade in set to ${e.target.value} seconds.`); });
     $('#selFadeOut').addEventListener('change', (e)=>{ const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip) return; clip.fadeOut=parseFloat(e.target.value); pushHistory(); renderAll(); announce(`Fade out set to ${e.target.value} seconds.`); });
