@@ -816,47 +816,77 @@ class VoiceGenerationService {
  * 6. MusicGenerationService
  */
 class MusicGenerationService {
-  constructor(providers) {
+  constructor(providers, ffprobeBin = 'ffprobe') {
     this.providers = providers;
+    this.ffprobeBin = ffprobeBin;
   }
 
+  /**
+   * Generates genuinely long musical material.
+   *
+   * Music providers regularly return far less audio than requested (MusicGen has
+   * no duration input at all and returns a few seconds, Hugging Face Spaces cap
+   * their own length). The old code trusted the requested duration, so a 30s video
+   * got a 6s track that the mixer repeated with -stream_loop, and the soundtrack
+   * audibly restarted every few seconds. The returned length is measured here and
+   * more passes with a continuation prompt are requested until the target is
+   * covered (bounded, so a provider that always returns 6s cannot spin forever).
+   */
   async generate({ analysis, targetDurationSec, workdir, onProgress }, signal) {
     if (!analysis.musicRequested || !this.providers.generateMusic) return null;
     onProgress?.({ stage: 'music', label: 'Generating Background Music' });
-    // Generate enough authentic musical material (up to 60s per pass, or 2 passes for 90-120s videos)
-    const firstDur = Math.min(60, Math.max(8, Math.ceil(targetDurationSec)));
-    const res = await this.providers.generateMusic({
-      prompt: analysis.musicPrompt,
-      duration: firstDur,
-      model: 'auto',
-    }, signal);
-    if (!res?.bytes || res.bytes.length < 100) return null;
-    const rawPath = path.join(workdir, 'music-raw-0.audio');
-    fs.writeFileSync(rawPath, res.bytes);
-    const paths = [rawPath];
+    const target = Math.max(4, Math.min(300, Math.ceil(Number(targetDurationSec) || 15)));
+    const MAX_PASSES = 6;
+    const paths = [];
+    const durationsSec = [];
+    let total = 0;
+    let provider = null;
+    let mime = 'audio/wav';
 
-    if (targetDurationSec > 55) {
+    for (let pass = 0; pass < MAX_PASSES; pass++) {
+      signal?.throwIfAborted();
+      const remaining = target - total;
+      if (paths.length > 0 && remaining <= 0.5) break;
+      const requestSec = pass === 0
+        ? Math.min(60, Math.max(8, target))
+        : Math.min(60, Math.max(8, Math.ceil(remaining)));
+      const prompt = pass === 0
+        ? analysis.musicPrompt
+        : `${analysis.musicPrompt}, continuous section ${pass + 1}, seamless musical continuation, same instruments and tempo, no vocals`;
+      let res = null;
       try {
-        const res2 = await this.providers.generateMusic({
-          prompt: `${analysis.musicPrompt}, seamless continuation movement`,
-          duration: Math.min(60, Math.max(15, Math.ceil(targetDurationSec - 45))),
-          model: 'auto',
-        }, signal);
-        if (res2?.bytes?.length > 100) {
-          const p2 = path.join(workdir, 'music-raw-1.audio');
-          fs.writeFileSync(p2, res2.bytes);
-          paths.push(p2);
-        }
+        res = await this.providers.generateMusic({ prompt, duration: requestSec, model: 'auto' }, signal);
       } catch (e) {
         if (signal?.aborted) throw e;
+        if (pass === 0) throw e;
+        break;
       }
+      if (!res?.bytes || res.bytes.length < 100) {
+        if (pass === 0) return null;
+        break;
+      }
+      const rawPath = path.join(workdir, `music-raw-${paths.length}.audio`);
+      fs.writeFileSync(rawPath, res.bytes);
+      const probed = await probeDuration(this.ffprobeBin, rawPath, signal);
+      // If the container cannot be probed, assume a conservative short length so
+      // the loop asks for more material rather than trusting the request.
+      const measured = probed > 0.1 ? probed : Math.min(requestSec, 10);
+      paths.push(rawPath);
+      durationsSec.push(Number(measured.toFixed(2)));
+      total += measured;
+      provider = provider || res.provider || 'AI-Music';
+      mime = res.mime || mime;
+      if (total >= target * 0.95) break;
     }
 
+    if (!paths.length) return null;
     return {
       rawPaths: paths,
-      bytes: res.bytes,
-      mime: res.mime || 'audio/wav',
-      provider: res.provider || 'AI-Music',
+      durationsSec,
+      totalDurationSec: Number(total.toFixed(2)),
+      bytes: fs.readFileSync(paths[0]),
+      mime,
+      provider,
     };
   }
 }
@@ -865,8 +895,9 @@ class MusicGenerationService {
  * 7. SoundEffectsService
  */
 class SoundEffectsService {
-  constructor(providers) {
+  constructor(providers, ffprobeBin = 'ffprobe') {
     this.providers = providers;
+    this.ffprobeBin = ffprobeBin;
   }
 
   async generate({ analysis, generatedScenes, assembledVisualPath = null, targetDurationSec, workdir, onProgress }, signal) {
@@ -898,9 +929,46 @@ class SoundEffectsService {
     if (!res?.bytes || res.bytes.length < 100) return null;
     const rawPath = path.join(workdir, res.kind === 'video-with-audio' ? 'sfx-raw.mp4' : 'sfx-raw.audio');
     fs.writeFileSync(rawPath, res.bytes);
+    if (res.kind === 'video-with-audio') {
+      // Foley rendered against the reference video already matches its length.
+      return { rawPath, kind: 'video-with-audio', provider: res.provider || 'Scene-SFX' };
+    }
+
+    // Audio-only Foley is commonly shorter than the video (MMAudio caps around 12s).
+    // Measure it and extend with continuation passes instead of letting the mixer
+    // repeat the same few seconds with -stream_loop.
+    const target = Math.max(4, Math.min(300, Math.ceil(Number(targetDurationSec) || 8)));
+    const paths = [rawPath];
+    let total = await probeDuration(this.ffprobeBin, rawPath, signal);
+    if (!(total > 0.1)) total = Math.min(target, 8);
+    const MAX_PASSES = 3;
+    for (let pass = 1; pass < MAX_PASSES && total < target * 0.95; pass++) {
+      signal?.throwIfAborted();
+      const remaining = Math.max(4, Math.ceil(target - total));
+      try {
+        const more = await this.providers.generateVideoFoley({
+          videoBytes: referenceVideoBytes,
+          prompt: `${(combinedSceneSfx || analysis.sfxPrompt || analysis.subject).slice(0, 440)}, continuation ${pass + 1}`,
+          duration: Math.min(45, remaining),
+          model: 'auto',
+        }, signal);
+        if (!more?.bytes || more.bytes.length < 100 || more.kind === 'video-with-audio') break;
+        const morePath = path.join(workdir, `sfx-raw-${pass}.audio`);
+        fs.writeFileSync(morePath, more.bytes);
+        const measured = await probeDuration(this.ffprobeBin, morePath, signal);
+        paths.push(morePath);
+        total += measured > 0.1 ? measured : Math.min(remaining, 8);
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        break;
+      }
+    }
+
     return {
       rawPath,
-      kind: res.kind || 'audio',
+      rawPaths: paths,
+      kind: 'audio',
+      totalDurationSec: Number(total.toFixed(2)),
       provider: res.provider || 'Scene-SFX',
     };
   }
@@ -1034,6 +1102,27 @@ class AudioVideoSynchronizer {
     this.ffprobeBin = ffprobeBin;
   }
 
+  /**
+   * Joins several generated passes into one continuous bed with short crossfades,
+   * so a multi-pass soundtrack never audibly jumps between takes.
+   */
+  async joinPasses(paths, workdir, outName, signal) {
+    if (!paths || paths.length < 2) return paths?.[0] || null;
+    const outPath = path.join(workdir, outName);
+    const args = ['-nostdin', '-v', 'error'];
+    paths.forEach(p => args.push('-i', p));
+    const filters = paths.map((_, i) => `[${i}:a]aresample=48000,aformat=channel_layouts=stereo[m${i}]`);
+    let prev = '[m0]';
+    for (let i = 1; i < paths.length; i++) {
+      const outLabel = i === paths.length - 1 ? '[joined]' : `[mix${i}]`;
+      filters.push(`${prev}[m${i}]acrossfade=d=1.2:c1=tri:c2=tri${outLabel}`);
+      prev = outLabel;
+    }
+    args.push('-filter_complex', filters.join(';'), '-map', '[joined]', '-y', outPath);
+    await runFfmpegBin(this.ffmpegBin, args, signal);
+    return outPath;
+  }
+
   async prepareStems({ voice, music, sfx, visualDurationSec, workdir, onProgress }, signal) {
     onProgress?.({ stage: 'syncing', label: 'Synchronizing Audio and Video' });
     let finalDurationSec = visualDurationSec;
@@ -1059,44 +1148,27 @@ class AudioVideoSynchronizer {
     let musicWav = null;
     if (music?.rawPaths?.length) {
       musicWav = path.join(workdir, 'stem-music.wav');
-      if (music.rawPaths.length > 1) {
-        const concatRaw = path.join(workdir, 'music-joined.wav');
-        await runFfmpegBin(this.ffmpegBin, [
-          '-nostdin', '-v', 'error',
-          '-i', music.rawPaths[0],
-          '-i', music.rawPaths[1],
-          '-filter_complex', '[0:a]aresample=48000,aformat=channel_layouts=stereo[m0];[1:a]aresample=48000,aformat=channel_layouts=stereo[m1];[m0][m1]acrossfade=d=1.5:c1=tri:c2=tri[mout]',
-          '-map', '[mout]',
-          '-y', concatRaw,
-        ], signal).catch(async () => {
-          fs.copyFileSync(music.rawPaths[0], concatRaw);
-        });
-        await runFfmpegBin(this.ffmpegBin, [
-          '-nostdin', '-v', 'error',
-          '-stream_loop', '-1', '-i', concatRaw,
-          '-vn', '-ac', '2', '-ar', '48000',
-          '-t', finalDurationSec.toFixed(3),
-          '-af', `afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0, finalDurationSec - 1.2).toFixed(3)}:d=1.2`,
-          '-y', musicWav,
-        ], signal);
-      } else {
-        await runFfmpegBin(this.ffmpegBin, [
-          '-nostdin', '-v', 'error',
-          '-stream_loop', '-1', '-i', music.rawPaths[0],
-          '-vn', '-ac', '2', '-ar', '48000',
-          '-t', finalDurationSec.toFixed(3),
-          '-af', `afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0, finalDurationSec - 1.2).toFixed(3)}:d=1.2`,
-          '-y', musicWav,
-        ], signal);
-      }
+      const bedSource = await this.joinPasses(music.rawPaths, workdir, 'music-joined.wav', signal)
+        .catch(() => music.rawPaths[0]);
+      await runFfmpegBin(this.ffmpegBin, [
+        '-nostdin', '-v', 'error',
+        '-stream_loop', '-1', '-i', bedSource,
+        '-vn', '-ac', '2', '-ar', '48000',
+        '-t', finalDurationSec.toFixed(3),
+        '-af', `afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0, finalDurationSec - 1.2).toFixed(3)}:d=1.2`,
+        '-y', musicWav,
+      ], signal);
     }
 
     let sfxWav = null;
-    if (sfx?.rawPath) {
+    const sfxPaths = sfx?.rawPaths?.length ? sfx.rawPaths : (sfx?.rawPath ? [sfx.rawPath] : []);
+    if (sfxPaths.length) {
       sfxWav = path.join(workdir, 'stem-sfx.wav');
+      const bedSource = await this.joinPasses(sfxPaths, workdir, 'sfx-joined.wav', signal)
+        .catch(() => sfxPaths[0]);
       await runFfmpegBin(this.ffmpegBin, [
         '-nostdin', '-v', 'error',
-        '-stream_loop', '-1', '-i', sfx.rawPath,
+        '-stream_loop', '-1', '-i', bedSource,
         '-vn', '-ac', '2', '-ar', '48000',
         '-t', finalDurationSec.toFixed(3),
         '-af', `afade=t=in:st=0:d=0.35,afade=t=out:st=${Math.max(0, finalDurationSec - 0.8).toFixed(3)}:d=0.8`,
@@ -1257,8 +1329,8 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
   const imageService = new ImageGenerationService(providers);
   const videoService = new VideoGenerationService(providers, ff);
   const voiceService = new VoiceGenerationService(providers);
-  const musicService = new MusicGenerationService(providers);
-  const sfxService = new SoundEffectsService(providers);
+  const musicService = new MusicGenerationService(providers, fp);
+  const sfxService = new SoundEffectsService(providers, fp);
   const renderingService = new VideoRenderingService(ff, fp);
   const synchronizer = new AudioVideoSynchronizer(ff, fp);
   const exportService = new ExportService(ff);
@@ -1309,31 +1381,44 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
 
       const methods = [...new Set(generatedScenes.map(s => s.provider))];
 
+      // A failed audio provider used to be swallowed here, so the export completed
+      // with the narration/music/SFX missing and no indication why. Each stem now
+      // gets one retry, and a lasting failure is recorded and surfaced on the job.
+      const audioWarnings = [];
+      const generateStem = async (stem, run) => {
+        let lastError = null;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            return await run();
+          } catch (e) {
+            if (signal?.aborted) throw e;
+            lastError = e;
+            if (attempt < 2) await new Promise(r => setTimeout(r, 400));
+          }
+        }
+        const message = String(lastError?.message || lastError || 'Unknown error');
+        audioWarnings.push({ stem, message });
+        console.warn(`[voicecut-studio] ${stem} generation failed: ${message}`);
+        return null;
+      };
+
       // Generate Voice Narration (only if requested)
       let voice = null;
       if (analysis.narrationRequested) {
-        try {
-          voice = await voiceService.generate({ analysis, workdir, onProgress }, signal);
-          if (voice?.provider) methods.push(voice.provider);
-        } catch (e) {
-          if (signal?.aborted) throw e;
-        }
+        voice = await generateStem('narration', () => voiceService.generate({ analysis, workdir, onProgress }, signal));
+        if (voice?.provider) methods.push(voice.provider);
       }
 
       // Generate Background Music (only if requested)
       let music = null;
       if (analysis.musicRequested) {
-        try {
-          music = await musicService.generate({
-            analysis,
-            targetDurationSec: analysis.requestedDurationSec,
-            workdir,
-            onProgress,
-          }, signal);
-          if (music?.provider) methods.push(music.provider);
-        } catch (e) {
-          if (signal?.aborted) throw e;
-        }
+        music = await generateStem('music', () => musicService.generate({
+          analysis,
+          targetDurationSec: analysis.requestedDurationSec,
+          workdir,
+          onProgress,
+        }, signal));
+        if (music?.provider) methods.push(music.provider);
       }
 
       const assembled = await renderingService.assembleVisualTimeline({
@@ -1349,19 +1434,15 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
       // Generate Environmental Sound Effects against the assembled visual timeline (only if requested)
       let sfx = null;
       if (analysis.sfxRequested) {
-        try {
-          sfx = await sfxService.generate({
-            analysis,
-            generatedScenes,
-            assembledVisualPath: assembled.visualPath,
-            targetDurationSec: assembled.visualDurationSec || analysis.requestedDurationSec,
-            workdir,
-            onProgress,
-          }, signal);
-          if (sfx?.provider) methods.push(sfx.provider);
-        } catch (e) {
-          if (signal?.aborted) throw e;
-        }
+        sfx = await generateStem('sfx', () => sfxService.generate({
+          analysis,
+          generatedScenes,
+          assembledVisualPath: assembled.visualPath,
+          targetDurationSec: assembled.visualDurationSec || analysis.requestedDurationSec,
+          workdir,
+          onProgress,
+        }, signal));
+        if (sfx?.provider) methods.push(sfx.provider);
       }
 
       const stems = await synchronizer.prepareStems({
@@ -1387,6 +1468,7 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         mime: 'video/mp4',
         durationSec: exported.durationSec,
         providersUsed: methods,
+        audioWarnings,
         analysis,
         plan,
         narrationAudioBytes: voice?.bytes || null,
