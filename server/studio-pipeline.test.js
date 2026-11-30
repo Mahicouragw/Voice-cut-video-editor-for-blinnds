@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { createStudioPipeline } = require('./studio-pipeline');
+const { createStudioPipeline, MusicGenerationService } = require('./studio-pipeline');
 const { createApp } = require('./server');
 
 const KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -424,6 +424,90 @@ test('Scene checkpointing preserves completed scenes on failed request retry and
       fs.rmSync(root, { recursive: true, force: true });
     }
   } finally {
+    fx.cleanup();
+  }
+});
+
+test('Music generation measures the real provider output and extends it instead of looping a few seconds', async () => {
+  const fx = makeFixtures('music-length');
+  const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-music-length-'));
+  try {
+    let calls = 0;
+    const providers = {
+      // A provider that ignores the requested duration and returns ~3s every time.
+      async generateMusic() {
+        calls++;
+        return { bytes: fx.rawWav, mime: 'audio/wav', provider: 'Stub-Music' };
+      },
+    };
+    const music = await new MusicGenerationService(providers, 'ffprobe').generate({
+      analysis: { musicRequested: true, musicPrompt: 'calm cinematic flute' },
+      targetDurationSec: 15,
+      workdir,
+    }, new AbortController().signal);
+
+    assert.ok(calls >= 3, `expected several passes for a 15s target from a 3s provider, got ${calls}`);
+    assert.equal(music.rawPaths.length, calls, 'every pass becomes part of the soundtrack bed');
+    assert.ok(music.totalDurationSec >= 12, `measured material should approach 15s, got ${music.totalDurationSec}s`);
+    assert.ok(music.durationsSec.every((d) => d > 2), 'each pass is measured with ffprobe, not assumed');
+  } finally {
+    fs.rmSync(workdir, { recursive: true, force: true });
+    fx.cleanup();
+  }
+});
+
+test('A broken narration provider is reported on the job instead of silently dropping the stem', async () => {
+  const fx = makeFixtures('audio-warning');
+  const providers = {
+    configured: { captions: false, isolation: false, videoGen: true, tts: true, musicGen: false, sfxGen: false },
+    async generateVideo() {
+      return { bytes: fx.rawVid, mime: 'video/mp4', provider: 'LTX-Video' };
+    },
+    async synthesizeSpeech() {
+      throw new Error('TTS offline in this test');
+    },
+  };
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-studio-warn-'));
+  const server = createApp({ key: KEY, origin: ORIGIN, root, providers }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+
+  try {
+    const res = await fetch(baseUrl + '/api/studio/jobs', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'Create an 8 second cinematic sunrise over misty mountains with English narration about a new beginning.',
+        mode: 'text-to-video',
+        aspectRatio: '16:9',
+        duration: 8,
+        musicPreference: 'off',
+        sfxPreference: 'off',
+      }),
+    });
+    assert.equal(res.status, 202);
+    const { jobId } = await res.json();
+
+    let job = null;
+    for (let i = 0; i < 120; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      job = await (await fetch(`${baseUrl}/api/studio/jobs/${jobId}`, {
+        headers: { Authorization: 'Bearer ' + KEY },
+      })).json();
+      if (job.status === 'completed' || job.status === 'failed') break;
+    }
+
+    assert.equal(job.status, 'completed', job.error || 'the video still exports when one audio layer fails');
+    assert.equal(job.hasNarrationAudio, false);
+    assert.ok(Array.isArray(job.audioWarnings), 'job status exposes audioWarnings');
+    const warning = job.audioWarnings.find((w) => w.stem === 'narration');
+    assert.ok(warning, 'narration failure is reported instead of silently dropped');
+    assert.match(warning.message, /TTS offline/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(root, { recursive: true, force: true });
     fx.cleanup();
   }
 });

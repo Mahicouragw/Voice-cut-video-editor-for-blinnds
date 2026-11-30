@@ -680,6 +680,7 @@ function createApp(options={}) {
       sceneCache,
       completedSceneNumbers:[...sceneCache.keys()].map(i=>i+1),
       providersUsed:[],
+      audioWarnings:[],
       error:null,
       videoBytes:null,
       narrationBytes:null,
@@ -742,6 +743,7 @@ function createApp(options={}) {
         jobState.sfxMime=out.sfxMime;
         jobState.durationSec=out.durationSec;
         jobState.providersUsed=out.providersUsed;
+        jobState.audioWarnings=Array.isArray(out.audioWarnings)?out.audioWarnings:[];
         jobState.analysis=out.analysis;
         jobState.plan=out.plan;
         jobState.sceneCount=out.plan.scenes.length;
@@ -779,6 +781,7 @@ function createApp(options={}) {
       completedSceneNumbers:st.completedSceneNumbers||[],
       durationSec:st.durationSec,
       providersUsed:st.providersUsed,
+      audioWarnings:st.audioWarnings||[],
       error:st.error,
       hasNarrationAudio:Boolean(st.narrationBytes),
       hasMusicAudio:Boolean(st.musicBytes),
