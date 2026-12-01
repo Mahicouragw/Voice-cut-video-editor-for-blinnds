@@ -1,0 +1,26 @@
+name: apply-editor-fix
+on:
+  push:
+    branches: [fix/editor-kept-timeline]
+permissions:
+  contents: write
+concurrency:
+  group: apply-editor-fix
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/editor-kept-timeline
+          fetch-depth: 0
+      - name: Apply the tested patch and push it
+        run: |
+          set -e
+          git config user.name "VoiceCut"
+          git config user.email "fix@voicecut.local"
+          git apply --whitespace=nowarn editor-kept-timeline.patch || patch -p1 < editor-kept-timeline.patch
+          rm -f editor-kept-timeline.patch .github/workflows/apply-editor-fix.yml
+          git add -A
+          git commit -m "Keep music, voice-over and SFX on the kept timeline and stop ducking from raising them"
+          git push origin HEAD:fix/editor-kept-timeline
