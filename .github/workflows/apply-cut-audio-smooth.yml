@@ -1,0 +1,24 @@
+name: apply-cut-audio-smooth
+on: push
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/fix/cut-audio-smooth'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/cut-audio-smooth
+          fetch-depth: 0
+      - name: Apply patch and push
+        run: |
+          set -e
+          git config user.name "VoiceCut bot"
+          git config user.email "actions@users.noreply.github.com"
+          git apply --whitespace=nowarn voicecut-cut-audio-smooth.patch || patch -p1 < voicecut-cut-audio-smooth.patch
+          rm -f voicecut-cut-audio-smooth.patch
+          rm -f .github/workflows/apply-cut-audio-smooth.yml
+          git add -A
+          git commit -m "Keep music, voice-over and SFX smooth across deleted parts"
+          git push origin HEAD:fix/cut-audio-smooth
