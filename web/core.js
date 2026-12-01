@@ -242,6 +242,17 @@
       return Math.max(0, kept);
     } catch { return Math.max(0, Number(time) || 0); }
   }
+  // Seconds of KEPT timeline between two player times. Deleted parts and a
+  // trimmed head contribute nothing, so overlay clips (music, voice-over,
+  // sound effects) play continuously across cuts instead of skipping their
+  // own audio, and a trimmed video does not start a song part-way through.
+  function keptWindowOffset(rs, fromTime, toTime, speeds) {
+    const from = Number(fromTime), to = Number(toTime);
+    if (!Array.isArray(rs) || !rs.length || !Number.isFinite(from) || !Number.isFinite(to))
+      return to - from;
+    const spd = Array.isArray(speeds) ? speeds : [];
+    return keptPositionAt(rs, to, spd) - keptPositionAt(rs, from, spd);
+  }
   // Nominal [start,end] chunk windows for long-audio processing.
   function splitChunks(duration, chunkSeconds) {
     const total = Number(duration), len = Number(chunkSeconds);
@@ -357,14 +368,15 @@
     if (name === 'OverconstrainedError' || name === 'AbortError') return 'Recording was interrupted. Try again.';
     return '';
   }
-  // Smart music gain: the ducking level moves both sides. Under voice the
-  // music drops by the level; in silence it rises by the level.
+  // Smart music gain: under voice the music drops by the ducking level, and
+  // in silence it returns to the level the user set. Ducking only ever dips:
+  // the volume chosen on the slider is the ceiling, so a 20 percent song can
+  // never come back at 26, 38 or 60 percent (2.42).
   function duckedGain(volumePercent, duckLevel, voiceActive, duckingEnabled) {
-    const vol = Math.max(0, Number(volumePercent) || 0) / 100;
+    const vol = Math.min(1, Math.max(0, Number(volumePercent) || 0) / 100);
     if (!duckingEnabled) return vol;
     const level = Math.min(90, Math.max(0, Number(duckLevel) || 0)) / 100;
-    if (voiceActive) return vol * (1 - level);
-    return Math.min(1.5, vol * (1 + level));
+    return voiceActive ? vol * (1 - level) : vol;
   }
   // Transcript script check: proves which language the transcript really is.
   // Distinct scripts (Telugu, Tamil, Devanagari...) identify themselves;
@@ -506,7 +518,7 @@
     }
     return planarBuffer;
   }
-  const api = { TTL_MS, ranges, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, ranges, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

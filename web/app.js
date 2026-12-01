@@ -1135,21 +1135,28 @@
         trimStart: 0,
         trimEnd: 0,
         duration: audio.duration || 60,
-        // Uploaded audio must sound exactly like the original file: full
-        // volume, no effects. Users lower it themselves with the slider.
-        volume: 100,
+        // Uploaded audio must sound exactly like the original file: the
+        // volume chosen in Settings (full by default), no effects. Users
+        // lower it themselves with the slider.
+        volume: defaultClipVolume(),
         muted: false,
         fadeIn: 0,
         fadeOut: 0,
         noiseReduction: 'off',
         trackIndex: nextTrackIndex
       };
-      // A new song stops the previous one: earlier music ends where this starts.
+      // A new song stops the previous one: earlier music ends where this
+      // starts. The gap is measured on the KEPT timeline, because deleted
+      // video ranges take no time, so a cut can never leave a silent hole
+      // or chop the earlier song in the wrong place.
       let stopped = 0;
+      let keptRs = [];
+      try { keptRs = VoiceCutCore.ranges(project); } catch { keptRs = []; }
       if (type==='music') for (const c of project.clips.filter(c=>c.type==='music')) {
         const audibleEnd = c.startTime + (c.duration - c.trimStart - c.trimEnd);
         if (c.startTime < clip.startTime && audibleEnd > clip.startTime + 0.05) {
-          c.trimEnd = Math.max(0, c.duration - c.trimStart - (clip.startTime - c.startTime));
+          const gap = VoiceCutCore.keptWindowOffset(keptRs, c.startTime, clip.startTime, []);
+          c.trimEnd = Math.max(0, Math.min(c.duration - c.trimStart, c.duration - c.trimStart - Math.max(0, gap)));
           stopped++;
         }
       }
@@ -1460,17 +1467,15 @@
     });
   }
 
+  // Overlay clips (music, voice-over, sound effects) live on the KEPT
+  // timeline: deleted ranges and a trimmed head contribute no seconds, so a
+  // song never skips part of itself at a cut and never starts part-way
+  // through after a trim. Unedited projects map 1:1 as before.
   function clipWindowOffset(clip, currentTime) {
     if (clip.isEnhancedOriginal) return currentTime - clip.startTime;
     try {
-      const rs = VoiceCutCore.ranges(project);
-      if (rs.length > 1) {
-        const keptNow = VoiceCutCore.keptPositionAt(rs, currentTime, []);
-        const keptStart = VoiceCutCore.keptPositionAt(rs, clip.startTime, []);
-        return keptNow - keptStart;
-      }
-    } catch {}
-    return currentTime - clip.startTime;
+      return VoiceCutCore.keptWindowOffset(VoiceCutCore.ranges(project), clip.startTime, currentTime, []);
+    } catch { return currentTime - clip.startTime; }
   }
 
   function shouldClipPlayNow(clip) {
@@ -1516,6 +1521,9 @@
       // maybe video segment
       const segIndex = project.segments.findIndex(s=>s.id===id);
       if (segIndex>=0) {
+        // Never delete the last video segment: with nothing left, preview,
+        // playback and export all fail with "No video segments remain".
+        if (project.segments.length <= 1) { announce('This is the only video part left. Keep at least one part, or undo and trim instead.', true); return; }
         project.segments.splice(segIndex,1);
         pushHistory();
         renderAll();
@@ -3890,6 +3898,9 @@
     throw lastError;
   }
   function userPrefs(){try{return JSON.parse(localStorage.getItem('voicecut_prefs')||'{}');}catch{return{};}}
+  // Settings → Default Volume is the level a newly added song, voice-over or
+  // sound effect starts at. Full volume when the user never chose one.
+  function defaultClipVolume(){const v=Number(userPrefs().defaultVolume);return Number.isFinite(v)?Math.max(0,Math.min(100,Math.round(v))):100;}
   function applyTextSize(size){
     const z = size==='large'?'1.15':size==='extra'?'1.3':'1';
     document.documentElement.style.zoom = z;
@@ -3905,6 +3916,9 @@
     if(p.captionBurn!==undefined)$('#settingCaptionBurn').checked=!!p.captionBurn;
     if(p.notifications!==undefined)$('#settingNotifications').checked=!!p.notifications;
     if(p.captionLanguage!==undefined)$('#captionLanguage').value=p.captionLanguage;
+    if(p.defaultVolume!==undefined){$('#settingDefaultVolume').value=p.defaultVolume;$('#settingDefaultVolumeVal').textContent=p.defaultVolume+'%';}
+    if(p.ducking!==undefined)$('#settingEnableDucking').checked=!!p.ducking;
+    if(p.skipAmount!==undefined)$('#settingDefaultSkip').value=String(p.skipAmount);
     if(p.noiseLeft!==undefined)$('#noiseLeftSlider').value=p.noiseLeft;
     if(p.speechBoost!==undefined)$('#speechBoostSlider').value=p.speechBoost;
     $('#noiseLeftValue').textContent=$('#noiseLeftSlider').value+'%';
@@ -3930,6 +3944,9 @@
       captionDefaults();
       if(p.captionPreview!==undefined)project.captionSettings.preview=!!p.captionPreview;
       if(p.captionBurn!==undefined)project.captionSettings.burnIn=!!p.captionBurn;
+      // 2.42: the Settings switches now really reach the new project.
+      if(Number.isFinite(Number(p.skipAmount)))project.skipAmount=Number(p.skipAmount);
+      if(p.ducking!==undefined)project.ducking.enabled=!!p.ducking;
     }
     if(p.captionLanguage!==undefined)$('#captionLanguage').value=p.captionLanguage;
   }
@@ -5966,8 +5983,10 @@
     $('#settingTextSize').addEventListener('change',(e)=>{savePrefs({textSize:e.target.value});applyTextSize(e.target.value);announce(`Text size ${e.target.value}.`);});
     $('#settingHighContrast').addEventListener('change', (e)=>{ document.documentElement.setAttribute('data-theme', e.target.checked?'high-contrast':''); announce(`High contrast ${e.target.checked?'enabled':'disabled'}.`); });
     $('#settingReducedMotion').addEventListener('change', (e)=>{ document.documentElement.setAttribute('data-reduced-motion', e.target.checked); announce(`Reduced motion ${e.target.checked?'enabled':'disabled'}.`); });
-    $('#settingDefaultSkip').addEventListener('change', (e)=>{ project.skipAmount=parseInt(e.target.value); $('#skipAmountSelect').value=e.target.value; announce(`Default skip amount set to ${e.target.value} seconds.`); });
+    $('#settingDefaultSkip').addEventListener('change', (e)=>{ const v=parseInt(e.target.value); project.skipAmount=v; savePrefs({skipAmount:v}); $('#skipAmountSelect').value=e.target.value; announce(`Default skip amount set to ${e.target.value} seconds.`); });
     $('#settingDefaultVolume').addEventListener('input', (e)=>{ $('#settingDefaultVolumeVal').textContent=e.target.value+'%'; });
+    $('#settingDefaultVolume').addEventListener('change', (e)=>{ const v=Math.max(0,Math.min(100,parseInt(e.target.value)||0)); savePrefs({defaultVolume:v}); announce(`New songs, voice-overs and sound effects will start at ${v} percent volume.`); });
+    $('#settingEnableDucking').addEventListener('change', (e)=>{ savePrefs({ducking:e.target.checked}); project.ducking.enabled=e.target.checked; $('#duckingToggle').checked=e.target.checked; pushHistory(); announce(`Voice ducking ${e.target.checked?'on':'off'} by default, and for this project.`); });
     $('#noiseLeftSlider').addEventListener('input', (e)=>{ $('#noiseLeftValue').textContent=e.target.value+'%'; });
     $('#noiseLeftSlider').addEventListener('change', (e)=>{ savePrefs({noiseLeft:Number(e.target.value)}); announce(`Background noise left at ${e.target.value} percent.`); });
     $('#speechBoostSlider').addEventListener('input', (e)=>{ $('#speechBoostValue').textContent=e.target.value+'%'; });
