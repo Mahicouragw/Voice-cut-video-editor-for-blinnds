@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration} = require('../web/core');
+const {computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, keptWindowOffset, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration} = require('../web/core');
 
 test('voice curve marks speech active and silence quiet', () => {
   const sr = 8000, len = sr * 4, samples = new Float32Array(len);
@@ -15,15 +15,33 @@ test('voice curve marks speech active and silence quiet', () => {
   assert.equal(voiceActiveAt(null, 1), false);
 });
 
-test('music gain dips under voice and rises in silence by the ducking level', () => {
+test('music gain dips under voice and never rises above the volume the user set', () => {
   assert.equal(duckedGain(100, 30, true, true), 0.7);
-  assert.ok(Math.abs(duckedGain(100, 30, false, true) - 1.3) < 1e-9);
+  assert.equal(duckedGain(100, 30, false, true), 1);
   assert.equal(duckedGain(20, 50, true, true), 0.1);
-  assert.ok(Math.abs(duckedGain(20, 50, false, true) - 0.3) < 1e-9);
+  // 2.42: music set to 20 percent must stay at 20 percent in silence.
+  assert.ok(Math.abs(duckedGain(20, 50, false, true) - 0.2) < 1e-9);
   assert.equal(duckedGain(100, 50, true, true), 0.5);
-  assert.ok(Math.abs(duckedGain(60, 80, false, true) - 1.08) < 1e-9);
+  assert.ok(Math.abs(duckedGain(60, 80, false, true) - 0.6) < 1e-9);
   assert.equal(duckedGain(100, 30, true, false), 1);
   assert.equal(duckedGain(100, 30, false, false), 1);
+  assert.ok(Math.abs(duckedGain(20, 30, false, false) - 0.2) < 1e-9);
+});
+
+test('overlay clips stay on the kept timeline after cuts and a trimmed head', () => {
+  const rs = [{start: 20, end: 50}, {start: 60, end: 90}];
+  // Music started at 0 keeps playing continuously across the deleted 50-60.
+  assert.equal(keptWindowOffset(rs, 0, 0, []), 0);
+  assert.equal(keptWindowOffset(rs, 0, 49, []), 29);
+  assert.equal(keptWindowOffset(rs, 0, 60, []), 30);
+  assert.equal(keptWindowOffset(rs, 0, 75, []), 45);
+  // A trimmed head (single kept range) never pushes a song part-way through.
+  const trimmed = [{start: 43, end: 60}];
+  assert.equal(keptWindowOffset(trimmed, 0, 43, []), 0);
+  assert.equal(keptWindowOffset(trimmed, 0, 50, []), 7);
+  // Unedited projects map 1:1, and bad input falls back to the plain gap.
+  assert.equal(keptWindowOffset([{start: 0, end: 600}], 10, 25, []), 15);
+  assert.equal(keptWindowOffset([], 10, 25, []), 15);
 });
 
 test('video and voice filter tables cover the promised looks', () => {

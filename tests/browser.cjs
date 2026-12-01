@@ -660,7 +660,7 @@ const path = require('node:path');
   await showPanel('audio');await showSub('music');
   for (const v of ['60','70','80']) assert.ok(await page.locator('#duckingLevel option[value="'+v+'"]').count(),v);
   assert.equal(await page.evaluate(()=>window.VoiceCutCore.duckedGain(20,50,true,true)),0.1);
-  assert.ok(Math.abs(await page.evaluate(()=>window.VoiceCutCore.duckedGain(20,50,false,true))-0.3)<1e-9);
+  assert.ok(Math.abs(await page.evaluate(()=>window.VoiceCutCore.duckedGain(20,50,false,true))-0.2)<1e-9,'music must return to the level the user set, never above it');
   await page.locator('#duckingLevel').selectOption('50');
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Ducking level set to 50 percent'));
   await page.locator('#duckingSilenceWait').selectOption('2');
