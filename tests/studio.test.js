@@ -89,3 +89,29 @@ test('analyzeCreativePromptLocally detects language, narration intent, and Auto 
   assert.match(structuredClient.scenes[1].visualPrompt, /brave warrior/);
 });
 
+test('long prompts keep a whole-word title and clean music and visual text', () => {
+  const plan = Studio.analyzeCreativePromptLocally({
+    prompt: [
+      'Create a 15-second cinematic fantasy adventure video.',
+      'VISUAL VIDEO PROMPT:',
+      'A mysterious ancient kingdom surrounded by enormous mountains and a golden castle. Transition smoothly to a brave warrior on a cliff.',
+      'BACKGROUND MUSIC:',
+      'Generate original cinematic orchestral fantasy background music. Build intensity toward the final scene.',
+      'ENGLISH VOICE NARRATION:',
+      'Use a professional male English narrator.',
+      'Narration:',
+      '"Beyond the mountains, beyond the clouds, lies a kingdom forgotten by time."',
+      'FINAL OUTPUT:',
+      'Do not generate a silent video.',
+    ].join('\n'),
+    durationSec: 15,
+    aspectRatio: '16:9',
+  });
+  const sourceWords = 'mysterious ancient kingdom surrounded by enormous mountains and a golden castle'.split(' ');
+  for (const word of plan.analysis.title.split(/\s+/)) assert.ok(sourceWords.includes(word), 'title stops on a whole source word, not "enormou"');
+  assert.match(plan.analysis.title, /^mysterious ancient kingdom/);
+  assert.doesNotMatch(plan.analysis.musicPrompt, /\.,|\.\.|head\.$/, 'music prompt has no doubled punctuation');
+  assert.match(plan.analysis.musicPrompt, /^[A-Z][^.]*background music/, 'music prompt starts as a sentence');
+  for (const scene of plan.scenes) assert.doesNotMatch(scene.visualPrompt, /\.\.|\s,|  /, 'scene prompts have no doubled sentence breaks');
+});
+

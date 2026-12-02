@@ -242,6 +242,42 @@
       return Math.max(0, kept);
     } catch { return Math.max(0, Number(time) || 0); }
   }
+  // Player time for a kept-timeline second: the reverse of keptPositionAt.
+  // A typed or recorded position maps back to the exact video spot, including
+  // deleted parts (skipped) and sped parts (rate matters), so overlays land
+  // where the user reads them instead of seconds late or early.
+  function playerTimeAtKept(rs, kept, speeds) {
+    const want = Math.max(0, Number(kept) || 0);
+    if (!Array.isArray(rs) || !rs.length) return want;
+    const spd = Array.isArray(speeds) ? speeds : [];
+    let acc = 0;
+    for (const r of rs) {
+      if (!(r.end > r.start)) continue;
+      const len = keptRangeLen(r, spd);
+      if (want <= acc + len + 0.0005) {
+        const pts = [r.start];
+        for (const s of spd) {
+          if (s.end > r.start && s.start < r.end) pts.push(Math.min(r.end, Math.max(r.start, s.start)), Math.min(r.end, Math.max(r.start, s.end)));
+        }
+        pts.push(r.end);
+        pts.sort((a, b) => a - b);
+        let run = acc;
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const a = pts[i], b = pts[i + 1];
+          if (b <= a) continue;
+          const mid = (a + b) / 2;
+          let rate = 1;
+          for (const s of spd) { if (mid >= s.start && mid < s.end) { rate = s.rate; break; } }
+          const klen = (b - a) / rate;
+          if (want <= run + klen + 0.0005) return Math.min(b, a + (want - run) * rate);
+          run += klen;
+        }
+        return r.end;
+      }
+      acc += len;
+    }
+    return rs[rs.length - 1].end;
+  }
   // Seconds of KEPT timeline between two player times. Deleted parts and a
   // trimmed head contribute nothing, so overlay clips (music, voice-over,
   // sound effects) play continuously across cuts instead of skipping their
@@ -518,7 +554,7 @@
     }
     return planarBuffer;
   }
-  const api = { TTL_MS, ranges, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, ranges, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

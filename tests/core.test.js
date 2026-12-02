@@ -187,6 +187,26 @@ test('speed ranges shrink kept time and survive round trips',()=>{
   assert.throws(()=>addSpeedRange(p,100,200,0),/valid speed/);
   assert.throws(()=>addSpeedRange(p,100,700,2),/valid range/);
 });
+test('overlays placed at a stopped spot play from their start after cuts and speeds',()=>{
+  const {ranges,keptPositionAt,playerTimeAtKept,speedRangesOf}=require('../web/core');
+  const project={duration:215,trimStart:0,trimEnd:215,segments:[{start:43,end:105},{start:125,end:163}],speedRanges:[{start:43,end:80,rate:2}]};
+  const rs=ranges(project), speeds=speedRangesOf(project);
+  for (const stop of [45,50,60,100,130,160]) {
+    const start=keptPositionAt(rs,stop,speeds);
+    assert.ok(Math.abs(playerTimeAtKept(rs,start,speeds)-stop)<0.001,'kept start '+start+' round trips to video '+stop);
+  }
+  // A kept start is not a player time: mapping it as one used to add every
+  // deleted second before the clip, so a song began seconds into itself.
+  const start=keptPositionAt(rs,100,speeds);
+  assert.ok(start-keptPositionAt(rs,start,speeds)>1,'deleted time before the clip is real');
+  // Typed kept time lands on the right video spot, sped parts included.
+  const speeds2=speedRangesOf({speedRanges:[{start:120,end:240,rate:2}]});
+  assert.equal(playerTimeAtKept([{start:0,end:600}],125,speeds2),130);
+  assert.equal(playerTimeAtKept([{start:0,end:600}],480,speeds2),540);
+  assert.equal(playerTimeAtKept([{start:0,end:600}],540,speeds2),600);
+  assert.equal(playerTimeAtKept([{start:0,end:600}],90,[]),90);
+  assert.equal(playerTimeAtKept([{start:20,end:600}],40,[]),60); // deleted head skipped
+});
 
 test('2.37 audio stamps derive from content, not encode wall-clock',()=>{
   const sr=48000,base=1000000;
