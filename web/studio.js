@@ -654,21 +654,32 @@
         cameraMovement: cameraArcs[i % cameraArcs.length],
         sfxPrompt: sceneSfx,
         visualPrompt: sceneCount === 1
-          ? `${beat}, ${cameraArcs[0]}, cinematic lighting, photorealistic`
-          : `${beat}. ${cameraArcs[i % cameraArcs.length]}, cohesive cinematic lighting`,
+          ? `${beat.replace(/[\s.,;:]+$/, '')}, ${cameraArcs[0]}, cinematic lighting, photorealistic`
+          : `${beat.replace(/[\s.,;:]+$/, '')}. ${cameraArcs[i % cameraArcs.length]}, cohesive cinematic lighting`,
       };
     });
 
     const cleanMusicSection = structured.music
       .replace(/\b(?:generate\s+original\s+|keep\s+the\s+music\s+[^.;!\n]+([.;!]|$))/gi, ' ')
       .replace(/\s+/g, ' ')
-      .trim();
+      // Trailing punctuation would read as "final scene., instrumental" in
+      // the music provider prompt, and a lowercase start looks like a fragment.
+      .replace(/^[\s,;:.!-]+|[\s,;:.!-]+$/g, '')
+      .replace(/^([a-z])/, (m, c) => c.toUpperCase());
     const cleanSfxBullets = sfxBullets.join('; ');
     const titleWords = (structured.visual || cleanSubject).replace(/^(?:a|an|the)\s+/i, '').split(/[,.!?\n]/)[0].trim();
 
     return {
       analysis: {
-        title: titleWords.split(/\s+/).slice(0, 6).join(' ').slice(0, 48) || 'AI Studio Video',
+        // Cut the title on a word boundary: a truncated half word ("enormou")
+        // is read out loud by screen readers and looks broken in the library.
+        title: (() => {
+          const t = titleWords.split(/\s+/).slice(0, 6).join(' ').trim();
+          if (t.length <= 48) return t || 'AI Studio Video';
+          const cut = t.slice(0, 48);
+          const whole = cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut;
+          return whole.trim() || 'AI Studio Video';
+        })(),
         mode,
         aspectRatio,
         requestedDurationSec: dur,

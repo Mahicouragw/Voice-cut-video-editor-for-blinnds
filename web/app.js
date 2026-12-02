@@ -579,7 +579,7 @@
     $('#btnMuteOrig').textContent = project.originalAudio.muted ? 'Unmute Original Audio' : 'Mute Original Audio';
     $('#trimStartInput').value = formatTime(project.trimStart);
     $('#trimEndInput').value = formatTime(project.trimEnd || project.duration);
-    $('#recordPosition').value = formatTime(video.currentTime || 0);
+    $('#recordPosition').value = formatTime(keptPositionNow().pos);
     // FIX: Prevent double audio - mute video element when original audio muted or enhanced exists
     if (video) {
       video.muted = !!project.originalAudio.muted;
@@ -777,7 +777,7 @@
       return;
     }
     container.innerHTML = musicClips.map(c=>`
-      <div class="track" role="listitem" aria-label="Music Track clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + c.duration)}. Volume ${c.volume} percent">
+      <div class="track" role="listitem" aria-label="Music Track ${c.trackIndex || ''} clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Volume ${c.volume} percent">
         <div class="track-header"><span class="track-title">${escapeHTML(c.name)}</span><span class="badge">${c.volume}%</span></div>
         <div>Start ${formatTime(c.startTime)} | Duration ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Volume ${c.volume}% | ${c.muted?'Muted':'Unmuted'}</div>
       </div>
@@ -791,7 +791,7 @@
       return;
     }
     container.innerHTML = clips.map(c=>`
-      <div class="track" role="listitem" aria-label="Voice-over Track clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Volume ${c.volume} percent. Noise reduction ${c.noiseReduction}">
+      <div class="track" role="listitem" aria-label="Voice-over Track ${c.trackIndex || ''} clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Volume ${c.volume} percent. Noise reduction ${c.noiseReduction}">
         <div class="track-header"><span class="track-title">${escapeHTML(c.name)}</span><span class="badge">Vol ${c.volume}% | NR ${c.noiseReduction}</span></div>
         <div>Start ${formatTime(c.startTime)} | Duration ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | NR ${c.noiseReduction}</div>
       </div>
@@ -805,7 +805,7 @@
       return;
     }
     container.innerHTML = clips.map(c=>`
-      <div class="track" role="listitem" aria-label="Sound effect clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Volume ${c.volume} percent.">
+      <div class="track" role="listitem" aria-label="Sound effect Track ${c.trackIndex || ''} clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Volume ${c.volume} percent.">
         <div class="track-header"><span class="track-title">${escapeHTML(c.name)}</span><span class="badge">Vol ${c.volume}%</span></div>
         <div>Start ${formatTime(c.startTime)} | Duration ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | ${c.muted?'Muted':'Unmuted'}</div>
       </div>
@@ -880,7 +880,7 @@
     renderAll();
     const clip = project.clips.find(c=>c.id===id);
     if (clip) {
-      announce(`${clipTypeLabel(clip.type)} Track ${clip.trackIndex||''}. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + clip.duration)}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`);
+      announce(`${clipTypeLabel(clip.type)} Track ${clip.trackIndex||''}. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd))}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`);
       $('#selectedClipPanel').focus();
     } else {
       const seg = project.segments.find(s=>s.id===id);
@@ -1158,13 +1158,14 @@
       // video ranges take no time, so a cut can never leave a silent hole
       // or chop the earlier song in the wrong place.
       let stopped = 0;
-      let keptRs = [];
-      try { keptRs = VoiceCutCore.ranges(project); } catch { keptRs = []; }
       if (type==='music') for (const c of project.clips.filter(c=>c.type==='music')) {
         const audibleEnd = c.startTime + (c.duration - c.trimStart - c.trimEnd);
         if (c.startTime < startTime && audibleEnd > startTime + 0.05) {
-          const gap = VoiceCutCore.keptWindowOffset(keptRs, c.startTime, startTime, []);
-          c.trimEnd = Math.max(0, Math.min(c.duration - c.trimStart, c.duration - c.trimStart - Math.max(0, gap)));
+          // Both starts are KEPT-timeline seconds, so the overlap is a plain
+          // subtraction. Mapping the earlier song's start through the player
+          // timeline again cut it in the wrong place after deleted parts.
+          const gap = Math.max(0, startTime - c.startTime);
+          c.trimEnd = Math.max(0, Math.min(c.duration - c.trimStart, c.duration - c.trimStart - gap));
           stopped++;
         }
       }
@@ -1488,7 +1489,11 @@
   function clipWindowOffset(clip, currentTime) {
     if (clip.isEnhancedOriginal) return currentTime - clip.startTime;
     try {
-      return VoiceCutCore.keptWindowOffset(VoiceCutCore.ranges(project), clip.startTime, currentTime, []);
+      // The clip start and the playhead are both KEPT-timeline seconds, so
+      // measure straight from the clip start. Feeding the kept start back in
+      // as a player time made a song start seconds into itself (or never start)
+      // after deleted parts, which sounded like the upload landed elsewhere.
+      return VoiceCutCore.keptPositionAt(VoiceCutCore.ranges(project), currentTime, VoiceCutCore.speedRangesOf(project)) - clip.startTime;
     } catch { return currentTime - clip.startTime; }
   }
 
@@ -1584,12 +1589,19 @@
   // clips are mapped by clipWindowOffset, so a clip placed at the playhead
   // starts exactly where the user hears it.
   function keptTimeAt(time) {
-    try { return VoiceCutCore.keptPositionAt(VoiceCutCore.ranges(project), time, []); }
+    try { return VoiceCutCore.keptPositionAt(VoiceCutCore.ranges(project), time, VoiceCutCore.speedRangesOf(project)); }
     catch { return Math.max(0, Number(time) || 0); }
   }
   // Ripple navigation like other editors: skip and frame buttons move on
   // the kept timeline, jumping over deleted parts. Unedited projects move
   // exactly as before.
+  // Player time for a KEPT-timeline second: the reverse of keptTimeAt, so
+  // typed or recorded positions land exactly where the user reads them.
+  function playerTimeForKept(kept) {
+    try {
+      return VoiceCutCore.playerTimeAtKept(VoiceCutCore.ranges(project), kept, VoiceCutCore.speedRangesOf(project));
+    } catch { return Math.max(0, Number(kept) || 0); }
+  }
   function keptSeekNow(delta) {
     try {
       return VoiceCutCore.keptSeekAt(VoiceCutCore.ranges(project), video.currentTime, delta, VoiceCutCore.speedRangesOf(project));
@@ -1768,8 +1780,10 @@
 
   // Recording
   function openRecordDialog() {
+    // The box shows the same KEPT numbers the position display speaks, so a
+    // voice-over is not placed at a different spot after video cuts.
     $('#recordDialog').showModal();
-    $('#recordPosition').value = formatTime(video.currentTime);
+    $('#recordPosition').value = formatTime(keptPositionNow().pos);
     $('#recordEffectSelect').value = 'none';
     $('#recordEffectStatus').textContent = '';
   }
@@ -1780,8 +1794,11 @@
   async function startRecording() {
     if (isRecording || recordingStream) return;
     const requestId = ++recordingRequest;
-    const position = parseTime($('#recordPosition').value);
-    if (!Number.isFinite(position) || position < 0) { announce('Enter a valid recording position.', true); return; }
+    // The dialog speaks KEPT-timeline seconds; map them back to a player time
+    // so a recorded voice-over lands exactly where the user typed or read it.
+    const keptAt = parseTime($('#recordPosition').value);
+    if (!Number.isFinite(keptAt) || keptAt < 0) { announce('Enter a valid recording position.', true); return; }
+    const position = playerTimeForKept(keptAt);
     $('#btnStartRecording').disabled = true;
     pendingRecording=null; $('#recordReview').classList.add('hidden'); $('#recordPreview').removeAttribute('src');
     try {
@@ -5219,6 +5236,9 @@
     try {
       statusEl.textContent = 'Generating AI voice-over…';
       announce('Generating AI voice-over.');
+      // Generation takes a while: pause first so the voice-over lands at the
+      // spot the user asked for, not one the still-playing video ran past.
+      if (video && !video.paused) pauseVideo();
       const startAt = video?.currentTime || 0;
       const res = await synthesizeNarrationBuffer(text, lang, gender, model);
       const ext = (res.blob.type || '').includes('wav') ? 'wav' : 'mp3';
@@ -5255,6 +5275,9 @@
     try {
       statusEl.textContent = 'Generating AI music track… This can take 20 to 60 seconds.';
       announce('Generating AI music track.');
+      // The request can take 20 to 60 seconds; pause so the music lands
+      // where the user asked instead of behind the moving playhead.
+      if (video && !video.paused) pauseVideo();
       const startAt = video?.currentTime || 0;
       const blob = await requestServerJson('/api/generate-music', { prompt, duration, model }, { timeoutMs: 180000 });
       if (!(blob instanceof Blob) || blob.size < 100) throw new Error('Could not generate music.');
@@ -5281,6 +5304,8 @@
     try {
       statusEl.textContent = 'Generating AI sound effect…';
       announce('Generating AI sound effect.');
+      // Pause during the request so the effect lands at the chosen spot.
+      if (video && !video.paused) pauseVideo();
       const startAt = video?.currentTime || 0;
       const blob = await requestServerJson('/api/generate-sfx', { prompt, duration, model }, { timeoutMs: 180000 });
       if (!(blob instanceof Blob) || blob.size < 100) throw new Error('Could not generate sound effect.');
@@ -5627,18 +5652,36 @@
     $('#fileVideo').addEventListener('change', (e)=>{ const f=e.target.files[0]; if(f) loadVideoFile(f); });
     $('#btnReconnectVideo').addEventListener('click', ()=>$('#fileVideoReconnect').click());
     $('#fileVideoReconnect').addEventListener('change', (e)=>{ const f=e.target.files[0]; e.target.value=''; if(f) reconnectVideoFile(f); });
+    // Where a song, sound effect or voice-over lands. The spot is taken when
+    // the user asks for the sound, not when the file dialog closes: a playing
+    // video keeps running behind the dialog, so uploads used to land seconds
+    // after the place the user stopped at, and an Add SFX choice left over
+    // from a cancelled dialog could turn the next song into a sound effect.
     let pendingAudioType = 'music';
-    $('#fileAudio').addEventListener('change', (e)=>{ const f=e.target.files[0]; if(f) addAudioFile(f,pendingAudioType); pendingAudioType='music'; e.target.value=''; });
-    $('#fileVoiceover').addEventListener('change', (e)=>{ const f=e.target.files[0]; if(f) addAudioFile(f,'voiceover'); e.target.value=''; });
+    let pendingAudioAt = null;
+    function pickAudioInsertPoint(type) {
+      pendingAudioType = type || 'music';
+      if (video && !video.paused) pauseVideo();
+      pendingAudioAt = Number.isFinite(video && video.currentTime) ? video.currentTime : 0;
+    }
+    function takeAudioInsertPoint(fallbackType) {
+      const at = pendingAudioAt;
+      const type = fallbackType || pendingAudioType;
+      pendingAudioAt = null;
+      pendingAudioType = 'music';
+      return { at: at === null ? ((video && video.currentTime) || 0) : at, type };
+    }
+    $('#fileAudio').addEventListener('change', (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint(); if(f) addAudioFile(f,point.type,point.at); e.target.value=''; });
+    $('#fileVoiceover').addEventListener('change', (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint('voiceover'); if(f) addAudioFile(f,'voiceover',point.at); e.target.value=''; });
 
     $('#btnUploadVideoEditor').addEventListener('click', ()=>$('#fileVideo').click());
-    $('#btnAddMusic').addEventListener('click', ()=>$('#fileAudio').click());
-    $('#btnAddMusic2').addEventListener('click', ()=>$('#fileAudio').click());
-    $('#btnImportAudioEditor').addEventListener('click', ()=>$('#fileAudio').click());
-    $('#btnAddSfx').addEventListener('click', ()=>{ pendingAudioType='sfx'; $('#fileAudio').click(); });
+    $('#btnAddMusic').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
+    $('#btnAddMusic2').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
+    $('#btnImportAudioEditor').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
+    $('#btnAddSfx').addEventListener('click', ()=>{ pickAudioInsertPoint('sfx'); $('#fileAudio').click(); });
     $('#btnAddVoiceover').addEventListener('click', openRecordDialog);
-    $('#btnImportVoiceover').addEventListener('click', ()=>$('#fileVoiceover').click());
-    $('#btnImportVO2').addEventListener('click', ()=>$('#fileVoiceover').click());
+    $('#btnImportVoiceover').addEventListener('click', ()=>{ pickAudioInsertPoint('voiceover'); $('#fileVoiceover').click(); });
+    $('#btnImportVO2').addEventListener('click', ()=>{ pickAudioInsertPoint('voiceover'); $('#fileVoiceover').click(); });
 
     // Video controls
     $('#btnPlay').addEventListener('click', playVideo);
@@ -6145,7 +6188,7 @@
       }
       else if (e.key.toLowerCase()==='s' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); splitVideo(); }
       else if (e.key==='Delete') { if(selectedClipId){ e.preventDefault(); deleteClip(selectedClipId); } }
-      else if (e.key.toLowerCase()==='a') { e.preventDefault(); $('#fileAudio').click(); }
+      else if (e.key.toLowerCase()==='a') { e.preventDefault(); pickAudioInsertPoint('music'); $('#fileAudio').click(); }
       else if (e.key.toLowerCase()==='v') { e.preventDefault(); openRecordDialog(); }
       else if (e.key.toLowerCase()==='m') { e.preventDefault(); if(selectedClipId) toggleMuteClip(selectedClipId); else { project.originalAudio.muted=!project.originalAudio.muted; renderAll(); } }
     });

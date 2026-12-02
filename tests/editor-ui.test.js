@@ -94,7 +94,7 @@ test('sound effects tab adds clips that never stop the music', () => {
   assert.match(html, /Opens your device audio files/);
   assert.match(page, /function renderSfxTracks/);
   assert.match(page, /function clipTypeLabel/);
-  assert.match(page, /pendingAudioType='sfx'/);
+  assert.match(page, /pickAudioInsertPoint\('sfx'\)/);
   assert.match(page, /showAudioSub\('sfx'\)/);
   // Only a new song stops the old song; sound effects never truncate music.
   assert.match(page, /if \(type==='music'\) for \(const c of project\.clips\.filter\(c=>c\.type==='music'\)\)/);
@@ -406,4 +406,21 @@ test('cut boundaries use 60fps preview jump monitor, de-click micro-fades, and c
   assert.match(app, /function keptClipAudioTime/, 'overlay clips map continuously across deleted video gaps');
   assert.match(app, /applyCutMicroFade/, 'WebCodecs export applies 12ms micro-fades across cuts');
   assert.match(app, /try \{ q0\?\.close\(\); \}/, 'initial paused audio quantum dropped so zero leading silence is added');
+});
+test('2.42 inserted music starts where the user stopped, not seconds in',()=>{
+  const app = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
+  // The clip start and the playhead share the KEPT timeline.
+  assert.match(app, /return VoiceCutCore\.keptPositionAt\(VoiceCutCore\.ranges\(project\), currentTime, VoiceCutCore\.speedRangesOf\(project\)\) - clip\.startTime/, 'overlay offset measures straight from the kept clip start');
+  assert.equal((app.match(/keptWindowOffset\([^)]*clip\.startTime/)||[]).length, 0, 'a kept start is never fed back in as a player time');
+  // Placement uses the same kept clock the position display speaks.
+  assert.match(app, /function keptTimeAt\(time\) \{\n    try \{ return VoiceCutCore\.keptPositionAt\(VoiceCutCore\.ranges\(project\), time, VoiceCutCore\.speedRangesOf\(project\)\); \}/, 'placement follows cuts and speeds');
+  // The earlier song stops where the new one starts, in kept seconds.
+  assert.match(app, /const gap = Math\.max\(0, startTime - c\.startTime\);/, 'previous song trimmed in kept seconds');
+  // The insert spot is picked when the user asks, not after the file dialog.
+  assert.match(app, /function pickAudioInsertPoint\(type\)/, 'insert point picked on the button press');
+  assert.match(app, /if \(video && !video\.paused\) pauseVideo\(\);/, 'a running video pauses at the insert point');
+  for (const btn of ['btnAddMusic','btnAddMusic2','btnImportAudioEditor','btnAddSfx','btnImportVoiceover','btnImportVO2']) {
+    assert.match(app, new RegExp("'#" + btn + "'\\).addEventListener\\('click', \\(\\)=>\\{ pickAudioInsertPoint"), 'button '+btn+' keeps its own sound type and spot');
+  }
+  assert.match(app, /const point=takeAudioInsertPoint\(\); if\(f\) addAudioFile\(f,point\.type,point\.at\)/, 'file dialog keeps the picked spot and type');
 });
