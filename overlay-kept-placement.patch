@@ -1,0 +1,441 @@
+From 758ad10867f5932ec34320201f762fd9920371e7 Mon Sep 17 00:00:00 2001
+From: Codebuff <noreply@codebuff.com>
+Date: Wed, 2 Dec 2026 03:56:45 +0000
+Subject: [PATCH] Place music, SFX and voice-over exactly where the user
+ stopped
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The clip start and the playhead are both kept-timeline seconds, but the
+overlay offset fed the clip start back in as a player time, so after any
+deleted range a new song began seconds into itself (or never started at
+all) and the earlier song was trimmed at the wrong place. Measure straight
+from the clip start, use the speed-aware kept clock for placement and the
+record dialog, pick the insert spot when the user asks rather than after
+the file dialog closes, and keep each Add button's own sound type.
+
+Studio: cut a long prompt's title on a whole word and clean doubled
+punctuation out of the music and scene prompts.
+
+Generated with Codebuff 🤖
+Co-Authored-By: Codebuff <noreply@codebuff.com>
+---
+ tests/core.test.js      | 20 +++++++++
+ tests/editor-ui.test.js | 19 ++++++++-
+ tests/studio.test.js    | 26 ++++++++++++
+ web/app.js              | 89 ++++++++++++++++++++++++++++++-----------
+ web/core.js             | 38 +++++++++++++++++-
+ web/studio.js           | 19 +++++++--
+ 6 files changed, 182 insertions(+), 29 deletions(-)
+
+diff --git a/tests/core.test.js b/tests/core.test.js
+index 4b34895..06b7a2f 100644
+--- a/tests/core.test.js
++++ b/tests/core.test.js
+@@ -187,6 +187,26 @@ test('speed ranges shrink kept time and survive round trips',()=>{
+   assert.throws(()=>addSpeedRange(p,100,200,0),/valid speed/);
+   assert.throws(()=>addSpeedRange(p,100,700,2),/valid range/);
+ });
++test('overlays placed at a stopped spot play from their start after cuts and speeds',()=>{
++  const {ranges,keptPositionAt,playerTimeAtKept,speedRangesOf}=require('../web/core');
++  const project={duration:215,trimStart:0,trimEnd:215,segments:[{start:43,end:105},{start:125,end:163}],speedRanges:[{start:43,end:80,rate:2}]};
++  const rs=ranges(project), speeds=speedRangesOf(project);
++  for (const stop of [45,50,60,100,130,160]) {
++    const start=keptPositionAt(rs,stop,speeds);
++    assert.ok(Math.abs(playerTimeAtKept(rs,start,speeds)-stop)<0.001,'kept start '+start+' round trips to video '+stop);
++  }
++  // A kept start is not a player time: mapping it as one used to add every
++  // deleted second before the clip, so a song began seconds into itself.
++  const start=keptPositionAt(rs,100,speeds);
++  assert.ok(start-keptPositionAt(rs,start,speeds)>1,'deleted time before the clip is real');
++  // Typed kept time lands on the right video spot, sped parts included.
++  const speeds2=speedRangesOf({speedRanges:[{start:120,end:240,rate:2}]});
++  assert.equal(playerTimeAtKept([{start:0,end:600}],125,speeds2),130);
++  assert.equal(playerTimeAtKept([{start:0,end:600}],480,speeds2),540);
++  assert.equal(playerTimeAtKept([{start:0,end:600}],540,speeds2),600);
++  assert.equal(playerTimeAtKept([{start:0,end:600}],90,[]),90);
++  assert.equal(playerTimeAtKept([{start:20,end:600}],40,[]),60); // deleted head skipped
++});
+ 
+ test('2.37 audio stamps derive from content, not encode wall-clock',()=>{
+   const sr=48000,base=1000000;
+diff --git a/tests/editor-ui.test.js b/tests/editor-ui.test.js
+index 8143cd7..819047d 100644
+--- a/tests/editor-ui.test.js
++++ b/tests/editor-ui.test.js
+@@ -94,7 +94,7 @@ test('sound effects tab adds clips that never stop the music', () => {
+   assert.match(html, /Opens your device audio files/);
+   assert.match(page, /function renderSfxTracks/);
+   assert.match(page, /function clipTypeLabel/);
+-  assert.match(page, /pendingAudioType='sfx'/);
++  assert.match(page, /pickAudioInsertPoint\('sfx'\)/);
+   assert.match(page, /showAudioSub\('sfx'\)/);
+   // Only a new song stops the old song; sound effects never truncate music.
+   assert.match(page, /if \(type==='music'\) for \(const c of project\.clips\.filter\(c=>c\.type==='music'\)\)/);
+@@ -407,3 +407,20 @@ test('cut boundaries use 60fps preview jump monitor, de-click micro-fades, and c
+   assert.match(app, /applyCutMicroFade/, 'WebCodecs export applies 12ms micro-fades across cuts');
+   assert.match(app, /try \{ q0\?\.close\(\); \}/, 'initial paused audio quantum dropped so zero leading silence is added');
+ });
++test('2.42 inserted music starts where the user stopped, not seconds in',()=>{
++  const app = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
++  // The clip start and the playhead share the KEPT timeline.
++  assert.match(app, /return VoiceCutCore\.keptPositionAt\(VoiceCutCore\.ranges\(project\), currentTime, VoiceCutCore\.speedRangesOf\(project\)\) - clip\.startTime/, 'overlay offset measures straight from the kept clip start');
++  assert.equal((app.match(/keptWindowOffset\([^)]*clip\.startTime/)||[]).length, 0, 'a kept start is never fed back in as a player time');
++  // Placement uses the same kept clock the position display speaks.
++  assert.match(app, /function keptTimeAt\(time\) \{\n    try \{ return VoiceCutCore\.keptPositionAt\(VoiceCutCore\.ranges\(project\), time, VoiceCutCore\.speedRangesOf\(project\)\); \}/, 'placement follows cuts and speeds');
++  // The earlier song stops where the new one starts, in kept seconds.
++  assert.match(app, /const gap = Math\.max\(0, startTime - c\.startTime\);/, 'previous song trimmed in kept seconds');
++  // The insert spot is picked when the user asks, not after the file dialog.
++  assert.match(app, /function pickAudioInsertPoint\(type\)/, 'insert point picked on the button press');
++  assert.match(app, /if \(video && !video\.paused\) pauseVideo\(\);/, 'a running video pauses at the insert point');
++  for (const btn of ['btnAddMusic','btnAddMusic2','btnImportAudioEditor','btnAddSfx','btnImportVoiceover','btnImportVO2']) {
++    assert.match(app, new RegExp("'#" + btn + "'\\).addEventListener\\('click', \\(\\)=>\\{ pickAudioInsertPoint"), 'button '+btn+' keeps its own sound type and spot');
++  }
++  assert.match(app, /const point=takeAudioInsertPoint\(\); if\(f\) addAudioFile\(f,point\.type,point\.at\)/, 'file dialog keeps the picked spot and type');
++});
+diff --git a/tests/studio.test.js b/tests/studio.test.js
+index cbd60ef..3876a97 100644
+--- a/tests/studio.test.js
++++ b/tests/studio.test.js
+@@ -89,3 +89,29 @@ test('analyzeCreativePromptLocally detects language, narration intent, and Auto
+   assert.match(structuredClient.scenes[1].visualPrompt, /brave warrior/);
+ });
+ 
++test('long prompts keep a whole-word title and clean music and visual text', () => {
++  const plan = Studio.analyzeCreativePromptLocally({
++    prompt: [
++      'Create a 15-second cinematic fantasy adventure video.',
++      'VISUAL VIDEO PROMPT:',
++      'A mysterious ancient kingdom surrounded by enormous mountains and a golden castle. Transition smoothly to a brave warrior on a cliff.',
++      'BACKGROUND MUSIC:',
++      'Generate original cinematic orchestral fantasy background music. Build intensity toward the final scene.',
++      'ENGLISH VOICE NARRATION:',
++      'Use a professional male English narrator.',
++      'Narration:',
++      '"Beyond the mountains, beyond the clouds, lies a kingdom forgotten by time."',
++      'FINAL OUTPUT:',
++      'Do not generate a silent video.',
++    ].join('\n'),
++    durationSec: 15,
++    aspectRatio: '16:9',
++  });
++  const sourceWords = 'mysterious ancient kingdom surrounded by enormous mountains and a golden castle'.split(' ');
++  for (const word of plan.analysis.title.split(/\s+/)) assert.ok(sourceWords.includes(word), 'title stops on a whole source word, not "enormou"');
++  assert.match(plan.analysis.title, /^mysterious ancient kingdom/);
++  assert.doesNotMatch(plan.analysis.musicPrompt, /\.,|\.\.|head\.$/, 'music prompt has no doubled punctuation');
++  assert.match(plan.analysis.musicPrompt, /^[A-Z][^.]*background music/, 'music prompt starts as a sentence');
++  for (const scene of plan.scenes) assert.doesNotMatch(scene.visualPrompt, /\.\.|\s,|  /, 'scene prompts have no doubled sentence breaks');
++});
++
+diff --git a/web/app.js b/web/app.js
+index 74d65ae..90e7d8d 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -579,7 +579,7 @@
+     $('#btnMuteOrig').textContent = project.originalAudio.muted ? 'Unmute Original Audio' : 'Mute Original Audio';
+     $('#trimStartInput').value = formatTime(project.trimStart);
+     $('#trimEndInput').value = formatTime(project.trimEnd || project.duration);
+-    $('#recordPosition').value = formatTime(video.currentTime || 0);
++    $('#recordPosition').value = formatTime(keptPositionNow().pos);
+     // FIX: Prevent double audio - mute video element when original audio muted or enhanced exists
+     if (video) {
+       video.muted = !!project.originalAudio.muted;
+@@ -777,7 +777,7 @@
+       return;
+     }
+     container.innerHTML = musicClips.map(c=>`
+-      <div class="track" role="listitem" aria-label="Music Track clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + c.duration)}. Volume ${c.volume} percent">
++      <div class="track" role="listitem" aria-label="Music Track ${c.trackIndex || ''} clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Volume ${c.volume} percent">
+         <div class="track-header"><span class="track-title">${escapeHTML(c.name)}</span><span class="badge">${c.volume}%</span></div>
+         <div>Start ${formatTime(c.startTime)} | Duration ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Volume ${c.volume}% | ${c.muted?'Muted':'Unmuted'}</div>
+       </div>
+@@ -791,7 +791,7 @@
+       return;
+     }
+     container.innerHTML = clips.map(c=>`
+-      <div class="track" role="listitem" aria-label="Voice-over Track clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Volume ${c.volume} percent. Noise reduction ${c.noiseReduction}">
++      <div class="track" role="listitem" aria-label="Voice-over Track ${c.trackIndex || ''} clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Volume ${c.volume} percent. Noise reduction ${c.noiseReduction}">
+         <div class="track-header"><span class="track-title">${escapeHTML(c.name)}</span><span class="badge">Vol ${c.volume}% | NR ${c.noiseReduction}</span></div>
+         <div>Start ${formatTime(c.startTime)} | Duration ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | NR ${c.noiseReduction}</div>
+       </div>
+@@ -805,7 +805,7 @@
+       return;
+     }
+     container.innerHTML = clips.map(c=>`
+-      <div class="track" role="listitem" aria-label="Sound effect clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Volume ${c.volume} percent.">
++      <div class="track" role="listitem" aria-label="Sound effect Track ${c.trackIndex || ''} clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Volume ${c.volume} percent.">
+         <div class="track-header"><span class="track-title">${escapeHTML(c.name)}</span><span class="badge">Vol ${c.volume}%</span></div>
+         <div>Start ${formatTime(c.startTime)} | Duration ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | ${c.muted?'Muted':'Unmuted'}</div>
+       </div>
+@@ -880,7 +880,7 @@
+     renderAll();
+     const clip = project.clips.find(c=>c.id===id);
+     if (clip) {
+-      announce(`${clipTypeLabel(clip.type)} Track ${clip.trackIndex||''}. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + clip.duration)}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`);
++      announce(`${clipTypeLabel(clip.type)} Track ${clip.trackIndex||''}. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd))}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`);
+       $('#selectedClipPanel').focus();
+     } else {
+       const seg = project.segments.find(s=>s.id===id);
+@@ -1158,13 +1158,14 @@
+       // video ranges take no time, so a cut can never leave a silent hole
+       // or chop the earlier song in the wrong place.
+       let stopped = 0;
+-      let keptRs = [];
+-      try { keptRs = VoiceCutCore.ranges(project); } catch { keptRs = []; }
+       if (type==='music') for (const c of project.clips.filter(c=>c.type==='music')) {
+         const audibleEnd = c.startTime + (c.duration - c.trimStart - c.trimEnd);
+         if (c.startTime < startTime && audibleEnd > startTime + 0.05) {
+-          const gap = VoiceCutCore.keptWindowOffset(keptRs, c.startTime, startTime, []);
+-          c.trimEnd = Math.max(0, Math.min(c.duration - c.trimStart, c.duration - c.trimStart - Math.max(0, gap)));
++          // Both starts are KEPT-timeline seconds, so the overlap is a plain
++          // subtraction. Mapping the earlier song's start through the player
++          // timeline again cut it in the wrong place after deleted parts.
++          const gap = Math.max(0, startTime - c.startTime);
++          c.trimEnd = Math.max(0, Math.min(c.duration - c.trimStart, c.duration - c.trimStart - gap));
+           stopped++;
+         }
+       }
+@@ -1488,7 +1489,11 @@
+   function clipWindowOffset(clip, currentTime) {
+     if (clip.isEnhancedOriginal) return currentTime - clip.startTime;
+     try {
+-      return VoiceCutCore.keptWindowOffset(VoiceCutCore.ranges(project), clip.startTime, currentTime, []);
++      // The clip start and the playhead are both KEPT-timeline seconds, so
++      // measure straight from the clip start. Feeding the kept start back in
++      // as a player time made a song start seconds into itself (or never start)
++      // after deleted parts, which sounded like the upload landed elsewhere.
++      return VoiceCutCore.keptPositionAt(VoiceCutCore.ranges(project), currentTime, VoiceCutCore.speedRangesOf(project)) - clip.startTime;
+     } catch { return currentTime - clip.startTime; }
+   }
+ 
+@@ -1584,12 +1589,19 @@
+   // clips are mapped by clipWindowOffset, so a clip placed at the playhead
+   // starts exactly where the user hears it.
+   function keptTimeAt(time) {
+-    try { return VoiceCutCore.keptPositionAt(VoiceCutCore.ranges(project), time, []); }
++    try { return VoiceCutCore.keptPositionAt(VoiceCutCore.ranges(project), time, VoiceCutCore.speedRangesOf(project)); }
+     catch { return Math.max(0, Number(time) || 0); }
+   }
+   // Ripple navigation like other editors: skip and frame buttons move on
+   // the kept timeline, jumping over deleted parts. Unedited projects move
+   // exactly as before.
++  // Player time for a KEPT-timeline second: the reverse of keptTimeAt, so
++  // typed or recorded positions land exactly where the user reads them.
++  function playerTimeForKept(kept) {
++    try {
++      return VoiceCutCore.playerTimeAtKept(VoiceCutCore.ranges(project), kept, VoiceCutCore.speedRangesOf(project));
++    } catch { return Math.max(0, Number(kept) || 0); }
++  }
+   function keptSeekNow(delta) {
+     try {
+       return VoiceCutCore.keptSeekAt(VoiceCutCore.ranges(project), video.currentTime, delta, VoiceCutCore.speedRangesOf(project));
+@@ -1768,8 +1780,10 @@
+ 
+   // Recording
+   function openRecordDialog() {
++    // The box shows the same KEPT numbers the position display speaks, so a
++    // voice-over is not placed at a different spot after video cuts.
+     $('#recordDialog').showModal();
+-    $('#recordPosition').value = formatTime(video.currentTime);
++    $('#recordPosition').value = formatTime(keptPositionNow().pos);
+     $('#recordEffectSelect').value = 'none';
+     $('#recordEffectStatus').textContent = '';
+   }
+@@ -1780,8 +1794,11 @@
+   async function startRecording() {
+     if (isRecording || recordingStream) return;
+     const requestId = ++recordingRequest;
+-    const position = parseTime($('#recordPosition').value);
+-    if (!Number.isFinite(position) || position < 0) { announce('Enter a valid recording position.', true); return; }
++    // The dialog speaks KEPT-timeline seconds; map them back to a player time
++    // so a recorded voice-over lands exactly where the user typed or read it.
++    const keptAt = parseTime($('#recordPosition').value);
++    if (!Number.isFinite(keptAt) || keptAt < 0) { announce('Enter a valid recording position.', true); return; }
++    const position = playerTimeForKept(keptAt);
+     $('#btnStartRecording').disabled = true;
+     pendingRecording=null; $('#recordReview').classList.add('hidden'); $('#recordPreview').removeAttribute('src');
+     try {
+@@ -5219,6 +5236,9 @@
+     try {
+       statusEl.textContent = 'Generating AI voice-over…';
+       announce('Generating AI voice-over.');
++      // Generation takes a while: pause first so the voice-over lands at the
++      // spot the user asked for, not one the still-playing video ran past.
++      if (video && !video.paused) pauseVideo();
+       const startAt = video?.currentTime || 0;
+       const res = await synthesizeNarrationBuffer(text, lang, gender, model);
+       const ext = (res.blob.type || '').includes('wav') ? 'wav' : 'mp3';
+@@ -5255,6 +5275,9 @@
+     try {
+       statusEl.textContent = 'Generating AI music track… This can take 20 to 60 seconds.';
+       announce('Generating AI music track.');
++      // The request can take 20 to 60 seconds; pause so the music lands
++      // where the user asked instead of behind the moving playhead.
++      if (video && !video.paused) pauseVideo();
+       const startAt = video?.currentTime || 0;
+       const blob = await requestServerJson('/api/generate-music', { prompt, duration, model }, { timeoutMs: 180000 });
+       if (!(blob instanceof Blob) || blob.size < 100) throw new Error('Could not generate music.');
+@@ -5281,6 +5304,8 @@
+     try {
+       statusEl.textContent = 'Generating AI sound effect…';
+       announce('Generating AI sound effect.');
++      // Pause during the request so the effect lands at the chosen spot.
++      if (video && !video.paused) pauseVideo();
+       const startAt = video?.currentTime || 0;
+       const blob = await requestServerJson('/api/generate-sfx', { prompt, duration, model }, { timeoutMs: 180000 });
+       if (!(blob instanceof Blob) || blob.size < 100) throw new Error('Could not generate sound effect.');
+@@ -5627,18 +5652,36 @@
+     $('#fileVideo').addEventListener('change', (e)=>{ const f=e.target.files[0]; if(f) loadVideoFile(f); });
+     $('#btnReconnectVideo').addEventListener('click', ()=>$('#fileVideoReconnect').click());
+     $('#fileVideoReconnect').addEventListener('change', (e)=>{ const f=e.target.files[0]; e.target.value=''; if(f) reconnectVideoFile(f); });
++    // Where a song, sound effect or voice-over lands. The spot is taken when
++    // the user asks for the sound, not when the file dialog closes: a playing
++    // video keeps running behind the dialog, so uploads used to land seconds
++    // after the place the user stopped at, and an Add SFX choice left over
++    // from a cancelled dialog could turn the next song into a sound effect.
+     let pendingAudioType = 'music';
+-    $('#fileAudio').addEventListener('change', (e)=>{ const f=e.target.files[0]; if(f) addAudioFile(f,pendingAudioType); pendingAudioType='music'; e.target.value=''; });
+-    $('#fileVoiceover').addEventListener('change', (e)=>{ const f=e.target.files[0]; if(f) addAudioFile(f,'voiceover'); e.target.value=''; });
++    let pendingAudioAt = null;
++    function pickAudioInsertPoint(type) {
++      pendingAudioType = type || 'music';
++      if (video && !video.paused) pauseVideo();
++      pendingAudioAt = Number.isFinite(video && video.currentTime) ? video.currentTime : 0;
++    }
++    function takeAudioInsertPoint(fallbackType) {
++      const at = pendingAudioAt;
++      const type = fallbackType || pendingAudioType;
++      pendingAudioAt = null;
++      pendingAudioType = 'music';
++      return { at: at === null ? ((video && video.currentTime) || 0) : at, type };
++    }
++    $('#fileAudio').addEventListener('change', (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint(); if(f) addAudioFile(f,point.type,point.at); e.target.value=''; });
++    $('#fileVoiceover').addEventListener('change', (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint('voiceover'); if(f) addAudioFile(f,'voiceover',point.at); e.target.value=''; });
+ 
+     $('#btnUploadVideoEditor').addEventListener('click', ()=>$('#fileVideo').click());
+-    $('#btnAddMusic').addEventListener('click', ()=>$('#fileAudio').click());
+-    $('#btnAddMusic2').addEventListener('click', ()=>$('#fileAudio').click());
+-    $('#btnImportAudioEditor').addEventListener('click', ()=>$('#fileAudio').click());
+-    $('#btnAddSfx').addEventListener('click', ()=>{ pendingAudioType='sfx'; $('#fileAudio').click(); });
++    $('#btnAddMusic').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
++    $('#btnAddMusic2').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
++    $('#btnImportAudioEditor').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
++    $('#btnAddSfx').addEventListener('click', ()=>{ pickAudioInsertPoint('sfx'); $('#fileAudio').click(); });
+     $('#btnAddVoiceover').addEventListener('click', openRecordDialog);
+-    $('#btnImportVoiceover').addEventListener('click', ()=>$('#fileVoiceover').click());
+-    $('#btnImportVO2').addEventListener('click', ()=>$('#fileVoiceover').click());
++    $('#btnImportVoiceover').addEventListener('click', ()=>{ pickAudioInsertPoint('voiceover'); $('#fileVoiceover').click(); });
++    $('#btnImportVO2').addEventListener('click', ()=>{ pickAudioInsertPoint('voiceover'); $('#fileVoiceover').click(); });
+ 
+     // Video controls
+     $('#btnPlay').addEventListener('click', playVideo);
+@@ -6145,7 +6188,7 @@
+       }
+       else if (e.key.toLowerCase()==='s' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); splitVideo(); }
+       else if (e.key==='Delete') { if(selectedClipId){ e.preventDefault(); deleteClip(selectedClipId); } }
+-      else if (e.key.toLowerCase()==='a') { e.preventDefault(); $('#fileAudio').click(); }
++      else if (e.key.toLowerCase()==='a') { e.preventDefault(); pickAudioInsertPoint('music'); $('#fileAudio').click(); }
+       else if (e.key.toLowerCase()==='v') { e.preventDefault(); openRecordDialog(); }
+       else if (e.key.toLowerCase()==='m') { e.preventDefault(); if(selectedClipId) toggleMuteClip(selectedClipId); else { project.originalAudio.muted=!project.originalAudio.muted; renderAll(); } }
+     });
+diff --git a/web/core.js b/web/core.js
+index 6c3825c..fe59f7f 100644
+--- a/web/core.js
++++ b/web/core.js
+@@ -242,6 +242,42 @@
+       return Math.max(0, kept);
+     } catch { return Math.max(0, Number(time) || 0); }
+   }
++  // Player time for a kept-timeline second: the reverse of keptPositionAt.
++  // A typed or recorded position maps back to the exact video spot, including
++  // deleted parts (skipped) and sped parts (rate matters), so overlays land
++  // where the user reads them instead of seconds late or early.
++  function playerTimeAtKept(rs, kept, speeds) {
++    const want = Math.max(0, Number(kept) || 0);
++    if (!Array.isArray(rs) || !rs.length) return want;
++    const spd = Array.isArray(speeds) ? speeds : [];
++    let acc = 0;
++    for (const r of rs) {
++      if (!(r.end > r.start)) continue;
++      const len = keptRangeLen(r, spd);
++      if (want <= acc + len + 0.0005) {
++        const pts = [r.start];
++        for (const s of spd) {
++          if (s.end > r.start && s.start < r.end) pts.push(Math.min(r.end, Math.max(r.start, s.start)), Math.min(r.end, Math.max(r.start, s.end)));
++        }
++        pts.push(r.end);
++        pts.sort((a, b) => a - b);
++        let run = acc;
++        for (let i = 0; i + 1 < pts.length; i++) {
++          const a = pts[i], b = pts[i + 1];
++          if (b <= a) continue;
++          const mid = (a + b) / 2;
++          let rate = 1;
++          for (const s of spd) { if (mid >= s.start && mid < s.end) { rate = s.rate; break; } }
++          const klen = (b - a) / rate;
++          if (want <= run + klen + 0.0005) return Math.min(b, a + (want - run) * rate);
++          run += klen;
++        }
++        return r.end;
++      }
++      acc += len;
++    }
++    return rs[rs.length - 1].end;
++  }
+   // Seconds of KEPT timeline between two player times. Deleted parts and a
+   // trimmed head contribute nothing, so overlay clips (music, voice-over,
+   // sound effects) play continuously across cuts instead of skipping their
+@@ -518,7 +554,7 @@
+     }
+     return planarBuffer;
+   }
+-  const api = { TTL_MS, ranges, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
++  const api = { TTL_MS, ranges, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+   root.VoiceCutCore = api;
+   if (typeof module !== 'undefined') module.exports = api;
+ })(globalThis);
+diff --git a/web/studio.js b/web/studio.js
+index 444f082..9346186 100644
+--- a/web/studio.js
++++ b/web/studio.js
+@@ -654,21 +654,32 @@
+         cameraMovement: cameraArcs[i % cameraArcs.length],
+         sfxPrompt: sceneSfx,
+         visualPrompt: sceneCount === 1
+-          ? `${beat}, ${cameraArcs[0]}, cinematic lighting, photorealistic`
+-          : `${beat}. ${cameraArcs[i % cameraArcs.length]}, cohesive cinematic lighting`,
++          ? `${beat.replace(/[\s.,;:]+$/, '')}, ${cameraArcs[0]}, cinematic lighting, photorealistic`
++          : `${beat.replace(/[\s.,;:]+$/, '')}. ${cameraArcs[i % cameraArcs.length]}, cohesive cinematic lighting`,
+       };
+     });
+ 
+     const cleanMusicSection = structured.music
+       .replace(/\b(?:generate\s+original\s+|keep\s+the\s+music\s+[^.;!\n]+([.;!]|$))/gi, ' ')
+       .replace(/\s+/g, ' ')
+-      .trim();
++      // Trailing punctuation would read as "final scene., instrumental" in
++      // the music provider prompt, and a lowercase start looks like a fragment.
++      .replace(/^[\s,;:.!-]+|[\s,;:.!-]+$/g, '')
++      .replace(/^([a-z])/, (m, c) => c.toUpperCase());
+     const cleanSfxBullets = sfxBullets.join('; ');
+     const titleWords = (structured.visual || cleanSubject).replace(/^(?:a|an|the)\s+/i, '').split(/[,.!?\n]/)[0].trim();
+ 
+     return {
+       analysis: {
+-        title: titleWords.split(/\s+/).slice(0, 6).join(' ').slice(0, 48) || 'AI Studio Video',
++        // Cut the title on a word boundary: a truncated half word ("enormou")
++        // is read out loud by screen readers and looks broken in the library.
++        title: (() => {
++          const t = titleWords.split(/\s+/).slice(0, 6).join(' ').trim();
++          if (t.length <= 48) return t || 'AI Studio Video';
++          const cut = t.slice(0, 48);
++          const whole = cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut;
++          return whole.trim() || 'AI Studio Video';
++        })(),
+         mode,
+         aspectRatio,
+         requestedDurationSec: dur,
+-- 
+2.43.0
+
