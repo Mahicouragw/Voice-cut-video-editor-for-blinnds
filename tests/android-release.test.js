@@ -42,3 +42,13 @@ test('the same finished job replaces its own notification instead of stacking', 
   assert.match(wrapper, /notificationsPlugin\.show\(_notificationId\(title\)/);
   assert.doesNotMatch(wrapper, /notificationsPlugin\.show\(DateTime\.now\(\)/);
 });
+
+test('the network security config is valid, so release lint does not fail the build', () => {
+  // Android lint fails the release build when a <domain> has no includeSubdomains.
+  const xml = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/res/xml/network_security_config.xml'), 'utf8');
+  const domains = [...xml.matchAll(/<domain(?![\w-])([^>]*)>/g)];
+  assert.ok(domains.length > 0, 'expected the localhost development domain');
+  for (const d of domains) assert.match(d[1], /includeSubdomains="true"/);
+  // The app itself still refuses cleartext everywhere except that domain.
+  assert.match(xml, /<base-config cleartextTrafficPermitted="false" \/>/);
+});
