@@ -17,7 +17,8 @@ test('the merge panel offers 1, 2, 3, 4 seconds, a custom gap, and no gap', () =
   assert.match(html, /<option value="custom">Custom length<\/option>/);
   assert.match(html, /id="mergeGapCustom"/);
   assert.match(html, /id="mergeGapCustomWrap"/);
-  assert.match(html, /<option value="0">No gap/);
+  // Merging stays gapless unless the user asks for a gap.
+  assert.match(html, /<option value="0" selected>No gap/);
 });
 
 test('the chosen gap reaches the merge engine', () => {
