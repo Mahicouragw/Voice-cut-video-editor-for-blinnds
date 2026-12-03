@@ -50,6 +50,23 @@ test('the installer is downloaded into the private cache and overwritten', () =>
   assert.match(main, /UpdateService\.clearCachedApk\(\)/);
 });
 
+test('a download that fails is retried, verified and never a dead end', () => {
+  // Every manifest link is tried twice before the panel gives up.
+  assert.match(updater, /for \(final url in info\.apkUrls\)/);
+  assert.match(updater, /attempt < 2/);
+  assert.match(updater, /apk_fallbacks/);
+  // A truncated transfer or an error page is caught before the installer opens.
+  assert.match(updater, /length != total/);
+  assert.match(updater, /0x50/);
+  assert.match(updater, /_idleTimeout/);
+  // The panel explains the failure and offers a retry and a browser download.
+  assert.match(main, /_showUpdateTrouble/);
+  assert.match(main, /Download in browser/);
+  assert.match(main, /UpdateService\.openInBrowser/);
+  assert.match(activity, /ACTION_VIEW/);
+  assert.match(updater, /openInBrowser/);
+});
+
 test('the installer is opened through FileProvider from cache-path updates', () => {
   assert.match(androidManifest, /REQUEST_INSTALL_PACKAGES/);
   assert.match(androidManifest, /androidx\.core\.content\.FileProvider/);

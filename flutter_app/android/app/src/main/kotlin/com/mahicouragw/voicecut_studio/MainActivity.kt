@@ -29,6 +29,10 @@ class MainActivity : FlutterActivity() {
                             result.success(installApk(File(path)))
                         }
                     }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")
+                        result.success(if (url.isNullOrBlank()) false else openUrl(url))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -55,6 +59,18 @@ class MainActivity : FlutterActivity() {
             Uri.parse("package:$packageName")
         )
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(intent)
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    // Fallback for a download that cannot finish in the app: the same APK link
+    // opens in the phone's browser, which always has a working file transfer.
+    private fun openUrl(url: String): Boolean = try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         startActivity(intent)
         true
     } catch (e: Exception) {

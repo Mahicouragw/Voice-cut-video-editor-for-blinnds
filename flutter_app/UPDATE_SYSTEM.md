@@ -11,7 +11,7 @@ cached installers are deleted on the next start.
 | --- | --- |
 | Version check, download, cleanup, installer bridge | `lib/app_updater.dart` |
 | Update dialog, progress, permission retry, accessibility announcements | `lib/main.dart` |
-| Native bridge (`versionCode`, `canInstall`, `openInstallSettings`, `installApk`) | `android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/MainActivity.kt` |
+| Native bridge (`versionCode`, `canInstall`, `openInstallSettings`, `installApk`, `openUrl`) | `android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/MainActivity.kt` |
 | `REQUEST_INSTALL_PACKAGES` permission and `FileProvider` | `android/app/src/main/AndroidManifest.xml` |
 | FileProvider path (`cache-path updates/`) | `android/app/src/main/res/xml/file_paths.xml` |
 | Published manifest | `version.json` in the repository root (served by GitHub Pages) |
@@ -23,17 +23,29 @@ same site the editor loads.
 
 ```json
 {
-  "version_name": "2.43.0",
-  "version_code": 23,
+  "version_name": "2.43.1",
+  "version_code": 24,
   "title": "Update to the latest version",
   "changelog": "What changed in this build.",
-  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.0/voicecut-studio-2.43.0-release.apk",
+  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.1/voicecut-studio-2.43.1-release.apk",
+  "apk_fallbacks": [],
   "force_update": false
 }
 ```
 
 `version_code` must be greater than the installed build for the panel to appear;
-`force_update: true` makes the panel impossible to dismiss.
+`force_update: true` makes the panel impossible to dismiss. `apk_fallbacks` is
+optional: extra http(s) links that are tried, in order, if `apk_url` fails.
+
+## Why a download cannot quietly fail
+
+- Every link is tried twice, each with a fresh connection and a User-Agent.
+- The transfer fails fast when the server sends nothing for 30 seconds, when the
+  file is shorter than `Content-Length` (a truncated APK is what makes Android
+  report a package parsing error), when it is under 512 KB, or when it does not
+  start with the `PK\x03\x04` ZIP header. Nothing invalid reaches the installer.
+- If every attempt fails, the panel says why and offers **Try again** and
+  **Download in browser**, so the same APK can always be fetched another way.
 
 ## Every release
 

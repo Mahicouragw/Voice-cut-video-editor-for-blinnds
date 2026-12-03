@@ -210,6 +210,38 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     }
   }
 
+  /// A failed transfer is never a dead end: the panel offers a retry and a
+  /// browser download, which works even when the in-app link does not.
+  Future<void> _showUpdateTrouble(UpdateInfo info, String reason) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Update did not finish'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(reason),
+            const SizedBox(height: 8),
+            const Text('You can download the same file in your browser and open it from your downloads.'),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop('later'), child: const Text('Later')),
+          TextButton(onPressed: () => Navigator.of(context).pop('browser'), child: const Text('Download in browser')),
+          FilledButton(onPressed: () => Navigator.of(context).pop('retry'), child: const Text('Try again')),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'browser') {
+      final opened = await UpdateService.openInBrowser(info.apkUrl);
+      _announceUpdate(opened
+          ? 'The download opened in your browser.'
+          : 'No browser could be opened on this device.');
+    } else if (choice == 'retry') {
+      await _downloadAndInstall(info);
+    }
+  }
+
   Future<void> _downloadAndInstall(UpdateInfo info) async {
     if (!mounted) return;
     final progress = ValueNotifier<double>(0);
@@ -252,15 +284,25 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       closeDialog();
       final launched = await UpdateService.installApk(file);
       if (!mounted) return;
-      _announceUpdate(launched
-          ? 'Update downloaded. Finish the install in the screen that opened.'
-          : 'Android could not open the installer. Tap Check for updates to try again.');
+      if (launched) {
+        _announceUpdate('Update downloaded. Finish the install in the screen that opened.');
+      } else {
+        _announceUpdate('Android could not open the installer.');
+        await _showUpdateTrouble(info, 'Android could not open the installer for the new version.');
+      }
     } on UpdateCancelled {
       closeDialog();
       if (mounted) _announceUpdate('Update cancelled. The downloaded file was deleted.');
+    } on UpdateException catch (error) {
+      closeDialog();
+      if (!mounted) return;
+      _announceUpdate('The update download failed.');
+      await _showUpdateTrouble(info, error.message);
     } catch (_) {
       closeDialog();
-      if (mounted) _announceUpdate('The update could not be downloaded. Check your connection and try again.');
+      if (!mounted) return;
+      _announceUpdate('The update download failed.');
+      await _showUpdateTrouble(info, 'The new version could not be downloaded.');
     } finally {
       closeDialog();
       progress.dispose();

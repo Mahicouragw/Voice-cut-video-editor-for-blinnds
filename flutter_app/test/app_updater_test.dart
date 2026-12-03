@@ -52,6 +52,21 @@ void main() {
     }
   });
 
+  test('mirror links are kept and unusable ones are dropped', () {
+    final body = manifest()
+      ..['apk_fallbacks'] = [
+        'https://mahicouragw.github.io/Voice-cut-video-editor-for-blinnds/downloads/voicecut-studio-2.43.1-release.apk',
+        'javascript:alert(1)',
+        'not a url',
+        'https://example.com/mirror.apk',
+      ];
+    final info = UpdateInfo.fromManifest(jsonEncode(body), 1)!;
+    expect(info.apkUrl, startsWith('https://github.com/'));
+    expect(info.apkUrls.length, 3);
+    expect(info.apkUrls[1], contains('mahicouragw.github.io'));
+    expect(info.apkUrls.last, 'https://example.com/mirror.apk');
+  });
+
   test('a missing title or changelog still gives a usable panel', () {
     final body = manifest()
       ..['title'] = '   '
