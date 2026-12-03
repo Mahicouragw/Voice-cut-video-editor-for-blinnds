@@ -25,6 +25,12 @@ test('version.json matches the APK version it advertises', () => {
   assert.ok(manifest.changelog.length > 10);
 });
 
+test('the published site ships version.json where the app looks for it', () => {
+  const build = fs.readFileSync(path.join(root, 'scripts/build.js'), 'utf8');
+  assert.match(build, /version\.json/);
+  assert.match(updater, /mahicouragw\.github\.io\/Voice-cut-video-editor-for-blinnds\/version\.json/);
+});
+
 test('the app checks the manifest on launch and on demand', () => {
   assert.match(updater, /version\.json/);
   assert.match(updater, /data\['version_code'\]/);
