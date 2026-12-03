@@ -1,8 +1,8 @@
 {
-  "version_name": "2.43.2",
-  "version_code": 25,
+  "version_name": "2.43.3",
+  "version_code": 26,
   "title": "Update to the latest version",
-  "changelog": "The editor now loads reliably instead of staying on the reload/update bar; update downloads retry, verify and offer a browser fallback.",
-  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.2/voicecut-studio-2.43.2-release.apk",
+  "changelog": "TalkBack now moves directly into the loaded editor; startup no longer stalls on the reload/update bar. Update downloads retry, verify and offer a browser fallback.",
+  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.3/voicecut-studio-2.43.3-release.apk",
   "force_update": false
 }

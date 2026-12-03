@@ -514,9 +514,22 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           }
           return PermissionResponse(resources: request.resources, action: granted ? PermissionResponseAction.GRANT : PermissionResponseAction.DENY);
         },
+        onLoadStart: (controller, url) {
+          if (mounted) setState(() { loading = true; error = null; });
+        },
+        onProgressChanged: (controller, progress) {
+          // Keep the spinner honest while the page streams in, but never let a
+          // stalled progress value trap TalkBack on the loading overlay.
+          if (progress >= 100 && mounted && loading) {
+            setState(() { loading = false; error = null; });
+          }
+        },
         onLoadStop: (controller, url) {
           _loadWatchdog?.cancel(); _loadWatchdog = null;
           if (mounted) setState(() { loading = false; error = null; });
+          // Move TalkBack focus straight into the loaded app content instead of
+          // leaving it on the reload/update bar.
+          controller.evaluateJavascript(source: "try { var el = document.getElementById('main-content'); if (el) { if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex','-1'); el.focus({preventScroll:true}); } } catch (e) {}");
           SemanticsService.announce('VoiceCut editor loaded.', TextDirection.ltr);
         },
         onReceivedError: (controller, request, details) {
