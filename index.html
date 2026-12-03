@@ -110,6 +110,16 @@
         </div>
       </div>
       <p id="mergeGapHelp" style="font-size:14px; color:var(--text2)">A gap adds that many seconds of silence and a black screen after each clip. Choose No gap to join the clips with nothing between them.</p>
+      <div class="grid grid-2">
+        <div>
+          <label for="mergeSilence">Silence at the start and end of each clip</label>
+          <select id="mergeSilence" aria-describedby="mergeSilenceHelp">
+            <option value="keep" selected>Keep it, exactly as recorded</option>
+            <option value="remove">Remove it, so the clips butt together</option>
+          </select>
+        </div>
+      </div>
+      <p id="mergeSilenceHelp" style="font-size:14px; color:var(--text2)">Remove silence listens to each clip and cuts the quiet stretch at its start and end, so one clip's sound starts as soon as the clip before it finishes. Nothing is added and no real sound is cut.</p>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button id="btnStartMerge" class="primary">Merge these clips</button>
         <button id="btnCancelMerge">Cancel</button>

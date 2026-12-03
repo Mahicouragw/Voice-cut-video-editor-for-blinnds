@@ -1,0 +1,8 @@
+{
+  "version_name": "2.43.0",
+  "version_code": 23,
+  "title": "Update to the latest version",
+  "changelog": "Merge can now remove silence at the edges of each clip, so the clips meet with no quiet stretch between them. This build also checks for updates on launch and installs the newest version in one tap.",
+  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.0/voicecut-studio-2.43.0-release.apk",
+  "force_update": false
+}

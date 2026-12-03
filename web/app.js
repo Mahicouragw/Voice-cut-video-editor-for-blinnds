@@ -959,6 +959,17 @@
       ? (custom ? 'Custom gap of ' + g + ' seconds between clips.' : 'Gap of ' + g + ' seconds between clips.')
       : 'No gap. Clips join straight together.');
   }
+  // Silence at clip edges: kept exactly as recorded unless the user asks for
+  // it to be removed. Removal only ever cuts quiet, never real sound.
+  function mergeSilenceMode() {
+    const sel = $('#mergeSilence');
+    return sel && sel.value === 'remove' ? 'remove' : 'keep';
+  }
+  function syncMergeSilenceControls() {
+    announce(mergeSilenceMode() === 'remove'
+      ? 'Silence at the start and end of each clip will be removed, so the clips meet with no quiet stretch between them.'
+      : 'Clips keep the silence at their start and end, exactly as recorded.');
+  }
   function showMergePanel(fs) {
     mergeFiles = fs; mergeCancelled = false;
     const list = $('#mergeFileList'); list.innerHTML = '';
@@ -986,6 +997,7 @@
       const gapSeconds = mergeGapSeconds();
       const res = await window.VoiceCutMerge.mergeMp4Files(mergeFiles, {
         gapSeconds: gapSeconds,
+        silenceMode: mergeSilenceMode(),
         isCancelled: () => mergeCancelled,
         onProgress: (frac, label) => {
           const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
@@ -998,7 +1010,7 @@
       else {
         try { window.VoiceCutDebug = window.VoiceCutDebug || {}; window.VoiceCutDebug.lastMergeBlob = res.file; } catch (e) {}
         try { console.log('[VoiceCut merge] ' + JSON.stringify({ clips: res.count, durationSec: Math.round(res.durationSec * 100) / 100, mixedSizes: res.mixedSizes, bytes: res.file.size })); } catch (e) {}
-        announce('Merged ' + res.count + ' clips into one video, ' + formatTimeVerbose(res.durationSec) + '.' + (res.mixedSizes ? ' Clips had different sizes, so smaller clips have black bars.' : '') + (res.gapSeconds > 0 ? ' Each clip is followed by ' + res.gapSeconds + ' seconds of silence and a black screen.' : ''), true);
+        announce('Merged ' + res.count + ' clips into one video, ' + formatTimeVerbose(res.durationSec) + '.' + (res.mixedSizes ? ' Clips had different sizes, so smaller clips have black bars.' : '') + (res.gapSeconds > 0 ? ' Each clip is followed by ' + res.gapSeconds + ' seconds of silence and a black screen.' : '') + (res.silenceRemovedSec > 0 ? ' Removed ' + (Math.round(res.silenceRemovedSec * 10) / 10) + ' seconds of silence from the edges of the clips.' : ''), true);
         loadVideoFile(res.file);
       }
     } catch (e) {
@@ -5470,6 +5482,7 @@
     $('#btnCancelMerge').addEventListener('click', cancelMerge);
     $('#mergeGap').addEventListener('change', syncMergeGapControls);
     $('#mergeGapCustom').addEventListener('change', syncMergeGapControls);
+    $('#mergeSilence').addEventListener('change', syncMergeSilenceControls);
     $('#homeRecordVideo').addEventListener('click', openVideoRecordDialog);
     // Creative Studio Home & Editor actions
     $('#homeAudioToVideo')?.addEventListener('click', ()=>openHomeStudioPanel('#audioToVideoPanel', '#a2vHeading'));

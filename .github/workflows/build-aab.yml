@@ -36,6 +36,10 @@ jobs:
           set -o pipefail
           flutter pub get 2>&1 | tee /tmp/voicecut-flutter-pub.log
           flutter analyze --no-fatal-infos 2>&1 | tee /tmp/voicecut-flutter-analyze.log
+      - name: Test the in-app update logic
+        working-directory: flutter_app
+        shell: bash
+        run: flutter test
       - name: Summarize Flutter validation failures
         if: failure()
         shell: bash
