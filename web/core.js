@@ -554,7 +554,21 @@
     }
     return planarBuffer;
   }
-  const api = { TTL_MS, ranges, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  // Optional automatic fade-out for background music at the end of the
+  // video. Returns a 0..1 multiplier for the given time left in the kept
+  // timeline. Export and preview both call this, so the file matches what
+  // was heard while editing. Silence (no fade configured) returns 1.
+  function autoMusicFadeGain(remainingSec, enabled, fadeSec) {
+    if (!enabled) return 1;
+    const fade = Number(fadeSec);
+    const left = Number(remainingSec);
+    if (!Number.isFinite(fade) || fade <= 0) return 1;
+    if (!Number.isFinite(left)) return 1;
+    if (left <= 0) return 0;
+    if (left >= fade) return 1;
+    return left / fade;
+  }
+  const api = { TTL_MS, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);
