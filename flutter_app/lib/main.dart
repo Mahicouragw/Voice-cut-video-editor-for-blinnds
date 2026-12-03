@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -109,16 +110,26 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   // "Install unknown apps" permission resumes when the user comes back.
   bool _updateChecked = false;
   UpdateInfo? _pendingInstall;
+  Timer? _loadWatchdog;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // If the site never finishes loading, never leave the user staring at a
+    // spinner with only the reload/update buttons: surface a retry instead.
+    _loadWatchdog = Timer(const Duration(seconds: 25), () {
+      if (!mounted) return;
+      if (loading && error == null) {
+        setState(() { loading = false; error = 'The editor took too long to load. Check your connection, then retry.'; });
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkForUpdates(auto: true));
   }
 
   @override
   void dispose() {
+    _loadWatchdog?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -372,8 +383,15 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           allowUniversalAccessFromFileURLs: false,
         ),
         shouldOverrideUrlLoading: (controller, action) async {
-          final origin = action.request.url?.origin;
-          return origin == siteOrigin ? NavigationActionPolicy.ALLOW : NavigationActionPolicy.CANCEL;
+          // Never block the page we are supposed to show: a cancelled main
+          // frame load leaves the spinner up forever and traps the user on
+          // the reload/update bar. Only cancel navigations that clearly leave
+          // the VoiceCut site (e.g. an external link tapped inside the page).
+          final url = action.request.url;
+          if (url == null) return NavigationActionPolicy.ALLOW;
+          if (url.origin == siteOrigin) return NavigationActionPolicy.ALLOW;
+          if (url.host == Uri.parse(siteUrl).host) return NavigationActionPolicy.ALLOW;
+          return NavigationActionPolicy.CANCEL;
         },
         onWebViewCreated: (controller) {
           webController = controller;
@@ -497,10 +515,12 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           return PermissionResponse(resources: request.resources, action: granted ? PermissionResponseAction.GRANT : PermissionResponseAction.DENY);
         },
         onLoadStop: (controller, url) {
+          _loadWatchdog?.cancel(); _loadWatchdog = null;
           if (mounted) setState(() { loading = false; error = null; });
           SemanticsService.announce('VoiceCut editor loaded.', TextDirection.ltr);
         },
         onReceivedError: (controller, request, details) {
+          _loadWatchdog?.cancel(); _loadWatchdog = null;
           if (request.isForMainFrame == true && mounted) setState(() { loading = false; error = 'Could not load the editor. Check your internet connection, then retry.'; });
           if (request.isForMainFrame == true) SemanticsService.announce('Could not load the editor. Check your internet connection, then tap Retry.', TextDirection.ltr);
         },

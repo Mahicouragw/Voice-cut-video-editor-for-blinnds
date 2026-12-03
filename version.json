@@ -1,8 +1,8 @@
 {
-  "version_name": "2.43.1",
-  "version_code": 24,
+  "version_name": "2.43.2",
+  "version_code": 25,
   "title": "Update to the latest version",
-  "changelog": "Updates now retry a dropped download, check the file before installing it, and offer a browser download when the connection will not cooperate. Merge can also remove the silence at the edges of each clip.",
-  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.1/voicecut-studio-2.43.1-release.apk",
+  "changelog": "The editor now loads reliably instead of staying on the reload/update bar; update downloads retry, verify and offer a browser fallback.",
+  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.2/voicecut-studio-2.43.2-release.apk",
   "force_update": false
 }
