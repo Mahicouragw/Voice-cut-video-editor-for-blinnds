@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -43,6 +46,27 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // Release signing. key.properties (see key.properties.example) supplies
+        // the Play Store key when it exists. Without it the release build is
+        // signed with the app's permanent key instead of being left unsigned.
+        // An unsigned release APK cannot be installed at all, so this fallback
+        // is what makes a real installable release APK possible here.
+        create("release") {
+            val propsFile = rootProject.file("key.properties")
+            if (propsFile.exists()) {
+                val props = Properties()
+                FileInputStream(propsFile).use { props.load(it) }
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            } else {
+                storeFile = file("voicecut-debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
@@ -50,8 +74,7 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            // Signed release is configured explicitly by scripts/android-signing.py.
-            signingConfig = null // VOICECUT_RELEASE_SIGNING
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

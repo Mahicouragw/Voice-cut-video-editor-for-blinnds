@@ -16,12 +16,55 @@ const siteOrigin = 'https://mahicouragw.github.io';
 
 final FlutterLocalNotificationsPlugin notificationsPlugin = FlutterLocalNotificationsPlugin();
 
+// One channel for every finished job. The sound is the device's own recorded
+// notification ringtone, so it plays offline and is never a synthesised tone.
+final AndroidNotificationChannel _jobChannel = AndroidNotificationChannel(
+  'voicecut_jobs',
+  'VoiceCut job updates',
+  description: 'Completion alerts for captions, cleanup, silence removal and export',
+  importance: Importance.high,
+  playSound: true,
+  enableVibration: true,
+);
+
+// A title's own id means a repeated alert for the same kind of job replaces
+// the previous one instead of stacking duplicate notifications.
+int _notificationId(String title) {
+  var hash = 0;
+  for (final unit in title.codeUnits) {
+    hash = (hash * 31 + unit) & 0x7fffffff;
+  }
+  return hash == 0 ? 1 : hash;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await notificationsPlugin.initialize(
     const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
   );
+  final android = notificationsPlugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+  await android?.createNotificationChannel(_jobChannel);
+  await _cleanupStaleExports();
   runApp(const VoiceCutApp());
+}
+
+// Shared files are kept after the share sheet closes: other apps read the
+// file after our call returns, so deleting it there truncated long videos to
+// the few seconds that had already been copied. Old files are cleared here on
+// the next launch instead.
+Future<void> _cleanupStaleExports() async {
+  try {
+    final directory = await getTemporaryDirectory();
+    final cutoff = DateTime.now().subtract(const Duration(hours: 12));
+    await for (final entity in directory.list()) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      if (!name.startsWith('voicecut_')) continue;
+      if ((await entity.stat()).modified.isBefore(cutoff)) {
+        try { await entity.delete(); } catch (_) {}
+      }
+    }
+  } catch (_) {}
 }
 
 class VoiceCutApp extends StatelessWidget {
@@ -66,14 +109,19 @@ class _EditorPageState extends State<EditorPage> {
     final directory = await getTemporaryDirectory();
     final file = File('${directory.path}/voicecut_${DateTime.now().millisecondsSinceEpoch}.$extension');
     await file.writeAsBytes(bytes, flush: true);
-    try {
-      if (action == 'save') {
+    if (action == 'save') {
+      try {
+        // Gal copies into the gallery through MediaStore, so the temp file
+        // is safe to remove once the copy has finished.
         await Gal.putVideo(file.path, album: 'VoiceCut');
-      } else {
-        await Share.shareXFiles([XFile(file.path, mimeType: 'video/$extension')], subject: 'VoiceCut export');
+      } finally {
+        if (await file.exists()) await file.delete();
       }
-    } finally {
-      if (await file.exists()) await file.delete();
+    } else {
+      // Never delete a shared file: the receiving app (Drive, Photos,
+      // WhatsApp) reads it after this call returns, and removing it early is
+      // what made shared videos stop after a few seconds.
+      await Share.shareXFiles([XFile(file.path, mimeType: 'video/$extension')], subject: 'VoiceCut export');
     }
   }
   void retry() {
@@ -126,9 +174,11 @@ class _EditorPageState extends State<EditorPage> {
             final file = File('${directory.path}/voicecut_captions_${DateTime.now().millisecondsSinceEpoch}.$extension');
             try {
               await file.writeAsString(text);
+              // Kept after sharing: the caption app reads it after we return.
               await Share.shareXFiles([XFile(file.path, mimeType: extension == 'vtt' ? 'text/vtt' : 'application/x-subrip')], subject: 'VoiceCut captions');
-            } finally {
+            } catch (_) {
               if (await file.exists()) await file.delete();
+              rethrow;
             }
             return true;
           });
@@ -141,10 +191,13 @@ class _EditorPageState extends State<EditorPage> {
             final directory = await getTemporaryDirectory();
             final file = File('${directory.path}/voicecut_${DateTime.now().millisecondsSinceEpoch}.$extension');
             try {
-              await file.writeAsBytes(base64Decode(encoded));
+              await file.writeAsBytes(base64Decode(encoded), flush: true);
+              // Kept after sharing so the cloud app can finish reading the
+              // whole file instead of only its first seconds.
               await Share.shareXFiles([XFile(file.path, mimeType: 'video/$extension')], subject: 'VoiceCut export');
-            } finally {
+            } catch (_) {
               if (await file.exists()) await file.delete();
+              rethrow;
             }
             return true;
           });
@@ -202,12 +255,15 @@ class _EditorPageState extends State<EditorPage> {
             final title = (args[0] as String).trim();
             final body = (args[1] as String).trim();
             if (title.isEmpty || body.isEmpty || title.length > 100 || body.length > 500) throw StateError('Invalid notification text');
-            const details = NotificationDetails(android: AndroidNotificationDetails(
-              'voicecut_jobs', 'VoiceCut job updates',
-              channelDescription: 'Completion alerts for captions, cleanup, silence removal and export',
-              importance: Importance.high, priority: Priority.high,
+            final details = NotificationDetails(android: AndroidNotificationDetails(
+              _jobChannel.id, _jobChannel.name,
+              channelDescription: _jobChannel.description,
+              importance: _jobChannel.importance, priority: Priority.high,
+              playSound: true, enableVibration: true,
             ));
-            await notificationsPlugin.show(DateTime.now().millisecondsSinceEpoch ~/ 1000, title, body, details);
+            // Same job type reuses its id, so finishing twice never stacks
+            // two copies of the same alert.
+            await notificationsPlugin.show(_notificationId(title), title, body, details);
             return true;
           });
         },

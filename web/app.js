@@ -27,6 +27,7 @@
     originalAudio: { volume: 100, muted: false, fadeIn: 0, fadeOut: 0, noiseReduction: 'off' },
     clips: [], // {id, name, type: 'music'|'voiceover', file, url, startTime, trimStart, trimEnd, duration, volume, muted, fadeIn, fadeOut, noiseReduction, trackIndex}
     ducking: { enabled: false, level: 30, silenceWait: 0 },
+    musicAutoFade: { enabled: false, duration: 2 },
     playbackSpeed: 1,
     skipAmount: 5,
     resolution: '1080',
@@ -567,6 +568,8 @@
     $('#duckingToggle').checked = project.ducking.enabled;
     $('#duckingLevel').value = project.ducking.level;
     $('#duckingSilenceWait').value = project.ducking.silenceWait || 0;
+    if ($('#musicAutoFadeToggle')) $('#musicAutoFadeToggle').checked = project.musicAutoFade?.enabled === true;
+    if ($('#musicAutoFadeDuration')) $('#musicAutoFadeDuration').value = String(project.musicAutoFade?.duration ?? 2);
     $('#reconnectVideoBox').classList.toggle('hidden', !(project.duration > 0 && !project.videoFile));
     applyVideoFilter();
     $('#origVolumeSlider').value = project.originalAudio.volume;
@@ -931,6 +934,31 @@
 
   // ---- Merge videos (home screen): join clips in picked order, gapless ----
   let mergeFiles = [], mergeCancelled = false, mergeRunning = false;
+  // Gap inserted between merged clips: 0 means join straight together.
+  function mergeGapSeconds() {
+    const sel = $('#mergeGap');
+    if (!sel) return 0;
+    if (sel.value === 'custom') {
+      const v = parseFloat($('#mergeGapCustom') && $('#mergeGapCustom').value);
+      if (!isFinite(v) || v <= 0) return 0;
+      return Math.min(60, v);
+    }
+    const n = parseFloat(sel.value);
+    return isFinite(n) && n > 0 ? Math.min(60, n) : 0;
+  }
+  function syncMergeGapControls() {
+    const sel = $('#mergeGap'), wrap = $('#mergeGapCustomWrap');
+    if (!sel || !wrap) return;
+    const custom = sel.value === 'custom';
+    wrap.classList.toggle('hidden', !custom);
+    if (custom && $('#mergeGapCustom')) {
+      $('#mergeGapCustom').removeAttribute('aria-hidden');
+    }
+    const g = mergeGapSeconds();
+    announce(g > 0
+      ? (custom ? 'Custom gap of ' + g + ' seconds between clips.' : 'Gap of ' + g + ' seconds between clips.')
+      : 'No gap. Clips join straight together.');
+  }
   function showMergePanel(fs) {
     mergeFiles = fs; mergeCancelled = false;
     const list = $('#mergeFileList'); list.innerHTML = '';
@@ -943,7 +971,8 @@
     $('#mergeProgress').style.display = 'none'; $('#mergeProgress').value = 0;
     $('#mergeStatus').textContent = '';
     $('#btnStartMerge').disabled = false; $('#btnCancelMerge').disabled = false;
-    announce('Picked ' + fs.length + ' clips. They will join in this order. ' + fs.map((f, i) => (i + 1) + ': ' + (f.name || 'clip')).join('. ') + '. Press Merge these clips to start, or Cancel.', true);
+    syncMergeGapControls();
+    announce('Picked ' + fs.length + ' clips. They will join in this order. ' + fs.map((f, i) => (i + 1) + ': ' + (f.name || 'clip')).join('. ') + '. Choose the silence between clips, then press Merge these clips, or Cancel.', true);
     $('#mergeHeading').focus();
   }
   async function startMerge() {
@@ -954,7 +983,9 @@
     $('#mergeProgress').style.display = 'block';
     let lastPct = -1;
     try {
+      const gapSeconds = mergeGapSeconds();
       const res = await window.VoiceCutMerge.mergeMp4Files(mergeFiles, {
+        gapSeconds: gapSeconds,
         isCancelled: () => mergeCancelled,
         onProgress: (frac, label) => {
           const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
@@ -967,7 +998,7 @@
       else {
         try { window.VoiceCutDebug = window.VoiceCutDebug || {}; window.VoiceCutDebug.lastMergeBlob = res.file; } catch (e) {}
         try { console.log('[VoiceCut merge] ' + JSON.stringify({ clips: res.count, durationSec: Math.round(res.durationSec * 100) / 100, mixedSizes: res.mixedSizes, bytes: res.file.size })); } catch (e) {}
-        announce('Merged ' + res.count + ' clips into one video, ' + formatTimeVerbose(res.durationSec) + '.' + (res.mixedSizes ? ' Clips had different sizes, so smaller clips have black bars.' : ''), true);
+        announce('Merged ' + res.count + ' clips into one video, ' + formatTimeVerbose(res.durationSec) + '.' + (res.mixedSizes ? ' Clips had different sizes, so smaller clips have black bars.' : '') + (res.gapSeconds > 0 ? ' Each clip is followed by ' + res.gapSeconds + ' seconds of silence and a black screen.' : ''), true);
         loadVideoFile(res.file);
       }
     } catch (e) {
@@ -1452,6 +1483,13 @@
       let effectiveVolume = clip.volume/100;
       if (clip.type==='music' && project.ducking.enabled) {
         effectiveVolume = VoiceCutCore.duckedGain(clip.volume, project.ducking.level, duckVoice, true);
+      }
+      // Optional automatic fade-out for background music at the very end of
+      // the video. Only music is touched, and the same envelope runs in
+      // preview and export, so the saved file matches what was heard.
+      if (clip.type==='music') {
+        const autoFade = project.musicAutoFade || {};
+        effectiveVolume *= VoiceCutCore.autoMusicFadeGain(duration - t, autoFade.enabled === true, autoFade.duration);
       }
 
       // Fade
@@ -4978,6 +5016,7 @@
         originalAudio: { volume: 100, muted: false, fadeIn: 0, fadeOut: 0, noiseReduction: 'off' },
         clips: [],
         ducking: { enabled: false, level: 30, silenceWait: 0 },
+    musicAutoFade: { enabled: false, duration: 2 },
         playbackSpeed: 1,
         skipAmount: 5,
         resolution: '1080',
@@ -5429,6 +5468,8 @@
     $('#fileMergeVideos').addEventListener('change', (e)=>{ const fs=[...e.target.files]; e.target.value=''; if(fs.length) showMergePanel(fs); });
     $('#btnStartMerge').addEventListener('click', startMerge);
     $('#btnCancelMerge').addEventListener('click', cancelMerge);
+    $('#mergeGap').addEventListener('change', syncMergeGapControls);
+    $('#mergeGapCustom').addEventListener('change', syncMergeGapControls);
     $('#homeRecordVideo').addEventListener('click', openVideoRecordDialog);
     // Creative Studio Home & Editor actions
     $('#homeAudioToVideo')?.addEventListener('click', ()=>openHomeStudioPanel('#audioToVideoPanel', '#a2vHeading'));
@@ -5929,8 +5970,13 @@
     $('#selFadeOut').addEventListener('change', (e)=>{ const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip) return; clip.fadeOut=parseFloat(e.target.value); pushHistory(); renderAll(); announce(`Fade out set to ${e.target.value} seconds.`); });
 
     // Effects
-    $('#fadeInSelect').addEventListener('change', (e)=>{ if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip){ clip.fadeIn=parseFloat(e.target.value); pushHistory(); renderAll(); } } });
-    $('#fadeOutSelect').addEventListener('change', (e)=>{ if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip){ clip.fadeOut=parseFloat(e.target.value); pushHistory(); renderAll(); } } });
+    // Fades only ever touch the selected music or voice-over track. With
+    // nothing selected the change is refused out loud instead of silently
+    // landing on whichever track happened to be picked last.
+    $('#fadeInSelect').addEventListener('change', (e)=>{ const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip){ announce('Select a music or voice-over track first, then set its fade in.', true); renderAll(); return; } clip.fadeIn=parseFloat(e.target.value); pushHistory(); renderAll(); announce(`Fade in set to ${clip.fadeIn} seconds on ${clip.name}.`); });
+    $('#fadeOutSelect').addEventListener('change', (e)=>{ const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip){ announce('Select a music or voice-over track first, then set its fade out.', true); renderAll(); return; } clip.fadeOut=parseFloat(e.target.value); pushHistory(); renderAll(); announce(`Fade out set to ${clip.fadeOut} seconds on ${clip.name}.`); });
+    if ($('#musicAutoFadeToggle')) $('#musicAutoFadeToggle').addEventListener('change', (e)=>{ project.musicAutoFade = { enabled: !!e.target.checked, duration: Number(project.musicAutoFade?.duration) || 2 }; pushHistory(); renderAll(); announce(`Automatic background music fade out at the end of the video ${project.musicAutoFade.enabled ? 'on' : 'off'}.`); });
+    if ($('#musicAutoFadeDuration')) $('#musicAutoFadeDuration').addEventListener('change', (e)=>{ project.musicAutoFade = { enabled: project.musicAutoFade?.enabled === true, duration: parseFloat(e.target.value) || 2 }; pushHistory(); renderAll(); announce(`Automatic music fade out lasts ${project.musicAutoFade.duration} seconds.`); });
     $('#fadeInCustom').addEventListener('input', (e)=>{ $('#fadeInCustomVal').textContent=e.target.value+'s'; if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip) clip.fadeIn=parseFloat(e.target.value); } });
     $('#fadeInCustom').addEventListener('change', ()=>{ if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip){ pushHistory(); renderAll(); announce(`Fade in set to ${clip.fadeIn} seconds.`); } } });
     $('#fadeOutCustom').addEventListener('input', (e)=>{ $('#fadeOutCustomVal').textContent=e.target.value+'s'; if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip) clip.fadeOut=parseFloat(e.target.value); } });

@@ -311,6 +311,13 @@
 
   // ---------------- Merge engine (browser, WebCodecs) ----------------
   function even(n) { return Math.max(2, Math.round(n) & ~1); }
+  // Gap between merged clips, in seconds. 0 joins the clips straight together.
+  // Anything invalid, negative or longer than a minute falls back to a sane value.
+  function normaliseGapSeconds(value) {
+    const n = Number(value);
+    if (!isFinite(n) || n <= 0) return 0;
+    return Math.min(60, Math.round(n * 10) / 10);
+  }
   // Display size: coded pixels with the rotation tag applied. Matches
   // what <video> reports as videoWidth/videoHeight (verified by probe).
   function displaySize(t) {
@@ -335,6 +342,7 @@
     if (totalBytes > 2 * 1024 * 1024 * 1024) throw new Error('The clips add up to more than 2 GB. Pick fewer or shorter clips.');
     const fail = (msg) => { throw new Error(msg); };
     const checkCancel = () => { if (isCancelled()) { const e = new Error('Merge cancelled.'); e.cancelled = true; throw e; } };
+    const gapSec = normaliseGapSeconds(opts.gapSeconds);
 
     // Phase 1: read + demux every clip (metadata only is kept; bytes released).
     const clips = [];
@@ -754,6 +762,31 @@
             videoCursorUs += stepUs;
           }
         }
+        // Optional silence + black screen after this clip, before the next one.
+        if (gapSec > 0 && ci + 1 < clips.length) {
+          checkEncoder(); checkCancel();
+          onProgress(0.05 + 0.9 * (samplesDone / totalSamples), 'Adding ' + gapSec + ' seconds of silence');
+          const stepUs = Math.round(1000000 / 30);
+          const frames = Math.max(1, Math.round(gapSec * 30));
+          try {
+            scaleCtx.fillStyle = '#000000';
+            scaleCtx.fillRect(0, 0, outW, outH);
+            for (let fi = 0; fi < frames; fi++) {
+              if ((fi & 15) === 0) { checkEncoder(); checkCancel(); }
+              const vf = new root.VideoFrame(scaleCanvas, { timestamp: videoCursorUs, duration: stepUs });
+              venc.encode(vf, { keyFrame: fi === 0 });
+              vf.close();
+              videoCursorUs += stepUs;
+            }
+          } catch (e) { fail('The gap between clips could not be written.'); }
+          const total = Math.round(gapSec * outRate);
+          const CHUNK = 4096;
+          for (let o = 0; o < total; o += CHUNK) {
+            if (((o / CHUNK) & 63) === 0) { checkEncoder(); checkCancel(); }
+            const n = Math.min(CHUNK, total - o);
+            pushStereo(new Float32Array(n), new Float32Array(n));
+          }
+        }
         bytes = null;
         onProgress(0.05 + 0.9 * (samplesDone / totalSamples), clip.label + ' joined');
       }
@@ -816,6 +849,7 @@
         durationSec: Math.max(videoCursorUs / 1000000, (audioBlockCount * 1024) / outRate),
         mixedSizes,
         count: clips.length,
+        gapSeconds: gapSec,
       };
     } catch (e) {
       closeCodecs();
@@ -823,7 +857,7 @@
     }
   }
 
-  const api = { demuxMp4, mergeMp4Files, parseAsc, displaySize };
+  const api = { demuxMp4, mergeMp4Files, parseAsc, displaySize, normaliseGapSeconds };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutMerge = api;
 })(typeof self !== 'undefined' ? self : this);
