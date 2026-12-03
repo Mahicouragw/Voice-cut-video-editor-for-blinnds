@@ -318,6 +318,67 @@
     if (!isFinite(n) || n <= 0) return 0;
     return Math.min(60, Math.round(n * 10) / 10);
   }
+  // Edge silence. Merging can keep every clip exactly as recorded, or drop
+  // the quiet stretch at each clip's start and end so the real sound of
+  // neighbouring clips meets at the join. This never adds silence.
+  function normaliseSilenceMode(value) {
+    return value === 'remove' ? 'remove' : 'keep';
+  }
+  // Peak level treated as silence: about -44 dBFS, below speech and music but
+  // above the noise floor of a phone recording.
+  const SILENCE_PEAK = 0.006;
+  // Quiet samples at each end of a decoded PCM track. A track that is quiet
+  // from start to finish reports allSilent so the caller leaves it alone.
+  function silenceEdgeSamples(left, right, threshold) {
+    const level = threshold > 0 ? threshold : SILENCE_PEAK;
+    const n = left.length;
+    const loud = (i) => Math.abs(left[i]) > level || (right && Math.abs(right[i]) > level);
+    let lead = n;
+    for (let i = 0; i < n; i++) { if (loud(i)) { lead = i; break; } }
+    if (lead === n) return { lead: 0, tail: 0, allSilent: true };
+    let tail = 0;
+    for (let i = n - 1; i >= lead; i--) { if (loud(i)) break; tail++; }
+    return { lead, tail, allSilent: false };
+  }
+  // Streaming version for sound that arrives in chunks: only counters are
+  // kept, so a long clip never fills memory.
+  function createSilenceScanner(threshold) {
+    const level = threshold > 0 ? threshold : SILENCE_PEAK;
+    let total = 0, lead = -1, trailing = 0;
+    return {
+      feed(left, right) {
+        for (let i = 0; i < left.length; i++) {
+          const loud = Math.abs(left[i]) > level || (right && Math.abs(right[i]) > level);
+          if (loud) { if (lead < 0) lead = total; trailing = 0; }
+          else if (lead >= 0) trailing++;
+          total++;
+        }
+      },
+      result() {
+        if (lead < 0) return { lead: 0, tail: 0, allSilent: true };
+        return { lead, tail: trailing, allSilent: false };
+      },
+    };
+  }
+  // How much decoded sound belongs to a clip's audio track: AAC priming at the
+  // head and the container's exact length at the tail, both sanity-checked.
+  function audioTrimPlan(at, outRate) {
+    const sttsTotalSec = at.samples.length && at.timescale
+      ? (at.samples[at.samples.length - 1].dts / at.timescale) + (at.durationSec / Math.max(1, at.samples.length))
+      : at.durationSec;
+    let skipOut = 0, validOut = Infinity;
+    if (at.codec !== 'opus' && at.elstHeadSec > 0) {
+      const sk = Math.round(at.elstHeadSec * outRate);
+      if (sk > 0 && sk < sttsTotalSec * outRate * 0.5) skipOut = sk;
+    }
+    const exactSec = at.elstSegSec > 0 ? at.elstSegSec : (at.tkDurationSec > 0 ? at.tkDurationSec : 0);
+    if (exactSec > 0) {
+      const v = Math.round(exactSec * outRate);
+      const approx = sttsTotalSec * outRate;
+      if (v > approx * 0.5 && v < approx + outRate) validOut = v;
+    }
+    return { sttsTotalSec, skipOut, validOut };
+  }
   // Display size: coded pixels with the rotation tag applied. Matches
   // what <video> reports as videoWidth/videoHeight (verified by probe).
   function displaySize(t) {
@@ -396,11 +457,103 @@
     }
     totalSamples = Math.max(1, totalSamples);
 
+    // Optional: drop the quiet stretch at each clip's start and end so the real
+    // sound of neighbouring clips meets at the join. Measured by decoding each
+    // clip's sound once, so nothing is guessed from a file name or a size.
+    let encoderError = null;
+    const silenceMode = normaliseSilenceMode(opts.silenceMode);
+    const trims = clips.map(() => ({ leadSec: 0, tailSec: 0 }));
+    let silenceRemovedSec = 0;
+    const configureAudio = (adec, at, label) => {
+      try {
+        adec.configure({ codec: at.codec, sampleRate: at.sampleRate, numberOfChannels: Math.min(at.channels || 2, 8), description: at.asc || at.desc || undefined });
+      } catch (e) {
+        // Opus descriptions vary by browser: retry with the full dOps box.
+        if (at.codec !== 'opus' || !at.desc) fail(label + ' uses sound this browser cannot read.');
+        try {
+          const full = new Uint8Array(at.desc.length + 8);
+          const dv = new DataView(full.buffer);
+          dv.setUint32(0, full.length);
+          full.set([0x64, 0x4f, 0x70, 0x73], 4);
+          full.set(at.desc, 8);
+          adec.configure({ codec: 'opus', sampleRate: at.sampleRate, numberOfChannels: Math.min(at.channels || 2, 8), description: full });
+        } catch (e2) { fail(label + ' uses sound this browser cannot read.'); }
+      }
+    };
+    // Decode one clip's sound and count only the quiet samples at its edges.
+    const scanClipEdges = async (clip, bytes) => {
+      const at = clip.info.audio;
+      if (!at) return null;
+      const plan = audioTrimPlan(at, outRate);
+      const scanner = createSilenceScanner();
+      let skipped = 0, fed = 0, got = 0, edgeRate = at.sampleRate;
+      const adec = new root.AudioDecoder({
+        output: (ad) => {
+          got++;
+          try {
+            const n = ad.numberOfFrames, inCh = ad.numberOfChannels;
+            edgeRate = ad.sampleRate || edgeRate;
+            const L = new Float32Array(n);
+            ad.copyTo(L, { planeIndex: 0, frameCount: n, format: 'f32-planar' });
+            let R = null;
+            if (inCh > 1) {
+              R = new Float32Array(n);
+              ad.copyTo(R, { planeIndex: 1, frameCount: n, format: 'f32-planar' });
+            }
+            let start = 0;
+            if (skipped < plan.skipOut) { start = Math.min(n, plan.skipOut - skipped); skipped += start; }
+            if (start < n) scanner.feed(L.subarray(start), R ? R.subarray(start) : null);
+          } finally { try { ad.close(); } catch (e) {} }
+        },
+        error: () => { if (!encoderError) encoderError = new Error(clip.label + ' has sound this browser cannot read.'); },
+      });
+      configureAudio(adec, at, clip.label);
+      for (let si = 0; si < at.samples.length; si++) {
+        if ((si & 63) === 0) {
+          checkCancel();
+          onProgress(0.01 + 0.04 * (si / Math.max(1, at.samples.length)), 'Listening for silence in ' + clip.label);
+          while (fed - got > 240) await new Promise(r => setTimeout(r, 0));
+        }
+        const s = at.samples[si];
+        const dur = si + 1 < at.samples.length
+          ? Math.round((at.samples[si + 1].dts - s.dts) * 1000000 / at.timescale)
+          : Math.round(1024 / at.sampleRate * 1000000);
+        try {
+          adec.decode(new root.EncodedAudioChunk({ type: 'key', timestamp: Math.round(s.dts * 1000000 / at.timescale), duration: Math.max(1, dur), data: bytes.subarray(s.off, s.off + s.size) }));
+        } catch (e) { fail(clip.label + ' has damaged sound.'); }
+        fed++;
+      }
+      try { await adec.flush(); } catch (e) {}
+      try { adec.close(); } catch (e) {}
+      if (encoderError) throw encoderError;
+      const res = scanner.result();
+      if (res.allSilent || !(edgeRate > 0)) return null;
+      return { leadSec: res.lead / edgeRate, tailSec: res.tail / edgeRate };
+    };
+    if (silenceMode === 'remove') {
+      for (let ci = 0; ci < clips.length; ci++) {
+        const clip = clips[ci];
+        if (!clip.info.audio) continue;
+        checkCancel();
+        let bytes;
+        try { bytes = new Uint8Array(await clip.file.arrayBuffer()); }
+        catch (e) { fail(clip.label + ' could not be read.'); }
+        const found = await scanClipEdges(clip, bytes);
+        bytes = null;
+        if (!found) continue;
+        const clipSec = Math.max(clip.info.video ? clip.info.video.durationSec : 0, clip.info.audio.durationSec);
+        // Never trim a clip out of existence: keep at least a tenth of it.
+        if (clipSec > 0 && found.leadSec + found.tailSec < clipSec * 0.9) {
+          trims[ci] = { leadSec: found.leadSec, tailSec: found.tailSec };
+          silenceRemovedSec += found.leadSec + found.tailSec;
+        }
+      }
+    }
+
     // Encoders + muxer (same shapes as the export path).
     const mux = new Muxer({ fragmentUs: 1000000 });
     const fileParts = [];
     const drain = () => { for (const b of mux.takeBoxes()) fileParts.push(b); };
-    let encoderError = null;
     const onEncoderError = (what) => () => { if (!encoderError) encoderError = new Error('The ' + what + ' stopped unexpectedly. Try fewer or shorter clips.'); };
     const audioCodecPick = async () => {
       for (const c of ['mp4a.40.2', 'opus']) {
@@ -546,6 +699,7 @@
         try { bytes = new Uint8Array(await clip.file.arrayBuffer()); }
         catch (e) { fail(clip.label + ' could not be read a second time.'); }
         const info = clip.info;
+        const trim = trims[ci];
         const toUs = (v, ts) => Math.round((v * 1000000) / ts);
 
         // ---- Video pass ----
@@ -561,7 +715,16 @@
           const presCtsUs = vt.samples.map(s => s.cts).sort((a, b) => a - b).map(c => toUs(c, vt.timescale));
           let pending = null, pendingKey = true, fed = 0, got = 0, frameIdx = 0, prevCtsUs = -1;
           const nominalUs = vt.nominalFrameUs;
-          const emitFrame = (frame, durUs, key) => {
+          // Remove-silence cuts the quiet stretch from the picture too, so
+          // sound and picture stay in step at every join.
+          const vDurUs = Math.round((vt.durationSec || 0) * 1000000);
+          const leadUs = Math.round(trim.leadSec * 1000000);
+          const endUs = vDurUs > 0 ? Math.max(0, vDurUs - Math.round(trim.tailSec * 1000000)) : 0;
+          const emitFrame = (frame, durUs, key, startUs) => {
+            if (startUs < leadUs || (endUs > 0 && startUs >= endUs)) {
+              try { frame.close(); } catch (e) {}
+              return;
+            }
             videoYielded = true;
             if (!(durUs > 0)) durUs = nominalUs;
             durUs = Math.min(2000000, Math.max(1, Math.round(durUs)));
@@ -602,7 +765,7 @@
               got++;
               const myCtsUs = frameIdx < presCtsUs.length ? presCtsUs[frameIdx] : (prevCtsUs >= 0 ? prevCtsUs + nominalUs : 0);
               frameIdx++;
-              if (pending) { emitFrame(pending, myCtsUs - prevCtsUs, pendingKey); pendingKey = false; }
+              if (pending) { emitFrame(pending, myCtsUs - prevCtsUs, pendingKey, prevCtsUs >= 0 ? prevCtsUs : 0); pendingKey = false; }
               pending = frame; prevCtsUs = myCtsUs;
             },
             error: (e) => { if (!encoderError) encoderError = new Error(clip.label + ' has a picture this browser cannot read.'); },
@@ -628,7 +791,7 @@
           try { await vdec.flush(); } catch (e) {}
           try { vdec.close(); } catch (e) {}
           checkEncoder();
-          if (pending) { emitFrame(pending, nominalUs, pendingKey); pending = null; }
+          if (pending) { emitFrame(pending, nominalUs, pendingKey, prevCtsUs >= 0 ? prevCtsUs : 0); pending = null; }
           videoAdvancedUs = videoCursorUs - vStartUs;
         }
 
@@ -636,18 +799,14 @@
         let audioAdvancedSec = 0;
         if (info.audio) {
           const at = info.audio;
-          const sttsTotalSec = at.samples.length && at.timescale ? (at.samples[at.samples.length - 1].dts / at.timescale) + (at.durationSec / Math.max(1, at.samples.length)) : at.durationSec;
           // Exact trims: edit-list head (AAC priming) and exact tail; sanity-checked.
-          let skipOut = 0, validOut = Infinity;
-          if (at.codec !== 'opus' && at.elstHeadSec > 0) {
-            const sk = Math.round(at.elstHeadSec * outRate);
-            if (sk > 0 && sk < sttsTotalSec * outRate * 0.5) skipOut = sk;
-          }
-          const exactSec = at.elstSegSec > 0 ? at.elstSegSec : (at.tkDurationSec > 0 ? at.tkDurationSec : 0);
-          if (exactSec > 0) {
-            const v = Math.round(exactSec * outRate);
-            const approx = sttsTotalSec * outRate;
-            if (v > approx * 0.5 && v < approx + outRate) validOut = v;
+          // Remove-silence adds the measured quiet stretch at each edge on top.
+          const plan = audioTrimPlan(at, outRate);
+          const skipOut = plan.skipOut + Math.round(trim.leadSec * outRate);
+          let validOut = plan.validOut;
+          if (trim.tailSec > 0) {
+            const decodedTotal = Math.max(0, Math.round(plan.sttsTotalSec * outRate) - plan.skipOut);
+            validOut = Math.min(validOut, Math.max(0, decodedTotal - Math.round(trim.tailSec * outRate)));
           }
           let skipped = 0, emitted = 0;
           let resPrevL = null, resPrevR = null;
@@ -699,20 +858,7 @@
             },
             error: () => { if (!encoderError) encoderError = new Error(clip.label + ' has sound this browser cannot read.'); },
           });
-          try {
-            adec.configure({ codec: at.codec, sampleRate: at.sampleRate, numberOfChannels: Math.min(at.channels || 2, 8), description: at.asc || at.desc || undefined });
-          } catch (e) {
-            // Opus descriptions vary by browser: retry with the full dOps box.
-            if (at.codec !== 'opus' || !at.desc) fail(clip.label + ' uses sound this browser cannot read.');
-            try {
-              const full = new Uint8Array(at.desc.length + 8);
-              const dv = new DataView(full.buffer);
-              dv.setUint32(0, full.length);
-              full.set([0x64, 0x4f, 0x70, 0x73], 4);
-              full.set(at.desc, 8);
-              adec.configure({ codec: 'opus', sampleRate: at.sampleRate, numberOfChannels: Math.min(at.channels || 2, 8), description: full });
-            } catch (e2) { fail(clip.label + ' uses sound this browser cannot read.'); }
-          }
+          configureAudio(adec, at, clip.label);
           for (let si = 0; si < at.samples.length; si++) {
             checkEncoder();
             if ((si & 63) === 0) {
@@ -850,6 +996,8 @@
         mixedSizes,
         count: clips.length,
         gapSeconds: gapSec,
+        silenceMode,
+        silenceRemovedSec: Math.round(silenceRemovedSec * 100) / 100,
       };
     } catch (e) {
       closeCodecs();
@@ -857,7 +1005,7 @@
     }
   }
 
-  const api = { demuxMp4, mergeMp4Files, parseAsc, displaySize, normaliseGapSeconds };
+  const api = { demuxMp4, mergeMp4Files, parseAsc, displaySize, normaliseGapSeconds, normaliseSilenceMode, silenceEdgeSamples, createSilenceScanner, audioTrimPlan };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutMerge = api;
 })(typeof self !== 'undefined' ? self : this);

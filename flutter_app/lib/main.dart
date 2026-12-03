@@ -9,6 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:gal/gal.dart';
 
+import 'app_updater.dart';
+
 // The app loads the live VoiceCut website, so website updates apply
 // automatically without rebuilding or reinstalling the app.
 const siteUrl = 'https://mahicouragw.github.io/Voice-cut-video-editor-for-blinnds/';
@@ -45,6 +47,9 @@ Future<void> main() async {
   final android = notificationsPlugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
   await android?.createNotificationChannel(_jobChannel);
   await _cleanupStaleExports();
+  // Any installer APK left behind by an earlier update attempt is removed
+  // before the app starts, so cached downloads never pile up.
+  await UpdateService.clearCachedApk();
   runApp(const VoiceCutApp());
 }
 
@@ -96,10 +101,171 @@ class _ChunkedTransfer {
   bool get complete => received >= total;
 }
 
-class _EditorPageState extends State<EditorPage> {
+class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   InAppWebViewController? webController;
   String? error;
   bool loading = true;
+  // Update state: checked once per launch, and a download waiting for the
+  // "Install unknown apps" permission resumes when the user comes back.
+  bool _updateChecked = false;
+  UpdateInfo? _pendingInstall;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkForUpdates(auto: true));
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final waiting = _pendingInstall;
+    if (state == AppLifecycleState.resumed && waiting != null) {
+      _pendingInstall = null;
+      // The permission screen was opened from this app: finish the update
+      // the user already asked for instead of making them tap Update again.
+      _downloadAndInstall(waiting);
+    }
+  }
+
+  void _announceUpdate(String message) {
+    SemanticsService.announce(message, TextDirection.ltr);
+  }
+
+  Future<void> _checkForUpdates({bool auto = false}) async {
+    if (auto && _updateChecked) return;
+    _updateChecked = true;
+    if (!auto) _announceUpdate('Checking for an update.');
+    final info = await UpdateService.checkForUpdate();
+    if (!mounted) return;
+    if (info == null) {
+      if (!auto) _announceUpdate('VoiceCut is up to date.');
+      return;
+    }
+    _announceUpdate('Version ${info.versionName} is available. ${info.changelog}');
+    await _showUpdateDialog(info);
+  }
+
+  Future<void> _showUpdateDialog(UpdateInfo info) async {
+    final choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: !info.forceUpdate,
+      builder: (context) => PopScope(
+        canPop: !info.forceUpdate,
+        child: AlertDialog(
+          title: Text(info.title.isEmpty ? 'Update to the latest version' : info.title),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Version ${info.versionName}', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              Text(info.changelog.isEmpty ? 'Bug fixes, faster performance, and improvements.' : info.changelog),
+              if (info.forceUpdate) ...[
+                const SizedBox(height: 12),
+                const Text('This update is required to keep using VoiceCut.'),
+              ],
+            ]),
+          ),
+          actions: [
+            if (!info.forceUpdate)
+              TextButton(onPressed: () => Navigator.of(context).pop('later'), child: const Text('Later')),
+            FilledButton(onPressed: () => Navigator.of(context).pop('update'), child: const Text('Update')),
+          ],
+        ),
+      ),
+    );
+    if (choice != 'update') {
+      if (!info.forceUpdate) _announceUpdate('Update postponed.');
+      return;
+    }
+    await _startUpdate(info);
+  }
+
+  Future<void> _startUpdate(UpdateInfo info) async {
+    if (await UpdateService.canInstallPackages()) {
+      await _downloadAndInstall(info);
+      return;
+    }
+    _pendingInstall = info;
+    final openSettings = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Allow the update to install'),
+        content: const Text('Android needs your permission before VoiceCut can install the update. Turn on "Allow from this source", then come back: the update finishes by itself.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Later')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Open settings')),
+        ],
+      ),
+    );
+    if (openSettings == true) {
+      await UpdateService.openInstallSettings();
+    } else {
+      _pendingInstall = null;
+    }
+  }
+
+  Future<void> _downloadAndInstall(UpdateInfo info) async {
+    if (!mounted) return;
+    final progress = ValueNotifier<double>(0);
+    var cancelled = false;
+    var dialogShown = true;
+    void closeDialog() {
+      if (!dialogShown) return;
+      dialogShown = false;
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('Downloading update'),
+          content: ValueListenableBuilder<double>(
+            valueListenable: progress,
+            builder: (context, value, _) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              LinearProgressIndicator(value: value <= 0 ? null : value, semanticsLabel: 'Update download progress'),
+              const SizedBox(height: 8),
+              Text('${(value * 100).clamp(0, 100).toStringAsFixed(0)} percent'),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () { cancelled = true; }, child: const Text('Cancel')),
+          ],
+        ),
+      ),
+    );
+
+    try {
+      final file = await UpdateService.downloadApk(
+        info,
+        onProgress: (value) { if (!cancelled) progress.value = value; },
+        isCancelled: () => cancelled,
+      );
+      closeDialog();
+      final launched = await UpdateService.installApk(file);
+      if (!mounted) return;
+      _announceUpdate(launched
+          ? 'Update downloaded. Finish the install in the screen that opened.'
+          : 'Android could not open the installer. Tap Check for updates to try again.');
+    } on UpdateCancelled {
+      closeDialog();
+      if (mounted) _announceUpdate('Update cancelled. The downloaded file was deleted.');
+    } catch (_) {
+      closeDialog();
+      if (mounted) _announceUpdate('The update could not be downloaded. Check your connection and try again.');
+    } finally {
+      closeDialog();
+      progress.dispose();
+    }
+  }
   final Map<String, _ChunkedTransfer> _transfers = {};
   int _transferSeq = 0;
   String _transferExt(dynamic value) => value == 'mp4' ? 'mp4' : 'webm';
@@ -136,6 +302,11 @@ class _EditorPageState extends State<EditorPage> {
     appBar: AppBar(
       title: const Text('VoiceCut Studio'),
       actions: [
+        IconButton(
+          icon: const Icon(Icons.system_update),
+          tooltip: 'Check for updates',
+          onPressed: () => _checkForUpdates(),
+        ),
         IconButton(
           icon: const Icon(Icons.refresh),
           tooltip: 'Reload page',

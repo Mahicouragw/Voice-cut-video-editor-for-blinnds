@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the app's private cache folder is shared, and only the updates
+     folder inside it. The installer APK never touches public storage. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

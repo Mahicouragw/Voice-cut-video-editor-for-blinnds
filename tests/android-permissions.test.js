@@ -18,6 +18,9 @@ test('Android source declares only the app permissions it uses and keeps camera 
     'android.permission.MODIFY_AUDIO_SETTINGS',
     'android.permission.POST_NOTIFICATIONS',
     'android.permission.RECORD_AUDIO',
+    // Needed only for the in-app APK update: the system installer still asks
+    // the user to approve each install.
+    'android.permission.REQUEST_INSTALL_PACKAGES',
   ]);
   assert.match(manifest, /android\.hardware\.camera(?:\.any)?" android:required="false"/);
   assert.doesNotMatch(manifest, /READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_|ACCESS_FINE_LOCATION|READ_CONTACTS/);
