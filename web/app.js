@@ -439,6 +439,13 @@
   }
 
   // Utilities
+  function setExportProgressText(percent) {
+    const el = $('#exportProgressText');
+    if (el) el.textContent = 'Export progress: ' + Math.max(0, Math.min(100, Math.round(Number(percent) || 0))) + ' percent.';
+  }
+  // TalkBack must not be interrupted mid-sentence by export progress. Percent
+  // updates stay in a non-live element and are spoken only when the user asks,
+  // through the Read Progress button.
   function announce(msg, assertive=false, long=false) {
     const el = assertive ? $('#aria-live-assertive') : $('#aria-live-polite');
     el.textContent = '';
@@ -1363,7 +1370,8 @@
   let liveVoiceTap = null; // {analyser, data, floor, hang}
   let voiceClipTap = null; // shared speech tap fed by voice-over clip gains
   let duckSilenceStart = null; // video time when the current silence began
-  let duckSmHotSince = 0, duckSmSpokeUntil = 0; // wall-clock ducking smoother
+  let duckSmHotSince = 0, duckSmSpokeUntil = 0; // preview ducking smoother (wall clock)
+  let duckExportHotSince = 0, duckExportSpokeUntil = 0; // export ducking smoother (media time)
   function makeTap(sourceNode) {
     const analyser = audioContext.createAnalyser();
     analyser.fftSize = 512; analyser.smoothingTimeConstant = 0.4;
@@ -1462,13 +1470,22 @@
     // transients never duck, and the dip holds 400ms past the last sound so
     // the music glides instead of fluttering. Preview and export share this
     // clock, so what you hear while editing is what the file gets.
-    const nowMs = performance.now();
+    // Export measures in media time, not wall clock. Export frames can arrive
+    // late when the phone is busy (screen reader, notifications, rendering),
+    // and a wall clock then dipped and lifted the music at the wrong places,
+    // which was heard as the exported sound fluctuating. Media time keeps the
+    // same dips at the same moments however slowly the pump runs.
+    const nowMs = forExport ? currentTime * 1000 : performance.now();
+    let hotSince = forExport ? duckExportHotSince : duckSmHotSince;
+    let spokeUntil = forExport ? duckExportSpokeUntil : duckSmSpokeUntil;
     if (rawVoice) {
-      if (!duckSmHotSince) duckSmHotSince = nowMs;
-      if (nowMs - duckSmHotSince >= 150) duckSmSpokeUntil = nowMs + 400;
-    } else duckSmHotSince = 0;
+      if (!hotSince) hotSince = nowMs;
+      if (nowMs - hotSince >= 150) spokeUntil = nowMs + 400;
+    } else hotSince = 0;
+    if (forExport) { duckExportHotSince = hotSince; duckExportSpokeUntil = spokeUntil; }
+    else { duckSmHotSince = hotSince; duckSmSpokeUntil = spokeUntil; }
     // Silence wait: the music stays dipped until quiet lasts the chosen time.
-    let duckVoice = nowMs <= duckSmSpokeUntil;
+    let duckVoice = nowMs <= spokeUntil;
     const silenceWait = Math.max(0, Number(project.ducking.silenceWait) || 0);
     if (silenceWait > 0) {
       if (duckVoice) duckSilenceStart = null;
@@ -2153,7 +2170,7 @@
   let exportCleanup = null;
   let lockedExportControls = [];
   function lockExportControls(lock) {
-    if(lock) { lockedExportControls = [...document.querySelectorAll('button,input,select,textarea')].filter(el=>el.id!=='btnCancelExport' && !el.disabled); lockedExportControls.forEach(el=>el.disabled=true); }
+    if(lock) { lockedExportControls = [...document.querySelectorAll('button,input,select,textarea')].filter(el=>el.id!=='btnCancelExport' && el.id!=='btnReadExportProgress' && !el.disabled); lockedExportControls.forEach(el=>el.disabled=true); }
     else { lockedExportControls.forEach(el=>el.disabled=false); lockedExportControls=[]; }
   }
   let exportCancelled = false;
@@ -2364,12 +2381,14 @@
     video.pause();
     for (const node of audioNodes.values()) node.element.pause();
     isExporting = true; exportCancelled = false; lockExportControls(true);
+    duckExportHotSince = 0; duckExportSpokeUntil = 0;
     exportRecorder = null;
     $('#btnDoExport').disabled = true;
     $('#btnCancelExport').disabled = false;
     $('#exportProgressContainer').classList.remove('hidden');
     $('#exportProgressContainer').removeAttribute('aria-hidden');
     $('#exportStatus').textContent = 'Exporting. Keep this tab visible until finished.';
+    setExportProgressText(0);
     announce('Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('direct')) + ' Keep this tab visible. Export runs in real time.');
     await ensureAudioContext().resume();
     const dest = audioContext.createMediaStreamDestination();
@@ -2442,8 +2461,7 @@
     const reportProgress = (elapsed) => {
       const percent = Math.min(99, Math.round(100 * elapsed / exportDuration));
       $('#exportProgressBar').style.width = percent + '%'; $('#exportProgressBar').setAttribute('aria-valuenow', String(percent));
-      const quarter = Math.floor(percent / 25);
-      if (quarter > lastAnnouncement) { lastAnnouncement = quarter; announce('Exporting video. ' + quarter * 25 + ' percent.'); }
+      setExportProgressText(percent);
     };
     const visibility = () => { if (document.hidden) cancelExport(); };
     document.addEventListener('visibilitychange', visibility);
@@ -2769,7 +2787,7 @@
         if (exportUrl) URL.revokeObjectURL(exportUrl);
         exportUrl = URL.createObjectURL(exportedBlob); exportedVideoEl.src = exportUrl;
         for (const id of ['exportedVideo', 'btnPlayExported', 'btnDownloadExported', 'btnShareExported']) $('#' + id).classList.remove('hidden');
-        $('#exportProgressBar').style.width = '100%'; $('#exportProgressBar').setAttribute('aria-valuenow', '100');
+        $('#exportProgressBar').style.width = '100%'; $('#exportProgressBar').setAttribute('aria-valuenow', '100'); setExportProgressText(100);
         const lengthWords = Number.isFinite(measuredLength) ? ' ' + formatExportLength(measuredLength) + '.' : '';
         const measuredSize = await measureBlobSize(exportedBlob);
         // WebM duration tags often read back as unmeasurable: fall back to
@@ -2862,11 +2880,13 @@
       video.pause();
       for (const node of audioNodes.values()) node.element.pause();
       isExporting = true; exportCancelled = false; lockExportControls(true);
+      duckExportHotSince = 0; duckExportSpokeUntil = 0;
       $('#btnDoExport').disabled = true;
       $('#btnCancelExport').disabled = false;
       $('#exportProgressContainer').classList.remove('hidden');
       $('#exportProgressContainer').removeAttribute('aria-hidden');
       $('#exportStatus').textContent = 'Exporting. Keep this tab visible until finished.';
+      setExportProgressText(0);
       announce(audioOnly ? 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' This file has sound but no picture, so a still background is used. Keep this tab visible.' : 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' Keep this tab visible. Export runs in real time.');
       await ensureAudioContext().resume();
       const dest = audioContext.createMediaStreamDestination();
@@ -2917,8 +2937,7 @@
       const reportProgress = (elapsed) => {
         const percent = Math.min(99, Math.round(100*elapsed/exportDuration));
         $('#exportProgressBar').style.width = percent+'%'; $('#exportProgressBar').setAttribute('aria-valuenow',String(percent));
-        const quarter = Math.floor(percent/25);
-        if (quarter > lastAnnouncement) { lastAnnouncement = quarter; announce('Exporting video. '+quarter*25+' percent.'); }
+        setExportProgressText(percent);
       };
       const visibility = () => { if (document.hidden) cancelExport(); };
       document.addEventListener('visibilitychange', visibility);
@@ -2961,7 +2980,7 @@
         if (exportUrl) URL.revokeObjectURL(exportUrl);
         exportUrl = URL.createObjectURL(exportedBlob); exportedVideoEl.src = exportUrl;
         for (const id of ['exportedVideo','btnPlayExported','btnDownloadExported','btnShareExported']) $('#'+id).classList.remove('hidden');
-        $('#exportProgressBar').style.width = '100%'; $('#exportProgressBar').setAttribute('aria-valuenow','100');
+        $('#exportProgressBar').style.width = '100%'; $('#exportProgressBar').setAttribute('aria-valuenow','100'); setExportProgressText(100);
         const fellBackToWebm = project.format === 'mp4' && exportedBlob.type.indexOf('video/webm') === 0;
         const lengthWords = Number.isFinite(measuredLength) ? ' ' + formatExportLength(measuredLength) + '.' : '';
         const formatWords = fellBackToWebm ? ' Saved as WebM because this phone cuts MP4 files short.' : '';
@@ -3635,7 +3654,8 @@
         : `No quiet gaps longer than ${seconds} seconds found. Background noise may be filling the pauses; try noise reduction first.`;
       if (!clipId) {
         let appDelivery = '';
-        let applied = 0, cutSecs = 0;
+        let applied = 0, cutSecs = 0, replacedVideo = false;
+        const replaceVideo = removed > 0 && /^video\//i.test(blob.type || '') && $('#silenceReplaceVideo')?.checked === true;
         if (removed > 0) {
           const ext = (blob.type || '').includes('mp4') ? 'mp4' : 'wav';
           if (window.flutter_inappwebview) {
@@ -3647,24 +3667,34 @@
             a.download = 'silence-removed.' + ext;
             a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
           }
-          // Cut the same quiet gaps from the open project so the video
-          // itself gets shorter, matching the trimmed file that was saved.
-          try {
-            const headerGaps = JSON.parse(lastResponseHeaders?.get('X-Silence-Gaps') || '[]');
-            for (const [a,b] of headerGaps) {
-              if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) continue;
-              const before = project.segments.reduce((s,g)=>s+(g.end-g.start),0);
-              let next;
-              try { next = VoiceCutCore.deleteRange(project, a, b); } catch(e) { break; }
-              const after = next.reduce((s,g)=>s+(g.end-g.start),0);
-              if (after < before - 0.005) { project.segments = next.map(s=>({...s, id:uid(), label:'Segment'})); applied++; cutSecs += before-after; }
-            }
-          } catch(e) { /* gap list missing: the saved file is still correct */ }
-          if (applied) { selectedClipId = null; pushHistory(); renderAll(); }
+          if (replaceVideo) {
+            // The cleaned file becomes the project's video, so playback and
+            // every later export use the video that has no silence in it.
+            const cleaned = new File([blob], 'silence-removed.' + ext, {type: blob.type || 'video/mp4'});
+            replacedVideo = true;
+            loadVideoFile(cleaned);
+          } else {
+            // Cut the same quiet gaps from the open project so the video
+            // itself gets shorter, matching the trimmed file that was saved.
+            try {
+              const headerGaps = JSON.parse(lastResponseHeaders?.get('X-Silence-Gaps') || '[]');
+              for (const [a,b] of headerGaps) {
+                if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) continue;
+                const before = project.segments.reduce((s,g)=>s+(g.end-g.start),0);
+                let next;
+                try { next = VoiceCutCore.deleteRange(project, a, b); } catch(e) { break; }
+                const after = next.reduce((s,g)=>s+(g.end-g.start),0);
+                if (after < before - 0.005) { project.segments = next.map(s=>({...s, id:uid(), label:'Segment'})); applied++; cutSecs += before-after; }
+              }
+            } catch(e) { /* gap list missing: the saved file is still correct */ }
+            if (applied) { selectedClipId = null; pushHistory(); renderAll(); }
+          }
         }
         silenceTickStop();showSilenceProgress(100);
         const deliveryNote = appDelivery || ' Trimmed file downloaded.';
-        const timelineNote = applied ? ` The video is shorter by ${cutSecs.toFixed(1)} seconds. Undo is available.` : '';
+        const timelineNote = replacedVideo
+          ? ' The cleaned video is now this project video. Existing trims, marks and captions were reset; keep the original file if you need them.'
+          : applied ? ` The video is shorter by ${cutSecs.toFixed(1)} seconds. Undo is available.` : '';
         statusEl.textContent = message + (removed > 0 ? deliveryNote + timelineNote : '');
         announce(message + (removed > 0 ? deliveryNote + timelineNote : ''), removed === 0);
         notifyComplete('Silence removal complete',removed>0?`Removed ${removed} silent gaps. Trimmed file downloaded.${timelineNote}`:`No gaps longer than ${seconds} seconds found.`);
@@ -3733,7 +3763,9 @@
         }
         if (!applied) throw new Error('Quiet gaps cover almost the whole video. Nothing was removed.');
         selectedClipId = null; pushHistory(); renderAll();
-        const message = `Removed ${applied} silent ${applied===1?'gap':'gaps'}. Timeline is shorter by ${cutSecs.toFixed(1)} seconds. Export will skip them. Undo is available.` + sensNote;
+        const deviceReplaceWanted = $('#silenceReplaceVideo')?.checked === true;
+        const message = `Removed ${applied} silent ${applied===1?'gap':'gaps'}. Timeline is shorter by ${cutSecs.toFixed(1)} seconds. Export will skip them. Undo is available.` + sensNote
+          + (deviceReplaceWanted ? ' Local processing cannot store a new video file, so the timeline was shortened instead of replacing the video.' : '');
         silenceTickStop(); showSilenceProgress(100);
         statusEl.textContent = message;
         announce(message);
@@ -6022,6 +6054,11 @@
     $('#btnCloseAI').addEventListener('click', stopCleanup);
     $('#aiProcessingDialog').addEventListener('cancel', stopCleanup);
     $('#btnApplyEnhanced').addEventListener('click', applyCurrentAIEnhancement);
+    $('#silenceReplaceVideo').addEventListener('change', (e)=>{
+      announce(e.target.checked
+        ? 'The cleaned video will replace the project video. Existing trims, marks and captions will be reset.'
+        : 'The original video stays. The cleaned file is saved separately.');
+    });
     $('#btnSilenceOriginal').addEventListener('click', silenceOriginalVideo);
     $('#btnSilenceSelected').addEventListener('click', silenceClipWithAI);
     $('#btnSelSilence').addEventListener('click', silenceClipWithAI);
@@ -6042,6 +6079,11 @@
     $('#btnDoExport').addEventListener('click', ()=>doExport(0));
     $('#btnExport').addEventListener('click', ()=>{ if(!hasProject()){ showView('none'); return; } openEditor(); showEditorPanel('export',true); doExport(); });
     $('#btnCancelExport').addEventListener('click', cancelExport);
+    $('#btnReadExportProgress').addEventListener('click', () => {
+      if (!isExporting) { announce('No export is running.'); return; }
+      const pct = Number($('#exportProgressBar').getAttribute('aria-valuenow')) || 0;
+      announce('Export ' + pct + ' percent complete. Keep this tab visible until finished.');
+    });
     $('#btnPlayExported').addEventListener('click', ()=>{ exportedVideoEl.play(); });
     $('#btnDownloadExported').addEventListener('click', async ()=>{
       if(!exportedBlob) return;

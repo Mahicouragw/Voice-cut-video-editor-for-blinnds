@@ -258,12 +258,15 @@ test('ducking moves only music clips, never original/voiceover/sfx', () => {
   assert.equal(bad.length, 0, 'original element volume must never follow voice/ducking: ' + bad.join(' | '));
 });
 
-test('ducking detector is hysteresis plus a wall-clock smoother', () => {
+test('ducking detector is hysteresis plus a smoother that never uses wall clock for export', () => {
   assert.match(page, /function tapSpeaking\(tap\)/);
   assert.match(page, /tap\.floor \* 8/);
   assert.match(page, /tap\.floor \* 3/);
-  assert.match(page, /nowMs - duckSmHotSince >= 150/);
-  assert.match(page, /duckSmSpokeUntil = nowMs \+ 400/);
+  assert.match(page, /if \(nowMs - hotSince >= 150\) spokeUntil = nowMs \+ 400;/);
+  // Export ducks on media time, so a busy phone or a reading screen reader
+  // cannot shift the dips and make the exported sound fluctuate.
+  assert.match(page, /const nowMs = forExport \? currentTime \* 1000 : performance\.now\(\);/);
+  assert.match(page, /if \(rawVoice\) \{\n      if \(!hotSince\) hotSince = nowMs;/);
 });
 
 test('new clips start with noise reduction off; exports report audio settings', () => {

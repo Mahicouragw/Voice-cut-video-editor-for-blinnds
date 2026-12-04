@@ -509,7 +509,9 @@ const path = require('node:path');
   // Export 0: rotation + freeze + burn-in are honored in the file.
   await showPanel('export');
   await page.locator('#btnDoExport').click();
-  await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Exporting video'),{},{timeout:30000});
+  // Export progress is not announced any more (it interrupted TalkBack), so
+  // the start is signalled by the export panel's own status line.
+  await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Exporting. Keep this tab visible'),{},{timeout:30000});
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   {
     const downloadPromise=page.waitForEvent('download');await showPanel('export');await page.locator('#btnDownloadExported').click();const download=await downloadPromise;
