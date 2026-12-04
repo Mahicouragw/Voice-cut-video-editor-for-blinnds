@@ -1283,6 +1283,11 @@
               <option value="120">2 minutes</option>
             </select>
           </div>
+          <div class="mt-16">
+            <input type="checkbox" id="silenceReplaceVideo" style="width:auto;">
+            <label for="silenceReplaceVideo" style="display:inline;">Replace the project video with the cleaned video</label>
+            <p id="silenceReplaceHelp" style="font-size:14px; color:var(--text2); margin:4px 0 0;">When this is on, the cleaned video becomes this project's video and the saved file is still kept. Existing trims, marks and captions are reset because every time position changes. When it is off, the original video stays and the cleaned file is saved separately.</p>
+          </div>
           <button id="btnSilenceOriginal" class="primary" aria-label="Remove silence from original video audio, button. Downloads a trimmed video file">&#9986;&#65039; Remove Silence - Original Video</button>
           <button id="btnSilenceSelected" aria-label="Remove silence from selected audio clip, button">&#9986;&#65039; Remove Silence - Selected Clip</button>
           <button id="btnDetectSilenceOriginal" aria-label="Detect quiet gaps in original video, fast preview without trimming, button">&#128269; Detect Gaps - Original Video</button>
@@ -1441,11 +1446,13 @@
       </div>
       <div class="export-progress hidden" id="exportProgressContainer" aria-hidden="true">
         <div class="export-progress-bar" id="exportProgressBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Export progress"></div>
+        <span id="exportProgressText" aria-live="off" style="font-size:14px; color:var(--text2);">Export progress: 0 percent.</span>
       </div>
       <div id="exportStatus" role="status" aria-live="assertive" class="mt-16"></div>
       <div class="flex gap-8 wrap mt-16">
         <button id="btnDoExport" class="primary" aria-label="Export video, button">Export Video</button>
         <button id="btnCancelExport" aria-label="Cancel export, button">Cancel</button>
+        <button id="btnReadExportProgress" aria-label="Read export progress, button">Read Progress</button>
         <button id="btnPlayExported" class="hidden" aria-label="Play exported video, button">Play Exported Video</button>
         <button id="btnDownloadExported" class="hidden" aria-label="Save or download video, button">Save/Download Video</button>
         <button id="btnShareExported" class="hidden" aria-label="Share video, button">Share Video</button>
