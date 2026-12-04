@@ -2498,11 +2498,6 @@
     // it. Frames do not arrive while the page is hidden, so a timer drives the
     // same pump then, and the watchdog below never cancels a hidden export.
     let bgFrameTimer = 0;
-    const scheduleFrame = () => {
-      cancelAnimationFrame(raf); clearTimeout(bgFrameTimer);
-      if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
-      else raf = requestAnimationFrame(frame);
-    };
     exportCleanup = () => {
       cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
       exportCutHold = false;
@@ -2715,6 +2710,13 @@
       armExportWatchdog();
       await video.play();
       clockStart(project.playbackSpeed);
+      // Declared next to frame(): a function declared inside this block is not
+      // visible from the function body above it, so the scheduler lives here.
+      const scheduleFrame = () => {
+        cancelAnimationFrame(raf); clearTimeout(bgFrameTimer);
+        if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
+        else raf = requestAnimationFrame(frame);
+      };
       async function frame() {
         if (!isExporting || exportCancelled) return;
         try {
@@ -3013,11 +3015,6 @@
       // Same background rule as the direct path: hiding the app slows the
       // pump down, it never stops or cancels the export.
       let bgFrameTimer = 0;
-      const scheduleFrame = () => {
-        cancelAnimationFrame(raf); clearTimeout(bgFrameTimer);
-        if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
-        else raf = requestAnimationFrame(frame);
-      };
       exportCleanup = () => {
         cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
         exportCutHold = false;
@@ -3091,6 +3088,11 @@
         }, (exportDuration / project.playbackSpeed + 60) * 1000);
       };
       armExportWatchdog();
+      const scheduleFrame = () => {
+        cancelAnimationFrame(raf); clearTimeout(bgFrameTimer);
+        if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
+        else raf = requestAnimationFrame(frame);
+      };
       async function frame() {
         if (!isExporting || exportCancelled) return;
         try {
