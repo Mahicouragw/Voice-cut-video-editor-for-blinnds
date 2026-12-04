@@ -55,6 +55,11 @@
   // clips (music, voice-over, SFX) are left untouched during that jump so a
   // song keeps playing smoothly instead of stuttering at the cut.
   let previewCutHold = false;
+  // Export-only twin of the preview cut hold: a deleted range moves the video
+  // playhead, and the song, voice-over and effects must keep playing through
+  // that jump instead of being paused and restarted (which recorded a hole of
+  // silence at every cut).
+  let exportCutHold = false;
 
   const video = $('#mainVideo');
   const exportCanvas = $('#exportCanvas');
@@ -1498,7 +1503,10 @@
     // A cut seek moves the video playhead, not the music: while it runs,
     // leave every overlay clip exactly as it is. Pausing or repositioning
     // them here is what made a song stop for a moment at a deleted part.
-    const holdingOverlays = !forExport && previewCutHold;
+    // Preview and export both hold; export also lines the song up with the
+    // new playhead while its capture clock is paused, so the file never
+    // records the pause-and-restart.
+    const holdingOverlays = previewCutHold || exportCutHold;
     project.clips.forEach(clip=>{
       const node = audioNodes.get(clip.id);
       if (!node) { createAudioNodeForClip(clip); return; }
@@ -1533,13 +1541,22 @@
       node.gain.gain.setTargetAtTime(finalVol, audioContext.currentTime, 0.05);
       audioEl.playbackRate = project.playbackSpeed;
 
+      const inWindow = timeInClip >= 0 && timeInClip <= clipDur;
+      if (holdingOverlays) {
+        if (inWindow && !clip.muted) {
+          if (forExport) {
+            const holdTime = keptClipAudioTime(clip, currentTime);
+            if (Math.abs(audioEl.currentTime - holdTime) > 0.12) audioEl.currentTime = holdTime;
+          }
+          playClipElement(audioEl);
+        }
+        return;
+      }
       if (shouldPlay) {
         const desiredAudioTime = keptClipAudioTime(clip, currentTime);
-        if (holdingOverlays) { playClipElement(audioEl); return; }
         if (Math.abs(audioEl.currentTime - desiredAudioTime) > 0.35) audioEl.currentTime = desiredAudioTime;
         playClipElement(audioEl);
       } else {
-        if (holdingOverlays) return;
         if (!audioEl.paused) {
           // 12ms micro-ramp before pause prevents mid-waveform pop/click
           node.gain.gain.setTargetAtTime(0, audioContext.currentTime, 0.004);
@@ -2381,7 +2398,12 @@
     video.pause();
     for (const node of audioNodes.values()) node.element.pause();
     isExporting = true; exportCancelled = false; lockExportControls(true);
-    duckExportHotSince = 0; duckExportSpokeUntil = 0;
+    duckExportHotSince = 0; duckExportSpokeUntil = 0; exportCutHold = false;
+    // Clip levels, ducking and fades are pushed on a steady clock as well as
+    // on animation frames: frames stop while the decoder or a screen reader
+    // holds the main thread, and a stale music level is exactly what the
+    // exported file must never keep.
+    const audioTick = setInterval(() => { if (isExporting && !exportCancelled) { try { syncAudioPlayback(true); } catch (e) {} } }, 40);
     exportRecorder = null;
     $('#btnDoExport').disabled = true;
     $('#btnCancelExport').disabled = false;
@@ -2466,7 +2488,8 @@
     const visibility = () => { if (document.hidden) cancelExport(); };
     document.addEventListener('visibilitychange', visibility);
     exportCleanup = () => {
-      cancelAnimationFrame(raf); clearTimeout(timeout);
+      cancelAnimationFrame(raf); clearTimeout(timeout); clearInterval(audioTick);
+      exportCutHold = false;
       document.removeEventListener('visibilitychange', visibility);
       clockRunning = false; audioDone = true;
       try { reader?.cancel(); } catch (e) {}
@@ -2555,6 +2578,7 @@
       let lastQuantumWall = 0;
       let needPostCutFadeIn = false;
       let heldAudioBlock = null;
+      let audioPadBlocks = 0;
       const flushHeldBlock = (fadeOut) => {
         if (!heldAudioBlock) return;
         const hb = heldAudioBlock; heldAudioBlock = null;
@@ -2581,6 +2605,21 @@
         }
         try { qd.close(); } catch (e) {}
         if (audioBaseUs < 0) audioBaseUs = clockNowUs();
+        // Fill a real capture dropout with silence instead of squeezing the
+        // song into the missing time (exportAudioPadSeconds explains why).
+        const padSec = VoiceCutCore.exportAudioPadSeconds(clockNowUs() / 1000000, nextBlockKept / audioSampleRate, 0.5);
+        if (padSec > 0) {
+          const padBlocks = Math.max(1, Math.floor(padSec * audioSampleRate / BLOCK));
+          for (let b = 0; b < padBlocks; b++) {
+            const silence = new Float32Array(BLOCK * audioChannels);
+            const ts = VoiceCutCore.audioBlockTimestamp(audioBaseUs, nextBlockKept, audioSampleRate, lastAudioTs);
+            nextBlockKept += BLOCK;
+            lastAudioTs = ts;
+            flushHeldBlock(false);
+            heldAudioBlock = { out: silence, ts };
+            audioPadBlocks++;
+          }
+        }
         const inHold = freezeHoldUntil && performance.now() < freezeHoldUntil;
         carry.push({ n, planes, rate: inHold ? 1 : exportRate });
         carryFrames += n;
@@ -2715,14 +2754,18 @@
             if (!cutOverlayOn) { carry = []; carryFrames = 0; }
             needPostCutFadeIn = !cutOverlayOn;
             video.pause();
-            for (const node of audioNodes.values()) node.element.pause();
+            // Keep the song, voice-over and effects running through the jump.
+            // Pausing them stopped the music for the whole seek plus its
+            // restart, and that hole was recorded into the exported file.
+            exportCutHold = true;
             await seekTo(ranges[rangeIndex].start);
             lastCt = null;
             while (freezeIndex < freezes.length && freezes[freezeIndex].at < ranges[rangeIndex].start) freezeIndex++;
-            if (!isExporting || exportCancelled) return;
+            if (!isExporting || exportCancelled) { exportCutHold = false; return; }
             requestKey = true;
             syncAudioPlayback(true);
             await video.play();
+            exportCutHold = false;
             clockStart(project.playbackSpeed);
           }
           drawFrame();
@@ -2800,7 +2843,8 @@
         $('#exportStatus').textContent = 'Export complete.' + lengthWords + verdictWords + ' Preview, then download.';
         announce('Export complete.' + lengthWords + verdictWords + ' Preview, then download.', true);
         notifyComplete('Export complete', 'Your video export is ready. Preview, then download.');
-        try { console.log('[VoiceCut export audio] stallEvents=' + audioStallEvents); if (window.VoiceCutDebug && window.VoiceCutDebug.lastExport) window.VoiceCutDebug.lastExport.stallEvents = audioStallEvents; } catch (e) {}
+        const padMs = Math.round(audioPadBlocks * BLOCK / (audioSampleRate || 48000) * 1000);
+        try { console.log('[VoiceCut export audio] stallEvents=' + audioStallEvents + ' padMs=' + padMs); if (window.VoiceCutDebug && window.VoiceCutDebug.lastExport) { window.VoiceCutDebug.lastExport.stallEvents = audioStallEvents; window.VoiceCutDebug.lastExport.padMs = padMs; } } catch (e) {}
         exportCleanup?.();
       }
       raf = requestAnimationFrame(frame);
@@ -2880,7 +2924,9 @@
       video.pause();
       for (const node of audioNodes.values()) node.element.pause();
       isExporting = true; exportCancelled = false; lockExportControls(true);
-      duckExportHotSince = 0; duckExportSpokeUntil = 0;
+      duckExportHotSince = 0; duckExportSpokeUntil = 0; exportCutHold = false;
+      // Same steady level clock as the direct path (see there).
+      const audioTick = setInterval(() => { if (isExporting && !exportCancelled) { try { syncAudioPlayback(true); } catch (e) {} } }, 40);
       $('#btnDoExport').disabled = true;
       $('#btnCancelExport').disabled = false;
       $('#exportProgressContainer').classList.remove('hidden');
@@ -2942,7 +2988,8 @@
       const visibility = () => { if (document.hidden) cancelExport(); };
       document.addEventListener('visibilitychange', visibility);
       exportCleanup = () => {
-        cancelAnimationFrame(raf); clearTimeout(timeout);
+        cancelAnimationFrame(raf); clearTimeout(timeout); clearInterval(audioTick);
+        exportCutHold = false;
         document.removeEventListener('visibilitychange', visibility);
         video.pause();
         for (const node of audioNodes.values()) node.element.pause();
@@ -3050,15 +3097,18 @@
             rangeIndex++;
             if (rangeIndex === ranges.length) { recorder.stop(); return; }
             recorder.pause(); video.pause();
-            for (const node of audioNodes.values()) node.element.pause();
+            // Same cut hold as the direct path: the song keeps playing across
+            // the deleted part, so the recording never restarts it.
+            exportCutHold = true;
             await seekTo(ranges[rangeIndex].start);
             lastCt = null;
             while (freezeIndex < freezes.length && freezes[freezeIndex].at < ranges[rangeIndex].start) freezeIndex++;
-            if (!isExporting || exportCancelled) return;
+            if (!isExporting || exportCancelled) { exportCutHold = false; return; }
             drawFrame();
             if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
             syncAudioPlayback(true);
             await video.play();
+            exportCutHold = false;
             recorder.resume();
           }
           drawFrame();
