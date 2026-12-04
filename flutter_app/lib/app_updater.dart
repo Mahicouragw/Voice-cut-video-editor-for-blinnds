@@ -124,6 +124,16 @@ class UpdateService {
     }
   }
 
+  /// The human version name of the installed APK, e.g. 2.43.3. Empty if the
+  /// platform cannot report it.
+  static Future<String> installedVersionName() async {
+    try {
+      return await _channel.invokeMethod<String>('versionName') ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// A newer release, or null when up to date, offline, or the manifest is bad.
   static Future<UpdateInfo?> checkForUpdate() async {
     final installed = await installedVersionCode();

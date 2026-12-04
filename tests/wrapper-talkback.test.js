@@ -20,3 +20,11 @@ test('opening a project puts the screen-reader cursor on Play', () => {
   assert.match(html, /<main id="main-content" tabindex="-1">/);
   assert.match(page, /\$\('#btnPlay'\)\?\.focus\(\{preventScroll:true\}\)/);
 });
+
+test('an available update is a reachable banner, never a dialog at launch', () => {
+  assert.match(dart, /Widget _updateBanner\(UpdateInfo info\)/);
+  assert.match(dart, /if \(auto && !info\.forceUpdate\)/);
+  assert.match(dart, /handlerName: 'checkForUpdates'/);
+  assert.match(dart, /handlerName: 'appVersion'/);
+  assert.match(dart, /TextButton\(onPressed: \(\) => _checkForUpdates\(\), child: const Text\('Check for updates'\)\)/);
+});

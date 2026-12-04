@@ -95,23 +95,24 @@ const path = require('node:path');
   assert.equal(await page.evaluate(()=>document.documentElement.style.zoom),'1.3');
   await page.locator('#settingTextSize').selectOption('normal');
   assert.equal(await page.evaluate(()=>document.documentElement.style.zoom),'1');
-  // Completion notifications: permission-gated pref, hidden-tab-only, app bridge contract.
+  // Completion notifications: on by default, permission-gated, app bridge.
   await page.context().grantPermissions(['notifications']);
-  await page.locator('#settingNotifications').check();
-  await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Completion notifications on'));
+  assert.equal(await page.locator('#settingNotifications').isChecked(),true);
   {
     const got=await page.evaluate(async()=>{
       const calls=[];
       window.flutter_inappwebview={callHandler:async(name,title,body)=>{calls.push([name,title,body]);return true;}};
-      const before=window.VoiceCutNotify.notifyComplete('T1','B1');
+      const visible=window.VoiceCutNotify.notifyComplete('T1','B1');
       Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
-      const after=window.VoiceCutNotify.notifyComplete('T2','B2');
+      const hidden=window.VoiceCutNotify.notifyComplete('T2','B2');
       Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});
       delete window.flutter_inappwebview;
-      return {before,after,calls};
+      return {visible,hidden,calls};
     });
-    assert.equal(got.before,false);assert.equal(got.after,true);
-    assert.deepEqual(got.calls,[['showNotification','T2','B2']]);
+    // A finished job always reports back, whether or not the page was hidden:
+    // some WebViews never report hidden, and the notification then never came.
+    assert.equal(got.visible,true);assert.equal(got.hidden,true);
+    assert.deepEqual(got.calls,[['showNotification','T1','B1'],['showNotification','T2','B2']]);
   }
   await page.locator('a[data-route="home"]').click();
   await page.waitForFunction(()=>document.querySelectorAll('#homeRecentList .library-card').length===1);
@@ -511,7 +512,7 @@ const path = require('node:path');
   await page.locator('#btnDoExport').click();
   // Export progress is not announced any more (it interrupted TalkBack), so
   // the start is signalled by the export panel's own status line.
-  await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Exporting. Keep this tab visible'),{},{timeout:30000});
+  await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Exporting.'),{},{timeout:30000});
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   {
     const downloadPromise=page.waitForEvent('download');await showPanel('export');await page.locator('#btnDownloadExported').click();const download=await downloadPromise;
@@ -764,7 +765,8 @@ const path = require('node:path');
     assert.ok(Math.abs(dur-2)<1,'MP4 export after delete must keep ~2s, got '+dur);
     const streams=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,codec_name','-of','json',output],{encoding:'utf8'})).streams;
     const vcode=streams.find(s=>s.codec_type==='video').codec_name, acode=streams.find(s=>s.codec_type==='audio').codec_name;
-    assert.equal(vcode,'h264','MP4 video track must be H.264 for Instagram, got '+vcode);
+    const failover=await page.evaluate(()=>window.VoiceCutDebug?.lastFailover||'');
+    assert.equal(vcode,'h264','MP4 video track must be H.264 for Instagram, got '+vcode+' (direct path: '+(failover||'no error recorded')+')');
     assert.ok(['aac','opus'].includes(acode),'MP4 audio track must be AAC (Opus on AAC-less desktops), got '+acode);
     const raw=fs.readFileSync(output);
     assert.ok(raw.indexOf('moov')>-1&&raw.indexOf('moov')<raw.indexOf('mdat'),'movie header must come before media data');

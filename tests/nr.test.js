@@ -117,3 +117,26 @@ test('NR notch removes steady hum while preserving wobbling voice', async () => 
   const voiceLoss = 20 * Math.log10(voiceBefore / Math.max(voiceAfter, 1e-9));
   assert.ok(voiceLoss < 2, `voice should survive, lost ${voiceLoss.toFixed(1)} dB`);
 });
+
+test('NR-1 keeps the voice at its own level; only the noise goes down', async () => {
+  const sr = 16000, len = sr * 6, rng = mulberry32(31);
+  const buf = new MemBuffer(1, len, sr);
+  const d = buf._d[0], nz = brown(len, rng, 0.12);
+  // Speech-like bursts with real pauses, so the file has speech dynamics.
+  for (let i = 0; i < len; i++) {
+    const t = i / sr;
+    const on = (t < 1.2) || (t > 1.7 && t < 3.3) || (t > 3.9 && t < 5.2);
+    d[i] = (on ? 0.45 * Math.sin(2 * Math.PI * 220 * t) + 0.25 * Math.sin(2 * Math.PI * 660 * t) : 0) + nz[i];
+  }
+  const span = () => [Math.floor(0.2 * sr), Math.floor(1.0 * sr)];
+  const [a, b] = span();
+  const voiceBefore = energy(d.slice(a, b));
+  const out = await NR.spectralDenoise(buf, 'medium', () => {}, factory);
+  const voiceAfter = energy(out.getChannelData(0).slice(a, b));
+  const loss = 10 * Math.log10(voiceBefore / Math.max(voiceAfter, 1e-12));
+  assert.ok(loss < 1.5, `voice must keep its level, lost ${loss.toFixed(1)} dB`);
+  // And the gaps must still be quieter than they were: noise is removed.
+  const gapBefore = energy(d.slice(Math.floor(1.3 * sr), Math.floor(1.65 * sr)));
+  const gapAfter = energy(out.getChannelData(0).slice(Math.floor(1.3 * sr), Math.floor(1.65 * sr)));
+  assert.ok(gapAfter < gapBefore, 'noise in the pause must go down');
+});

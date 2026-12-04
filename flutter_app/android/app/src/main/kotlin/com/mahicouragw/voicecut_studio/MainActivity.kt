@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "versionCode" -> result.success(installedVersionCode())
+                    "versionName" -> result.success(installedVersionName())
                     "canInstall" -> result.success(canInstallPackages())
                     "openInstallSettings" -> result.success(openInstallSettings())
                     "installApk" -> {
@@ -36,6 +37,12 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun installedVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+    } catch (e: Exception) {
+        ""
     }
 
     private fun installedVersionCode(): Long {

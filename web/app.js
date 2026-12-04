@@ -2192,13 +2192,21 @@
   }
   let exportCancelled = false;
   let exportUrl = null;
+  // Preview/export noise-reduction chain. The filter stage removes rumble and
+  // hiss; the compressor is only a safety limiter. It used to compress from
+  // -30 to -45 dB at ratios up to 20:1 with no makeup gain, so every loud
+  // voice syllable was pulled down while the noise it left behind stayed put,
+  // which is exactly "noise reduction made my voice quieter". It now only
+  // catches peaks near full scale (threshold -6 to -3 dB), so the voice keeps
+  // its level. The highpass sits at or below 90 Hz so it trims rumble without
+  // taking the body of a low voice.
   const NR_CHAINS={
     off:{hp:0,lp:20000,notch:0,presence:0,threshold:0,ratio:1},
-    light:{hp:80,lp:12000,notch:0,presence:0,threshold:-30,ratio:6},
-    medium:{hp:100,lp:8000,notch:0,presence:3,threshold:-40,ratio:6},
-    strong:{hp:120,lp:6000,notch:50,presence:4,threshold:-40,ratio:12},
-    voicefocus:{hp:120,lp:8000,notch:50,presence:6,threshold:-45,ratio:12},
-    ultra:{hp:150,lp:7000,notch:50,presence:8,threshold:-40,ratio:20}
+    light:{hp:60,lp:12000,notch:0,presence:0,threshold:-6,ratio:3},
+    medium:{hp:70,lp:8000,notch:0,presence:3,threshold:-6,ratio:3},
+    strong:{hp:80,lp:6000,notch:50,presence:4,threshold:-5,ratio:4},
+    voicefocus:{hp:85,lp:8000,notch:50,presence:6,threshold:-4,ratio:4},
+    ultra:{hp:90,lp:7000,notch:50,presence:8,threshold:-3,ratio:5}
   };
   function buildNRChain(level){
     const p=NR_CHAINS[level]||NR_CHAINS.medium;
@@ -2207,7 +2215,7 @@
     const notch=audioContext.createBiquadFilter();notch.type='notch';notch.frequency.value=50;notch.Q.value=8;
     const presence=audioContext.createBiquadFilter();presence.type='peaking';presence.frequency.value=3000;presence.Q.value=0.9;presence.gain.value=p.presence;
     const compressor=audioContext.createDynamicsCompressor();
-    compressor.threshold.value=p.threshold;compressor.knee.value=20;compressor.ratio.value=p.ratio;compressor.attack.value=0.01;compressor.release.value=0.25;
+    compressor.threshold.value=p.threshold;compressor.knee.value=6;compressor.ratio.value=p.ratio;compressor.attack.value=0.003;compressor.release.value=0.25;
     highpass.connect(lowpass);
     let tail=lowpass;
     if(p.notch){tail.connect(notch);tail=notch;}
@@ -2398,6 +2406,7 @@
     video.pause();
     for (const node of audioNodes.values()) node.element.pause();
     isExporting = true; exportCancelled = false; lockExportControls(true);
+    ensureExportNotifications();
     duckExportHotSince = 0; duckExportSpokeUntil = 0; exportCutHold = false;
     // Clip levels, ducking and fades are pushed on a steady clock as well as
     // on animation frames: frames stop while the decoder or a screen reader
@@ -2409,9 +2418,9 @@
     $('#btnCancelExport').disabled = false;
     $('#exportProgressContainer').classList.remove('hidden');
     $('#exportProgressContainer').removeAttribute('aria-hidden');
-    $('#exportStatus').textContent = 'Exporting. Keep this tab visible until finished.';
+    $('#exportStatus').textContent = 'Exporting. You can switch apps; a notification tells you when it is finished.';
     setExportProgressText(0);
-    announce('Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('direct')) + ' Keep this tab visible. Export runs in real time.');
+    announce('Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('direct')) + ' You can switch apps; a notification tells you when it is finished.');
     await ensureAudioContext().resume();
     const dest = audioContext.createMediaStreamDestination();
     const gain = wireExportAudio(dest);
@@ -2485,12 +2494,13 @@
       $('#exportProgressBar').style.width = percent + '%'; $('#exportProgressBar').setAttribute('aria-valuenow', String(percent));
       setExportProgressText(percent);
     };
-    const visibility = () => { if (document.hidden) cancelExport(); };
-    document.addEventListener('visibilitychange', visibility);
+    // An export is a job the user started: leaving the app must not cancel
+    // it. Frames do not arrive while the page is hidden, so a timer drives the
+    // same pump then, and the watchdog below never cancels a hidden export.
+    let bgFrameTimer = 0;
     exportCleanup = () => {
-      cancelAnimationFrame(raf); clearTimeout(timeout); clearInterval(audioTick);
+      cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
       exportCutHold = false;
-      document.removeEventListener('visibilitychange', visibility);
       clockRunning = false; audioDone = true;
       try { reader?.cancel(); } catch (e) {}
       try { venc?.close(); } catch (e) {}
@@ -2689,9 +2699,24 @@
       lastCt = null;
       if (exportCancelled) { exportCleanup?.(); await audioPump.catch(() => {}); return; }
       video.playbackRate = project.playbackSpeed;
-      timeout = setTimeout(cancelExport, (exportDuration / project.playbackSpeed + 60) * 1000);
+      const armExportWatchdog = () => {
+        timeout = setTimeout(() => {
+          // Hidden pages have their timers throttled, so a slow hidden export
+          // is healthy, not hung: wait for it instead of cancelling the job.
+          if (document.hidden) { armExportWatchdog(); return; }
+          cancelExport();
+        }, (exportDuration / project.playbackSpeed + 60) * 1000);
+      };
+      armExportWatchdog();
       await video.play();
       clockStart(project.playbackSpeed);
+      // Declared next to frame(): a function declared inside this block is not
+      // visible from the function body above it, so the scheduler lives here.
+      const scheduleFrame = () => {
+        cancelAnimationFrame(raf); clearTimeout(bgFrameTimer);
+        if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
+        else raf = requestAnimationFrame(frame);
+      };
       async function frame() {
         if (!isExporting || exportCancelled) return;
         try {
@@ -2702,7 +2727,7 @@
               if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, frozenTime), exportCanvas.width, exportCanvas.height);
               emitVideo(false);
               reportProgress(clockNowUs() / 1000000);
-              raf = requestAnimationFrame(frame);
+              scheduleFrame();
               return;
             }
             holdsDone += currentHold; freezeHoldUntil = 0;
@@ -2773,7 +2798,7 @@
           syncAudioPlayback(true);
           emitVideo(false);
           reportProgress(clockNowUs() / 1000000);
-          raf = requestAnimationFrame(frame);
+          scheduleFrame();
         } catch (e) {
           if (!exportCancelled) { exportCancelled = true; exportCleanup?.(); announce('Export failed: ' + e.message, true); }
         }
@@ -2847,7 +2872,7 @@
         try { console.log('[VoiceCut export audio] stallEvents=' + audioStallEvents + ' padMs=' + padMs); if (window.VoiceCutDebug && window.VoiceCutDebug.lastExport) { window.VoiceCutDebug.lastExport.stallEvents = audioStallEvents; window.VoiceCutDebug.lastExport.padMs = padMs; } } catch (e) {}
         exportCleanup?.();
       }
-      raf = requestAnimationFrame(frame);
+      scheduleFrame();
       await donePromise;
     } catch (e) {
       if (!finished) { try { exportCleanup?.(); } catch (err) {} }
@@ -2876,6 +2901,7 @@
         if (directAvailable) {
           try { await doExportWebCodecs(); return; }
           catch (e) {
+            try { window.VoiceCutDebug = window.VoiceCutDebug || {}; window.VoiceCutDebug.lastFailover = String((e && e.message) || e); console.warn('[VoiceCut export] direct file failed:', e); } catch (err) {}
             try { exportCleanup?.(); } catch (err) {}
             isExporting = false; lockExportControls(false);
             $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
@@ -2924,6 +2950,7 @@
       video.pause();
       for (const node of audioNodes.values()) node.element.pause();
       isExporting = true; exportCancelled = false; lockExportControls(true);
+      ensureExportNotifications();
       duckExportHotSince = 0; duckExportSpokeUntil = 0; exportCutHold = false;
       // Same steady level clock as the direct path (see there).
       const audioTick = setInterval(() => { if (isExporting && !exportCancelled) { try { syncAudioPlayback(true); } catch (e) {} } }, 40);
@@ -2931,9 +2958,9 @@
       $('#btnCancelExport').disabled = false;
       $('#exportProgressContainer').classList.remove('hidden');
       $('#exportProgressContainer').removeAttribute('aria-hidden');
-      $('#exportStatus').textContent = 'Exporting. Keep this tab visible until finished.';
+      $('#exportStatus').textContent = 'Exporting. You can switch apps; a notification tells you when it is finished.';
       setExportProgressText(0);
-      announce(audioOnly ? 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' This file has sound but no picture, so a still background is used. Keep this tab visible.' : 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' Keep this tab visible. Export runs in real time.');
+      announce(audioOnly ? 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' This file has sound but no picture, so a still background is used. You can switch apps; a notification tells you when it is finished.' : 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' You can switch apps; a notification tells you when it is finished.');
       await ensureAudioContext().resume();
       const dest = audioContext.createMediaStreamDestination();
       const gain = wireExportAudio(dest);
@@ -2985,12 +3012,12 @@
         $('#exportProgressBar').style.width = percent+'%'; $('#exportProgressBar').setAttribute('aria-valuenow',String(percent));
         setExportProgressText(percent);
       };
-      const visibility = () => { if (document.hidden) cancelExport(); };
-      document.addEventListener('visibilitychange', visibility);
+      // Same background rule as the direct path: hiding the app slows the
+      // pump down, it never stops or cancels the export.
+      let bgFrameTimer = 0;
       exportCleanup = () => {
-        cancelAnimationFrame(raf); clearTimeout(timeout); clearInterval(audioTick);
+        cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
         exportCutHold = false;
-        document.removeEventListener('visibilitychange', visibility);
         video.pause();
         for (const node of audioNodes.values()) node.element.pause();
         wireExportAudio(audioContext.destination);
@@ -3052,7 +3079,20 @@
       syncAudioPlayback(true);
       recorder.start(250);
       await video.play();
-      timeout = setTimeout(cancelExport, (exportDuration / project.playbackSpeed + 60) * 1000);
+      const armExportWatchdog = () => {
+        timeout = setTimeout(() => {
+          // Hidden pages have their timers throttled, so a slow hidden export
+          // is healthy, not hung: wait for it instead of cancelling the job.
+          if (document.hidden) { armExportWatchdog(); return; }
+          cancelExport();
+        }, (exportDuration / project.playbackSpeed + 60) * 1000);
+      };
+      armExportWatchdog();
+      const scheduleFrame = () => {
+        cancelAnimationFrame(raf); clearTimeout(bgFrameTimer);
+        if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
+        else raf = requestAnimationFrame(frame);
+      };
       async function frame() {
         if (!isExporting || exportCancelled) return;
         try {
@@ -3065,7 +3105,7 @@
               drawFrame();
               if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,frozenTime),exportCanvas.width,exportCanvas.height);
               reportProgress(completed+holdsDone+Math.min(currentHold,(performance.now()-holdStart)/1000));
-              raf = requestAnimationFrame(frame);
+              scheduleFrame();
               return;
             }
             holdsDone += currentHold; freezeHoldUntil = 0;
@@ -3115,10 +3155,10 @@
           if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
           syncAudioPlayback(true);
           reportProgress(completed+holdsDone+VoiceCutCore.keptPositionAt([ranges[rangeIndex]],video.currentTime,VoiceCutCore.speedRangesOf(project)));
-          raf = requestAnimationFrame(frame);
+          scheduleFrame();
         } catch(e) { cancelExport(); announce('Export failed: '+e.message,true); }
       }
-      raf = requestAnimationFrame(frame);
+      scheduleFrame();
     } catch(e) {
       exportCancelled = true;
       if (recorder && recorder.state !== 'inactive') recorder.stop();
@@ -4094,7 +4134,7 @@
     if(p.captionLanguage!==undefined)$('#settingCaptionLanguage').value=p.captionLanguage;
     if(p.captionPreview!==undefined)$('#settingCaptionPreview').checked=!!p.captionPreview;
     if(p.captionBurn!==undefined)$('#settingCaptionBurn').checked=!!p.captionBurn;
-    if(p.notifications!==undefined)$('#settingNotifications').checked=!!p.notifications;
+    $('#settingNotifications').checked=p.notifications!==false;
     if(p.captionLanguage!==undefined)$('#captionLanguage').value=p.captionLanguage;
     if(p.defaultVolume!==undefined){$('#settingDefaultVolume').value=p.defaultVolume;$('#settingDefaultVolumeVal').textContent=p.defaultVolume+'%';}
     if(p.ducking!==undefined)$('#settingEnableDucking').checked=!!p.ducking;
@@ -4105,17 +4145,65 @@
     $('#speechBoostValue').textContent=$('#speechBoostSlider').value+'%';
     if(p.textSize)applyTextSize(p.textSize);
   }
-  function notificationsEnabled(){return userPrefs().notifications===true;}
+  // Completion notifications default to on: an export that finishes while the
+  // user is in another app is useless if nothing tells them. The setting stays
+  // available, and permission is only requested when a long job starts.
+  function notificationsEnabled(){return userPrefs().notifications!==false;}
+  let exportNotifyPermissionAsked=false;
+  async function ensureExportNotifications(){
+    if(exportNotifyPermissionAsked)return;
+    exportNotifyPermissionAsked=true;
+    if(!notificationsEnabled())return;
+    try{
+      if(window.flutter_inappwebview&&window.flutter_inappwebview.callHandler){await window.flutter_inappwebview.callHandler('requestNotificationPermission');}
+      else if('Notification' in window&&Notification.permission==='default'){await Notification.requestPermission();}
+    }catch(e){}
+  }
   function notifyComplete(title,body){
     try{
       if(!notificationsEnabled())return false;
-      if(!document.hidden)return false;
+      // A finished job is worth telling the user about even if the page still
+      // thinks it is visible; some WebViews never report a hidden page, and
+      // then the notification the user relied on silently never came.
+
       if(window.flutter_inappwebview&&window.flutter_inappwebview.callHandler){window.flutter_inappwebview.callHandler('showNotification',String(title),String(body));return true;}
       if('Notification' in window&&Notification.permission==='granted'){new Notification(String(title),{body:String(body)});return true;}
     }catch(e){console.warn('Completion notification failed:',e);}
     return false;
   }
   if(typeof window!=='undefined')window.VoiceCutNotify={notifyComplete,notificationsEnabled};
+  // ---- App version and update check (Settings) ----
+  let publishedVersion=null;
+  async function loadAppVersion(){
+    const el=$('#appVersion'); if(!el)return;
+    try{
+      if(window.flutter_inappwebview&&window.flutter_inappwebview.callHandler){
+        const native=await window.flutter_inappwebview.callHandler('appVersion');
+        if(typeof native==='string'&&native.trim())el.textContent=native.trim();
+      }
+    }catch(e){}
+    try{
+      const res=await fetch(new URL('version.json',document.baseURI),{cache:'no-store'});
+      if(res.ok){publishedVersion=await res.json();if(el.textContent==='checking…')el.textContent=String(publishedVersion.version_name||'')+' (build '+String(publishedVersion.version_code||'')+')';}
+    }catch(e){if(el.textContent==='checking…')el.textContent='not available offline';}
+  }
+  async function checkForUpdates(){
+    const status=$('#updateStatus');
+    const say=(text,urgent)=>{if(status)status.textContent=text;announce(text,!!urgent);};
+    say('Checking for updates.');
+    if(window.flutter_inappwebview&&window.flutter_inappwebview.callHandler){
+      try{
+        const result=await window.flutter_inappwebview.callHandler('checkForUpdates');
+        if(typeof result==='string'&&result.trim()){say(result.trim(),true);return;}
+      }catch(e){}
+    }
+    try{
+      const res=await fetch(new URL('version.json',document.baseURI),{cache:'no-store'});
+      if(!res.ok)throw new Error('no manifest');
+      publishedVersion=await res.json();
+      say('The newest published version is '+String(publishedVersion.version_name||'')+' (build '+String(publishedVersion.version_code||'')+').');
+    }catch(e){say('Could not check for updates. Check your internet connection, then try again.',true);}
+  }
   function applyPrefsToProject(isNew){
     const p=userPrefs();
     if(isNew){
@@ -5963,6 +6051,7 @@
     $('#settingCaptionLanguage').addEventListener('change',(e)=>{savePrefs({captionLanguage:e.target.value});$('#captionLanguage').value=e.target.value;announce('Preferred caption language saved.');});
     $('#settingCaptionPreview').addEventListener('change',(e)=>{savePrefs({captionPreview:e.target.checked});captionDefaults();project.captionSettings.preview=e.target.checked;announce(`Caption preview ${e.target.checked?'on':'off'}.`);});
     $('#settingCaptionBurn').addEventListener('change',(e)=>{savePrefs({captionBurn:e.target.checked});captionDefaults();project.captionSettings.burnIn=e.target.checked;announce(`Burned-in captions ${e.target.checked?'on':'off'}.`);});
+    $('#btnCheckUpdates').addEventListener('click',()=>checkForUpdates());
     $('#settingNotifications').addEventListener('change',async(e)=>{
       const on=e.target.checked;
       savePrefs({notifications:on});
@@ -6132,7 +6221,7 @@
     $('#btnReadExportProgress').addEventListener('click', () => {
       if (!isExporting) { announce('No export is running.'); return; }
       const pct = Number($('#exportProgressBar').getAttribute('aria-valuenow')) || 0;
-      announce('Export ' + pct + ' percent complete. Keep this tab visible until finished.');
+      announce('Export ' + pct + ' percent complete.');
     });
     $('#btnPlayExported').addEventListener('click', ()=>{ exportedVideoEl.play(); });
     $('#btnDownloadExported').addEventListener('click', async ()=>{
@@ -6359,7 +6448,7 @@
 
   // Init
   document.addEventListener('DOMContentLoaded', ()=>{
-    initEvents(); initCaptions(); loadPrefs(); applyPrefsToProject(true);
+    initEvents(); initCaptions(); loadPrefs(); applyPrefsToProject(true); loadAppVersion();
     for (const key of ['voicecut_ai_server','voicecut_dolby_key','voicecut_hf_key','voicecut_replicate_key']) localStorage.removeItem(key);
     renderAll();
     let reloadProjectId = null, reloadView = 'editor';
