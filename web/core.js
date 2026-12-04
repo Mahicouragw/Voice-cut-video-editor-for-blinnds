@@ -484,6 +484,22 @@
     const ts = baseUs + Math.round((keptFrames * 1000000) / sampleRate);
     return Math.max(lastTs + 1, ts);
   }
+  // A busy phone (screen reader talking, another app grabbing the audio
+  // device) can make the browser drop the sound it was capturing for export.
+  // Stamping by captured blocks alone then squeezed the song into less time
+  // than the picture: it ran ahead of the video and rose in pitch, which is
+  // heard as the music swelling while the voice thins out. A real gap in the
+  // captured sound becomes silence at that spot instead, so the file keeps
+  // the timeline the preview played. Small differences are jitter, not a
+  // dropout, and are left alone.
+  function exportAudioPadSeconds(expectedKeptSec, capturedKeptSec, maxPadSec) {
+    const want = Number(expectedKeptSec), have = Number(capturedKeptSec);
+    if (!Number.isFinite(want) || !Number.isFinite(have)) return 0;
+    const gap = want - have;
+    if (!(gap >= 0.25)) return 0;
+    const cap = Number(maxPadSec);
+    return Number.isFinite(cap) && cap > 0 ? Math.min(cap, gap) : gap;
+  }
   // 2.39: track numbers survive deletes. Smallest positive int not in
   // use, so removing Track 1 of {1,2} frees 1 instead of duplicating 2.
   function nextTrackIndex(used) {
@@ -568,7 +584,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, exportAudioPadSeconds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

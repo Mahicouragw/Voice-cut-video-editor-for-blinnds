@@ -286,9 +286,30 @@ test('export pumps fail loudly on teleporting playheads', () => {
 
 test('2.37 direct-path audio stamps are content-derived with stall telemetry',()=>{
   const src = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
-  assert.equal((src.match(/audioBlockTimestamp\(audioBaseUs/g)||[]).length,2,'both audio encode sites stamp from content time');
+  assert.equal((src.match(/audioBlockTimestamp\(audioBaseUs/g)||[]).length,3,'both audio encode sites and the dropout silence pad stamp from content time');
   assert.match(src,/audioStallEvents\+\+/,'quantum gaps over 50ms are counted');
   assert.match(src,/stallEvents=/,'stall count is logged for bug reports');
+});
+
+test('export cuts never stop the song that runs across them',()=>{
+  const src = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
+  assert.match(src,/let exportCutHold = false;/,'export holds overlays across a cut like preview does');
+  assert.match(src,/const holdingOverlays = previewCutHold \|\| exportCutHold;/,'one hold covers both modes');
+  assert.equal((src.match(/exportCutHold = true;/g)||[]).length,2,'direct and recording pumps both hold at a cut');
+  assert.equal((src.match(/exportCutHold = true;/g)||[]).length,2,'no cut starts a hold twice in one place');
+  assert.match(src,/exportCutHold = false;\n\s+clockStart/,'the hold is released once the video plays again');
+  assert.equal((src.match(/clearInterval\(audioTick\);\n\s+exportCutHold = false;/g)||[]).length,2,'cleanup drops the hold in both paths');
+  // The song, voice-over and effects keep playing through the seek; only the
+  // video element pauses. Pausing the overlays recorded a silence hole.
+  const cutPause = src.match(/video\.pause\(\);\n\s+for \(const node of audioNodes\.values\(\)\) node\.element\.pause\(\);\n\s+(\/\/ Keep the song|\/\/ Same cut hold)/g)||[];
+  assert.equal(cutPause.length,0,'an export cut must not pause the overlay clips');
+  assert.match(src,/if \(forExport\) \{\n\s+const holdTime = keptClipAudioTime\(clip, currentTime\);/,'export lines the song up while its capture clock is paused');
+});
+
+test('export levels are pushed on a steady clock, not only on frames',()=>{
+  const src = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
+  assert.equal((src.match(/const audioTick = setInterval\(\(\) => \{ if \(isExporting && !exportCancelled\)/g)||[]).length,2,'both export paths keep ducking and fades fresh');
+  assert.equal((src.match(/clearInterval\(audioTick\)/g)||[]).length,2,'the level clock stops with the export');
 });
 
 test('2.38 home screen offers merge videos with ordered multi-pick',()=>{
