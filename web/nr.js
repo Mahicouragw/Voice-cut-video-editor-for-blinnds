@@ -90,6 +90,9 @@ async function spectralDenoise(buffer,level,onProgress,createBuffer,isCancelled)
   var reM=new Float32Array(N),imM=new Float32Array(N);var magB=new Float32Array(bins),hotStreak=0;
   var reC=new Float32Array(N),imC=new Float32Array(N);
   var framesDone=0,totalFrames=Math.max(1,Math.ceil(len/hop)),R=cfg.smooth;
+  /* Per-frame loudness bookkeeping for the speak-up guard below: how much of
+     the frame was above the noise estimate, and how loud the frame was. */
+  var frameAbove=new Float32Array(totalFrames+1),frameInRms=new Float32Array(totalFrames+1);
   var cStart,cEnd,a,hd,hdArr,firstFrame,k,s,bb,jj,aa,nn,g,target,mm,e,above,bb2;
   for(cStart=0;cStart<len;cStart+=CHUNK){
     if(cancelled())throw new Error('Cancelled');
@@ -107,6 +110,8 @@ async function spectralDenoise(buffer,level,onProgress,createBuffer,isCancelled)
     for(k=firstFrame;k*hop<cEnd;k++){
       s=k*hop;
       for(i=0;i<N;i++){var p=s+i,vv2=0;if(p>=cStart&&p<cEnd)for(c=0;c<ch;c++)vv2+=hdArr[c][p-cStart];reM[i]=vv2/ch*win[i];imM[i]=0;}
+      var inAcc=0;for(i=0;i<N;i++){var pR=s+i;if(pR>=cStart&&pR<cEnd){var vR=hdArr[0][pR-cStart];inAcc+=vR*vR;}}
+      if(k<frameInRms.length)frameInRms[k]=Math.sqrt(inAcc/N);
       fft.forward(reM,imM);
       above=0;
       for(bb=0;bb<bins;bb++){
@@ -119,6 +124,7 @@ async function spectralDenoise(buffer,level,onProgress,createBuffer,isCancelled)
         g=gainArr[bb];
         gainArr[bb]=g+(target-g)*(target>g?cfg.attack:cfg.release);
       }
+      if(k<frameAbove.length)frameAbove[k]=above/bins;
       /* Broadband escape: speech is sparse, so >75% hot bins for 3 frames in a
          row means the noise model is stuck far too low (e.g. bad prime on
          wandering noise). Jump the model to the current frame to recover. */
@@ -142,6 +148,41 @@ async function spectralDenoise(buffer,level,onProgress,createBuffer,isCancelled)
     for(c=0;c<ch;c++){out[c].set(accArr[c].subarray(hop,hop+(cEnd-cStart)),cStart);tail[c].set(accArr[c].subarray(hop+(cEnd-cStart),hop+(cEnd-cStart)+hop));}
     prog(Math.min(99,Math.round(cEnd/len*100)),'Reducing noise on this device');
     await tick();
+  }
+  /* Speak-up guard. Gating removes noise bins, but it also shaves the quiet
+     parts of a voice (breaths, soft consonants) and its low body, which is
+     heard as "the voice got quieter". Measure the frames that clearly carry
+     sound before and after, then lift the whole file by that ratio (at most
+     +6 dB, peak-limited to avoid clipping) so the voice keeps the level it
+     had and only the noise went down. Files without speech dynamics (steady
+     hiss, a running engine) never take this path, so noise-only audio stays
+     fully suppressed. */
+  var rmsList=[],kk;
+  for(kk=0;kk<totalFrames;kk++)rmsList.push(frameInRms[kk]);
+  rmsList.sort(function(x,y){return x-y;});
+  var quietRms=rmsList[Math.floor(rmsList.length*0.2)]||0;
+  var loudRms=rmsList[Math.floor(rmsList.length*0.9)]||0;
+  var hasSpeechDynamics=loudRms>1e-5&&loudRms/Math.max(quietRms,1e-9)>=4;
+  if(hasSpeechDynamics){
+    var voicedIn=0,voicedOut=0,voicedN=0;
+    for(kk=0;kk<totalFrames;kk++){
+      if(frameAbove[kk]<0.2)continue;
+      var inR=frameInRms[kk];if(inR<1e-4)continue;
+      var vs=kk*hop,ve=Math.min(len,vs+hop);
+      if(ve<=vs)continue;
+      var outE=0;
+      for(c=0;c<ch;c++){var od=out[c],acc2=0;for(i=vs;i<ve;i++)acc2+=od[i]*od[i];outE+=acc2/(ve-vs);}
+      voicedIn+=inR*inR;voicedOut+=outE/ch;voicedN++;
+    }
+    if(voicedN>=3){
+      var makeup=Math.sqrt(voicedIn/voicedN)/Math.max(1e-6,Math.sqrt(voicedOut/voicedN));
+      if(makeup>1.02){
+        if(makeup>2)makeup=2;
+        var peak=0;
+        for(c=0;c<ch;c++){var gd=out[c];for(i=0;i<len;i++){gd[i]*=makeup;var av=gd[i]<0?-gd[i]:gd[i];if(av>peak)peak=av;}}
+        if(peak>0.99){var trim=0.99/peak;for(c=0;c<ch;c++){var td=out[c];for(i=0;i<len;i++)td[i]*=trim;}}
+      }
+    }
   }
   var result=createBuffer(ch,len,sr);
   for(c=0;c<ch;c++)result.copyToChannel(out[c],c);

@@ -448,3 +448,41 @@ test('2.42 inserted music starts where the user stopped, not seconds in',()=>{
   }
   assert.match(app, /const point=takeAudioInsertPoint\(\); if\(f\) addAudioFile\(f,point\.type,point\.at\)/, 'file dialog keeps the picked spot and type');
 });
+
+test('settings shows the app version and can check for updates there too', () => {
+  assert.match(html, /id="appVersion"/);
+  assert.match(html, /id="btnCheckUpdates"/);
+  assert.match(html, /id="updatesHeading"/);
+  assert.match(page, /function loadAppVersion\(\)/);
+  assert.match(page, /callHandler\('appVersion'\)/);
+  assert.match(page, /callHandler\('checkForUpdates'\)/);
+  assert.match(page, /loadAppVersion\(\);/);
+});
+
+test('noise reduction lowers the noise, never the voice', () => {
+  const chain = page.match(/const NR_CHAINS=\{[\s\S]*?\n  \};/);
+  assert.ok(chain, 'expected the noise-reduction chain table');
+  // A low threshold with no makeup gain is what made the voice quieter while
+  // the noise it left behind stayed audible.
+  for (const m of chain[0].matchAll(/threshold:(-?\d+)/g)) {
+    assert.ok(Number(m[1]) >= -10, `NR limiter threshold ${m[1]} dB would pull the voice down`);
+  }
+  assert.match(page, /safety limiter/);
+});
+
+test('completion notifications are on by default and asked for when an export starts', () => {
+  assert.match(page, /userPrefs\(\)\.notifications!==false/);
+  assert.match(page, /function ensureExportNotifications/);
+  assert.match(page, /ensureExportNotifications\(\);/);
+  assert.match(page, /a notification tells you when it is finished/);
+});
+
+test('an export keeps running when the app goes to the background', () => {
+  // Hiding the page used to cancel the export outright, so leaving the app
+  // killed the job and no completion notification could ever arrive.
+  assert.doesNotMatch(page, /document\.addEventListener\('visibilitychange', visibility\)/);
+  assert.doesNotMatch(page, /if \(document\.hidden\) cancelExport\(\);/);
+  assert.match(page, /const scheduleFrame = \(\) =>/);
+  assert.match(page, /bgFrameTimer = setTimeout\(frame, 33\)/);
+  assert.match(page, /never cancels a hidden export/);
+});

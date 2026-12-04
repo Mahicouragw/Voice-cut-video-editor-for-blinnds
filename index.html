@@ -592,7 +592,7 @@
           <label for="settingCaptionBurn" style="display:flex; gap:8px; align-items:center;"><input type="checkbox" id="settingCaptionBurn" checked> Include captions in exported video</label>
         </div>
         <div style="display:flex; align-items:center; gap:8px;">
-          <label for="settingNotifications" style="display:flex; gap:8px; align-items:center;"><input type="checkbox" id="settingNotifications"> Completion notifications (when the app is in the background)</label>
+          <label for="settingNotifications" style="display:flex; gap:8px; align-items:center;"><input type="checkbox" id="settingNotifications" checked> Completion notifications for finished exports and jobs</label>
         </div>
       </div>
       <div class="divider"></div>
@@ -609,6 +609,13 @@
     <div class="card" role="region" aria-labelledby="termsHeading">
       <h2 id="termsHeading">Terms of Use</h2>
       <p>VoiceCut Studio is provided for personal video editing. You are responsible for the content you edit and share: only edit media you own or have permission to use. Cloud AI features are rate-limited per device to keep the shared service fair; excessive automated use may be blocked. No warranty is given; review AI captions and enhanced audio before publishing.</p>
+    </div>
+
+    <div class="card" role="region" aria-labelledby="updatesHeading">
+      <h2 id="updatesHeading">APP VERSION AND UPDATES</h2>
+      <p>Your app version: <strong id="appVersion">checking…</strong></p>
+      <p id="updateStatus" role="status" style="font-size:14px; color:var(--text2)">Press Check for updates to see whether a newer version is available.</p>
+      <button id="btnCheckUpdates" aria-label="Check for updates, button. Asks the update server whether a newer version is available">Check for updates</button>
     </div>
 
     <div class="card" role="region" aria-labelledby="aboutHeading">

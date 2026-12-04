@@ -110,6 +110,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   // "Install unknown apps" permission resumes when the user comes back.
   bool _updateChecked = false;
   UpdateInfo? _pendingInstall;
+  // An available update found at launch is shown as a reachable banner under
+  // the app bar, never as a modal dialog: a dialog opened before the page is
+  // in the accessibility tree left TalkBack able to reach only the two app bar
+  // buttons and nothing else.
+  UpdateInfo? _availableUpdate;
   Timer? _loadWatchdog;
 
   @override
@@ -159,9 +164,40 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       if (!auto) _announceUpdate('VoiceCut is up to date.');
       return;
     }
+    if (auto && !info.forceUpdate) {
+      // Never put a dialog between the user and the editor at launch. The
+      // banner is native, so TalkBack walks straight into it.
+      setState(() => _availableUpdate = info);
+      _announceUpdate('Version ${info.versionName} is available. Use the Update button at the top of the screen, or Check for updates in Settings.');
+      return;
+    }
     _announceUpdate('Version ${info.versionName} is available. ${info.changelog}');
     await _showUpdateDialog(info);
   }
+
+  Widget _updateBanner(UpdateInfo info) => Material(
+    color: const Color(0xFF1B3A5C),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Row(children: [
+        Expanded(child: Text('Version ${info.versionName} is available.', style: const TextStyle(fontSize: 15))),
+        TextButton(
+          onPressed: () => setState(() => _availableUpdate = null),
+          child: const Text('Later'),
+        ),
+        const SizedBox(width: 8),
+        FilledButton(
+          onPressed: () {
+            final pending = _availableUpdate;
+            if (pending == null) return;
+            setState(() => _availableUpdate = null);
+            _startUpdate(pending);
+          },
+          child: const Text('Update'),
+        ),
+      ]),
+    ),
+  );
 
   Future<void> _showUpdateDialog(UpdateInfo info) async {
     final choice = await showDialog<String>(
@@ -367,7 +403,9 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         ),
       ],
     ),
-    body: SafeArea(child: Stack(children: [
+    body: SafeArea(child: Column(children: [
+      if (_availableUpdate != null) _updateBanner(_availableUpdate!),
+      Expanded(child: Stack(children: [
       InAppWebView(
         initialUrlRequest: URLRequest(url: WebUri(siteUrl)),
         initialSettings: InAppWebViewSettings(
@@ -480,6 +518,23 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             final android = notificationsPlugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
             return await android?.requestNotificationsPermission() ?? false;
           });
+          // Settings on the page shows the installed version and can run the
+          // same checked update flow as the toolbar button.
+          controller.addJavaScriptHandler(handlerName: 'appVersion', callback: (args) async {
+            final url = await controller.getUrl();
+            if (url?.origin != siteOrigin) throw StateError('Invalid version request');
+            final name = await UpdateService.installedVersionName();
+            final code = await UpdateService.installedVersionCode();
+            return name.isEmpty ? '' : '$name (build $code)';
+          });
+          controller.addJavaScriptHandler(handlerName: 'checkForUpdates', callback: (args) async {
+            final url = await controller.getUrl();
+            if (url?.origin != siteOrigin) throw StateError('Invalid update request');
+            final info = await UpdateService.checkForUpdate();
+            if (info == null) return 'VoiceCut is up to date.';
+            if (mounted) await _showUpdateDialog(info);
+            return 'Version ${info.versionName} is available. ${info.changelog}';
+          });
           controller.addJavaScriptHandler(handlerName: 'showNotification', callback: (args) async {
             final url = await controller.getUrl();
             if (url?.origin != siteOrigin || args.length != 2 || args[0] is! String || args[1] is! String) throw StateError('Invalid notification request');
@@ -539,10 +594,15 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         },
       ),
       if (loading) const Center(child: CircularProgressIndicator(semanticsLabel: 'Loading editor')),
-      if (error != null) Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Padding(padding: const EdgeInsets.all(16), child: Text(error!, textAlign: TextAlign.center)),
+      if (error != null) Center(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Semantics(liveRegion: true, child: Padding(padding: const EdgeInsets.all(16), child: Text(error!, textAlign: TextAlign.center))),
         ElevatedButton(onPressed: retry, child: const Text('Retry')),
-      ])),
+        // The page failed, so the web Settings screen is unreachable: keep the
+        // same recovery actions here as native, reachable buttons.
+        TextButton(onPressed: () => _checkForUpdates(), child: const Text('Check for updates')),
+        TextButton(onPressed: () => UpdateService.openInBrowser(siteUrl), child: const Text('Open in browser')),
+      ]))),
+    ])),
     ])),
   );
 }
