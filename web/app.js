@@ -2899,6 +2899,7 @@
         if (directAvailable) {
           try { await doExportWebCodecs(); return; }
           catch (e) {
+            try { window.VoiceCutDebug = window.VoiceCutDebug || {}; window.VoiceCutDebug.lastFailover = String((e && e.message) || e); console.warn('[VoiceCut export] direct file failed:', e); } catch (err) {}
             try { exportCleanup?.(); } catch (err) {}
             isExporting = false; lockExportControls(false);
             $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
