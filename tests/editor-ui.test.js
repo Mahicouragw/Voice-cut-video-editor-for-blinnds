@@ -281,14 +281,21 @@ test('export pumps fail loudly on teleporting playheads', () => {
   const hits = page.match(/Video playback jumped during export\. Please try again\./g) || [];
   assert.equal(hits.length, 2, 'both export pumps must guard playhead continuity, got ' + hits.length);
   const resets = page.match(/lastCt = null;/g) || [];
-  assert.equal(resets.length, 4, 'continuity tracking must reset after every export seek, got ' + resets.length);
+  assert.equal(resets.length, 5, 'continuity tracking must reset after every export seek and hold, got ' + resets.length);
 });
 
-test('2.37 direct-path audio stamps are content-derived with stall telemetry',()=>{
+test('export sound is captured on the audio thread and stamped by content time',()=>{
   const src = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
-  assert.equal((src.match(/audioBlockTimestamp\(audioBaseUs/g)||[]).length,3,'both audio encode sites and the dropout silence pad stamp from content time');
-  assert.match(src,/audioStallEvents\+\+/,'quantum gaps over 50ms are counted');
-  assert.match(src,/stallEvents=/,'stall count is logged for bug reports');
+  assert.match(src,/const EXPORT_TAP_SOURCE = `/,'the worklet source is inline, so no extra fetch is needed');
+  assert.match(src,/registerProcessor\('voicecut-export-tap'/,'the tap registers itself on the audio thread');
+  assert.match(src,/await audioContext\.audioWorklet\.addModule\(url\)/,'the tap is loaded into the audio context');
+  assert.match(src,/tap\.port\.onmessage/,'whole blocks are handed to the page');
+  assert.match(src,/node\.connect\(mute\)\.connect\(audioContext\.destination\)/,'a silent path keeps the graph rendering');
+  assert.doesNotMatch(src,/new MediaStreamTrackProcessor/,'reading sound on the main thread is what dropped it');
+  assert.doesNotMatch(src,/exportAudioPadSeconds/,'no silence is invented for missing time');
+  assert.equal((src.match(/audioBlockTimestamp\(audioBaseUs/g)||[]).length,2,'both encode sites stamp from content time');
+  assert.match(src,/VoiceCutCore\.audioCatchUpAction/,'the picture waits for lost sound');
+  assert.match(src,/missingSec/,'missing sound is measured instead of silently padded');
 });
 
 test('export cuts never stop the song that runs across them',()=>{
@@ -297,7 +304,7 @@ test('export cuts never stop the song that runs across them',()=>{
   assert.match(src,/const holdingOverlays = previewCutHold \|\| exportCutHold;/,'one hold covers both modes');
   assert.equal((src.match(/exportCutHold = true;/g)||[]).length,2,'direct and recording pumps both hold at a cut');
   assert.equal((src.match(/exportCutHold = true;/g)||[]).length,2,'no cut starts a hold twice in one place');
-  assert.match(src,/exportCutHold = false;\n\s+clockStart/,'the hold is released once the video plays again');
+  assert.match(src,/exportCutHold = false;\s+cuttingAway = false;\s+clockStart/,'the hold is released once the video plays again');
   assert.equal((src.match(/clearInterval\(audioTick\);\n\s+exportCutHold = false;/g)||[]).length,2,'cleanup drops the hold in both paths');
   // The song, voice-over and effects keep playing through the seek; only the
   // video element pauses. Pausing the overlays recorded a silence hole.
@@ -429,7 +436,7 @@ test('cut boundaries use 60fps preview jump monitor, de-click micro-fades, and c
   assert.match(app, /function stepPreviewCutMonitor/, '60fps cut monitor prevents cut-region audio leakage');
   assert.match(app, /function keptClipAudioTime/, 'overlay clips map continuously across deleted video gaps');
   assert.match(app, /applyCutMicroFade/, 'WebCodecs export applies 12ms micro-fades across cuts');
-  assert.match(app, /try \{ q0\?\.close\(\); \}/, 'initial paused audio quantum dropped so zero leading silence is added');
+  assert.match(app, /if \(!clockStarted\) \{ clockStarted = true; clockStart\(project\.playbackSpeed\); \}/, 'the clock starts with real sound, so no leading silence is written');
 });
 test('2.42 inserted music starts where the user stopped, not seconds in',()=>{
   const app = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
@@ -485,4 +492,58 @@ test('an export keeps running when the app goes to the background', () => {
   assert.match(page, /const scheduleFrame = \(\) =>/);
   assert.match(page, /bgFrameTimer = setTimeout\(frame, 33\)/);
   assert.match(page, /never cancels a hidden export/);
+});
+
+test('a native foreground service keeps the export alive while another app is open', () => {
+  // A JavaScript timer is not a guarantee: Android may freeze a hidden
+  // WebView. The export therefore holds a mediaProcessing foreground service
+  // and a partial wake lock for as long as it runs.
+  const manifest = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/AndroidManifest.xml'), 'utf8');
+  const service = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/ExportService.kt'), 'utf8');
+  const activity = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/MainActivity.kt'), 'utf8');
+  const main = fs.readFileSync(path.join(root, 'flutter_app/lib/main.dart'), 'utf8');
+  assert.match(manifest, /android\.permission\.FOREGROUND_SERVICE/);
+  assert.match(manifest, /android\.permission\.FOREGROUND_SERVICE_MEDIA_PROCESSING/);
+  assert.match(manifest, /android\.permission\.WAKE_LOCK/);
+  assert.match(manifest, /android:name="\.ExportService"/);
+  assert.match(manifest, /android:foregroundServiceType="mediaProcessing"/);
+  assert.match(manifest, /android:exported="false"/);
+  assert.match(service, /PARTIAL_WAKE_LOCK/, 'a wake lock keeps the CPU working with the screen off');
+  assert.match(service, /startForeground\(/, 'the service must show its ongoing notification');
+  assert.match(service, /setSilent\(true\)/, 'the export notification never talks over TalkBack');
+  assert.match(service, /IMPORTANCE_LOW/, 'the service notification is quiet');
+  assert.match(activity, /startForegroundService/, 'the service is started from the Export button');
+  assert.match(activity, /stopService/, 'and stopped when the job ends');
+  assert.match(main, /exportServiceStart/);
+  assert.match(main, /exportServiceStop/);
+  assert.match(main, /voicecut\/export/);
+  assert.match(page, /startExportBackgroundJob\(\);/, 'every export path starts the service');
+  assert.equal((page.match(/stopExportBackgroundJob\(\);/g) || []).length, 2, 'both export paths release it');
+});
+
+test('an export proves its own sound instead of saving a file with holes in it', () => {
+  // Missing sound used to be invisible: it was padded with silence and the
+  // export still said it was complete. Now it is counted, reported, and a
+  // capture that never recovers fails the export honestly.
+  assert.match(page, /The sound stopped coming back, so the export was stopped instead of saving a file with missing sound/);
+  assert.match(page, /This video\\u2019s sound never started/);
+  assert.match(page, /const audioDiagnostics = \(\) => \{/);
+  for (const field of ['expectedSec', 'capturedSec', 'missingSec', 'audioBlocks', 'capturedFrames', 'audioHoldSec', 'audioHoldCount', 'videoFrames', 'driftUs', 'finalDuration', 'audioContext', 'audioTrack']) {
+    assert.match(page, new RegExp('\\b' + field + ':'), 'diagnostics record ' + field);
+  }
+  assert.match(page, /window\.VoiceCutDebug\.lastExport\.diag = info/, 'the report survives for a bug report');
+  assert.match(page, /\[VoiceCut export audio\] ' \+ JSON\.stringify\(info\)/);
+  assert.match(page, /document\.addEventListener\('visibilitychange', noteExportLifecycle\)/, 'lifecycle transitions are counted');
+  assert.match(page, /diag\.lifecycle\.hidden|lifecycle: \{ hidden: 0, visible: 0 \}/, 'background time is part of the report');
+  assert.match(page, /Waiting for the sound so the export stays in time\./, 'TalkBack hears that the export is waiting rather than failing');
+  assert.match(page, /a sound block could not be encoded/, 'an encode failure is reported, not swallowed');
+  assert.match(page, /the audio thread tap is unavailable/, 'a tap that cannot start is reported');
+});
+
+test('ducking off never touches the configured original and music levels', () => {
+  const core = require('../web/core');
+  assert.equal(core.duckedGain(20, 40, true, false), 0.2, 'music stays at 20% with ducking off, even while someone speaks');
+  assert.equal(core.duckedGain(100, 40, true, false), 1, 'the original track stays at 100%');
+  assert.equal(core.duckedGain(20, 40, true, true).toFixed(2), '0.12', 'ducking only happens when it is on');
+  assert.equal(core.duckedGain(20, 0, true, true), 0.2, 'a zero duck level changes nothing');
 });

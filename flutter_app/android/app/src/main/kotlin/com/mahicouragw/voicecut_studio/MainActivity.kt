@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -12,9 +13,21 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val updaterChannel = "voicecut/updater"
+    private val exportChannel = "voicecut/export"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // The page starts this when the user presses Export and stops it when
+        // the file is ready, cancelled or failed. Without it Android may freeze
+        // the hidden WebView and its audio graph mid-export.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, exportChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> result.success(startExportService())
+                    "stop" -> result.success(stopExportService())
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, updaterChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -37,6 +50,25 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun startExportService(): Boolean = try {
+        val intent = Intent(this, ExportService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(this, intent)
+        } else {
+            startService(intent)
+        }
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun stopExportService(): Boolean = try {
+        stopService(Intent(this, ExportService::class.java))
+        true
+    } catch (e: Exception) {
+        false
     }
 
     private fun installedVersionName(): String = try {

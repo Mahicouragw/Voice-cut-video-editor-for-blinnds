@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -18,6 +19,11 @@ const siteUrl = 'https://mahicouragw.github.io/Voice-cut-video-editor-for-blinnd
 const siteOrigin = 'https://mahicouragw.github.io';
 
 final FlutterLocalNotificationsPlugin notificationsPlugin = FlutterLocalNotificationsPlugin();
+
+// Export jobs run in a native foreground service so Android keeps the page and
+// its audio graph working while the user reads notifications or uses another
+// app. Started on Export, stopped when the job ends.
+const MethodChannel exportChannel = MethodChannel('voicecut/export');
 
 // One channel for every finished job. The sound is the device's own recorded
 // notification ringtone, so it plays offline and is never a synthesised tone.
@@ -450,6 +456,28 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               rethrow;
             }
             return true;
+          });
+          controller.addJavaScriptHandler(handlerName: 'exportServiceStart', callback: (args) async {
+            // Only our own page may ask for the service, so a stray frame cannot
+            // keep the app in the foreground on its own.
+            final url = await controller.getUrl();
+            if (url?.origin != siteOrigin) throw StateError('Invalid export service request');
+            try {
+              return await exportChannel.invokeMethod<bool>('start') ?? false;
+            } catch (_) {
+              // The website still exports without it; it just cannot promise
+              // the background part. Never fail the export over this.
+              return false;
+            }
+          });
+          controller.addJavaScriptHandler(handlerName: 'exportServiceStop', callback: (args) async {
+            final url = await controller.getUrl();
+            if (url?.origin != siteOrigin) throw StateError('Invalid export service request');
+            try {
+              return await exportChannel.invokeMethod<bool>('stop') ?? false;
+            } catch (_) {
+              return false;
+            }
           });
           controller.addJavaScriptHandler(handlerName: 'shareExport', callback: (args) async {
             final url = await controller.getUrl();
