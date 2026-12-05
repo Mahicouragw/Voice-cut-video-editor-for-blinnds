@@ -2274,13 +2274,21 @@ class VoiceCutExportTap extends AudioWorkletProcessor {
 }
 registerProcessor('voicecut-export-tap', VoiceCutExportTap);
 `;
+  // A processor name can only be registered once per audio context, so the
+  // module is added on the first export and reused by every later one. (A
+  // second addModule would throw and turn the next export into a fallback.)
+  let exportTapContext = null, exportTapModuleReady = false;
   async function createExportAudioTap() {
     ensureAudioContext();
     if (!audioContext.audioWorklet || typeof AudioWorkletNode === 'undefined') return null;
-    const url = URL.createObjectURL(new Blob([EXPORT_TAP_SOURCE], { type: 'application/javascript' }));
+    if (exportTapContext !== audioContext) { exportTapContext = audioContext; exportTapModuleReady = false; }
+    const url = exportTapModuleReady ? null : URL.createObjectURL(new Blob([EXPORT_TAP_SOURCE], { type: 'application/javascript' }));
     let node = null, mute = null;
     try {
-      await audioContext.audioWorklet.addModule(url);
+      if (!exportTapModuleReady) {
+        await audioContext.audioWorklet.addModule(url);
+        exportTapModuleReady = true;
+      }
       node = new AudioWorkletNode(audioContext, 'voicecut-export-tap', {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
         channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers',
@@ -2298,7 +2306,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       console.warn('VoiceCut export: the audio thread tap is unavailable.', e);
       return null;
     } finally {
-      URL.revokeObjectURL(url);
+      if (url) URL.revokeObjectURL(url);
     }
   }
   function ensureOriginalGraph() {

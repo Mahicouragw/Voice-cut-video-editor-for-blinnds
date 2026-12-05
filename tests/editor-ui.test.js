@@ -291,6 +291,7 @@ test('export sound is captured on the audio thread and stamped by content time',
   assert.match(src,/await audioContext\.audioWorklet\.addModule\(url\)/,'the tap is loaded into the audio context');
   assert.match(src,/tap\.node\.port\.onmessage/,'whole blocks are handed to the page');
   assert.match(src,/node\.port\.start\(\)/,'the port is started up front, so no early block is missed');
+  assert.match(src,/if \(!exportTapModuleReady\) \{/,'the worklet is registered once per context; a second addModule would throw');
   assert.match(src,/node\.connect\(mute\)\.connect\(audioContext\.destination\)/,'a silent path keeps the graph rendering');
   assert.doesNotMatch(src,/new MediaStreamTrackProcessor/,'reading sound on the main thread is what dropped it');
   assert.doesNotMatch(src,/exportAudioPadSeconds/,'no silence is invented for missing time');
