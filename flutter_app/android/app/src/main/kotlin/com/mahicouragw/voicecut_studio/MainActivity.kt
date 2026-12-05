@@ -4,6 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -14,6 +17,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private val updaterChannel = "voicecut/updater"
     private val exportChannel = "voicecut/export"
+    private val a11yChannel = "voicecut/a11y"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -25,6 +29,17 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "start" -> result.success(startExportService())
                     "stop" -> result.success(stopExportService())
+                    else -> result.notImplemented()
+                }
+            }
+        // Flutter's own toolbar is a native accessibility region, so TalkBack
+        // can stay on it instead of entering the page. Only the platform can
+        // give the WebView view accessibility focus, which is what moves the
+        // reading cursor into the editor content.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, a11yChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "focusContent" -> result.success(focusWebContent())
                     else -> result.notImplemented()
                 }
             }
@@ -50,6 +65,31 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    // MethodChannel handlers run on the Android main thread, so the focus move
+    // can report its real result instead of assuming it worked.
+    private fun focusWebContent(): Boolean {
+        val webView = findWebView(window?.decorView as? ViewGroup) ?: return false
+        webView.requestFocus()
+        // TalkBack tracks accessibility focus separately from input focus, so
+        // both are requested (API 16+).
+        webView.performAccessibilityAction(
+            AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
+            null
+        )
+        return true
+    }
+
+    private fun findWebView(group: ViewGroup?): WebView? {
+        if (group == null) return null
+        for (index in 0 until group.childCount) {
+            when (val child = group.getChildAt(index)) {
+                is WebView -> return child
+                is ViewGroup -> findWebView(child)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun startExportService(): Boolean = try {
