@@ -1,7 +1,7 @@
 name: voicecut_studio
 description: Accessible video editor with browser-based media processing.
 publish_to: none
-version: 2.43.3+26
+version: 2.43.4+27
 environment:
   sdk: '>=3.5.0 <4.0.0'
 dependencies:
