@@ -496,6 +496,180 @@ test('an export keeps running when the app goes to the background', () => {
   assert.match(page, /never cancels a hidden export/);
 });
 
+test('export deadlines measure visible time only, so leaving the app cannot cancel them', () => {
+  // The 12s "sound never started" deadline, the 25s audio-hold deadline and
+  // the recorder stall deadline all used wall-clock time. A hidden page's
+  // timers freeze but wall clock keeps counting, so a healthy background
+  // export used to fail before the user ever came back. All three now run on
+  // the visible clock (exportVisibleNow), which only advances while the page
+  // can run.
+  assert.match(page, /let exportHiddenSince = 0/);
+  assert.match(page, /let exportHiddenMs = 0/);
+  assert.match(page, /function exportVisibleNow/);
+  assert.match(page, /function resetExportVisibleClock/);
+  assert.match(page, /resetExportVisibleClock\(\)/);
+  assert.match(page, /pumpStartWall = exportVisibleNow\(\)/);
+  assert.match(page, /exportVisibleNow\(\) - pumpStartWall > 12000/);
+  assert.match(page, /holdStartedVisible = exportVisibleNow\(\)/);
+  assert.match(page, /exportVisibleNow\(\) - holdStartedVisible > 25000/);
+  assert.match(page, /lastChunkVisibleAt = exportVisibleNow\(\)/);
+  assert.match(page, /exportVisibleNow\(\) - lastChunkVisibleAt > 8000/);
+});
+
+test('export watchdog budget counts visible time, never wall-clock hidden time', () => {
+  // The overall watchdog deadline must also pause while hidden: otherwise
+  // leaving the app for a long export makes the watchdog fire on return.
+  assert.match(page, /const armedVisible = exportVisibleNow\(\)/);
+  assert.match(page, /exportVisibleNow\(\) - armedVisible < budgetMs/);
+});
+
+test('export progress only touches the page when the percent actually changes', () => {
+  // reportProgress ran every frame and rewrote width, aria-valuenow and the
+  // text node each time. That churns the accessibility tree TalkBack is
+  // walking (reading buttons flickers) and steals frames from the pump
+  // (exported picture shows flicker). The integer percent is the only thing
+  // anyone sees or hears, so a changed percent is the only write.
+  assert.match(page, /let lastPercent = -1/);
+  assert.match(page, /if \(percent === lastPercent\) return;/);
+  assert.match(page, /lastPercent = percent;/);
+});
+
+test('export returns kick the pump at once instead of waiting on a throttled timer', () => {
+  // Background timers can be throttled to a minute, so the user coming back
+  // to a stalled-looking export needs an immediate nudge.
+  assert.match(page, /let exportFrameKick = null;/);
+  assert.match(page, /exportFrameKick = scheduleFrame;/);
+  assert.match(page, /if\(exportFrameKick\) exportFrameKick\(\)/);
+});
+
+test('ducking off leaves music at its configured level and voice at 100%', () => {
+  const core = require('../web/core');
+  // Original voice: 100% with ducking off is untouched.
+  assert.equal(core.duckedGain(100, 40, true, false), 1, 'original voice stays at 100% with ducking off');
+  // Background music: 20% with ducking off stays at 20% even when voice is active.
+  assert.equal(core.duckedGain(20, 40, true, false), 0.2, 'music stays at 20% with ducking off, even while someone speaks');
+  // Music at 20% with no voice active is still 20%.
+  assert.equal(core.duckedGain(20, 40, false, false), 0.2, 'music stays at 20% with ducking off and no voice');
+  // Ducking on only dips when voice is actually active.
+  assert.equal(core.duckedGain(20, 40, true, true).toFixed(2), '0.12', 'ducking only dips when ducking is on and voice is active');
+  assert.equal(core.duckedGain(20, 40, false, true), 0.2, 'ducking on but no voice leaves music at 20%');
+});
+
+test('export gain ramps are not reissued unchanged, so the level cannot fluctuate', () => {
+  // syncAudioPlayback reissues cancelScheduledValues+setTargetAtTime on every
+  // call. During export an unchanged target keeps the ramp already running,
+  // so a stale ramp landing late cannot be heard as the level fluctuating.
+  assert.match(page, /node\.lastExportGain === undefined || Math\.abs\(node\.lastExportGain - finalVol\) > 0\.001/);
+  assert.match(page, /if \(audioEl\.playbackRate !== project\.playbackSpeed\) audioEl\.playbackRate = project\.playbackSpeed;/);
+  assert.match(page, /if \(video\.volume !== wantedVolume\) video\.volume = wantedVolume;/);
+});
+
+test('audio stamps derive from kept content, not encode wall-clock', () => {
+  const core = require('../web/core');
+  const sr = 48000, base = 1000000;
+  // Blocks stamped at encode time would all get near-identical stamps when the
+  // main thread is delayed; content-based stamps keep each block in its own
+  // slot so the muxer never writes zero-duration samples.
+  const steady = [0, 1, 2, 3, 4].map(i =>
+    core.audioBlockTimestamp(base, i * 1024, sr, i ? core.audioBlockTimestamp(base, (i - 1) * 1024, sr, i > 1 ? core.audioBlockTimestamp(base, (i - 2) * 1024, sr, -1) : -1) : -1));
+  for (let i = 1; i < steady.length; i++) {
+    const gap = steady[i] - steady[i - 1];
+    assert.ok(gap > 20000 && gap < 23000, 'block gap ' + gap + 'us stays one block wide');
+  }
+  const burst = core.audioBlockTimestamp(base, 5 * 1024, sr, steady[4]);
+  assert.ok(burst - steady[4] >= 21333 && burst - steady[4] <= 21334,
+    'a burst-encoded block keeps its content slot, never the encode instant');
+});
+
+test('audio capture deficit is measured and held sound is not padded with silence', () => {
+  const core = require('../web/core');
+  // Sound in step is no deficit; a shortfall is measured; sound ahead is not.
+  assert.equal(core.audioCaptureDeficitSec(10, 10), 0);
+  assert.equal(+core.audioCaptureDeficitSec(10, 9.9).toFixed(3), 0.1);
+  assert.equal(core.audioCaptureDeficitSec(5, 9), 0);
+  assert.equal(core.audioCaptureDeficitSec(NaN, 1), 0);
+  // Below the hold line the export keeps going; past it the picture waits
+  // instead of inventing silence for the missing time.
+  assert.equal(core.audioCatchUpAction(0, false), 'ok');
+  assert.equal(core.audioCatchUpAction(0.2, false), 'ok');
+  assert.equal(core.audioCatchUpAction(0.31, false), 'hold');
+  assert.equal(core.audioCatchUpAction(40, false), 'hold', 'a whole background gap holds instead of dumping silence');
+  assert.equal(core.audioCatchUpAction(0.9, true), 'hold');
+  assert.equal(core.audioCatchUpAction(0.12, true), 'resume');
+  assert.equal(core.audioCatchUpAction(0, true), 'resume');
+});
+
+test('deleted video ranges keep continuous music without jumping', () => {
+  const core = require('../web/core');
+  // A song plays continuously across a deleted range: kept-timeline seconds
+  // map straight onto clip audio time, so the clip never restarts part-way.
+  const project = {
+    duration: 100,
+    trimStart: 0,
+    trimEnd: 0,
+    clips: [{ id: 'm1', type: 'music', startTime: 10, duration: 60, trimStart: 0, trimEnd: 0, muted: false, url: 'song.mp3' }],
+    segments: [{ start: 0, end: 40 }, { start: 60, end: 100 }],
+    speedRanges: [],
+  };
+  const ranges = core.ranges(project);
+  const speeds = core.speedRangesOf(project);
+  // Before the deleted chunk, kept time maps 1:1 to player time.
+  assert.equal(core.keptPositionAt(ranges, 20, speeds), 20);
+  // Inside the deleted chunk (40-60), kept position stays at 40: no kept
+  // content elapses while the picture holds across the cut.
+  assert.equal(core.keptPositionAt(ranges, 45, speeds), 40);
+  // After the chunk, kept time resumes: player time 65 = kept time 45.
+  assert.equal(core.keptPositionAt(ranges, 65, speeds), 45);
+  // The clip audio time maps through keptClipAudioTime so the song keeps
+  // playing across the gap instead of restarting part-way through.
+  const offsetBefore = core.keptPositionAt(ranges, 20, speeds) - 10;
+  const offsetAfter = core.keptPositionAt(ranges, 65, speeds) - 10;
+  assert.equal(offsetBefore, 10);
+  assert.equal(offsetAfter, 35);
+});
+
+test('export cancellation is honoured by both engines and leaves no partial file', () => {
+  // Cancel button and watchdog both set exportCancelled; cleanup stops the
+  // recorder/encoder and reports cancellation instead of a partial file.
+  assert.match(page, /exportCancelled = true/);
+  assert.match(page, /Export cancelled\. No partial file saved/);
+  assert.match(page, /cancelExport\(\)/);
+  assert.equal((page.match(/exportCleanup\?\.\(\)/g) || []).length >= 2, true, 'cleanup runs on both cancel and completion');
+});
+
+test('completion notification is posted when the export finishes', () => {
+  assert.match(page, /notifyComplete\('Export complete'/);
+  assert.match(page, /Your video export is ready/);
+  assert.match(page, /ensureExportNotifications\(\)/);
+  assert.match(page, /startExportBackgroundJob\(\);/);
+});
+
+test('lifecycle transitions are counted for background/foreground diagnosis', () => {
+  assert.match(page, /document\.addEventListener\('visibilitychange', noteExportLifecycle\)/);
+  assert.match(page, /life\.visible\+\+/);
+  assert.match(page, /diag\.lifecycle/);
+});
+
+test('export failure is reported honestly instead of a misleading complete file', () => {
+  // A file that came out short is not handed over: the export falls back or
+  // fails loudly, never claiming completion with an incomplete file.
+  assert.match(page, /cameOutShort/);
+  assert.match(page, /That recording came out short/);
+  assert.match(page, /Export failed: the recording came out too short/);
+  assert.match(page, /direct file must prove itself measurable/);
+  assert.match(page, /fall back to the recording path instead of handing it over/);
+});
+
+test('export duration is verified against the measured file length', () => {
+  const core = require('../web/core');
+  // A file half the expected length is short; exact length is fine.
+  assert.equal(core.exportLooksShort(49, 100), true, 'half the expected duration is short');
+  assert.equal(core.exportLooksShort(100, 100), false, 'exact length is not short');
+  assert.equal(core.exportLooksShort(95, 100), false, 'within tolerance is not short');
+  assert.equal(core.exportLooksShort(NaN, 100), false, 'unmeasurable is not treated as short here');
+  assert.equal(core.exportLooksShort(1, 5), true, 'a tiny expected length needs near-exact match');
+});
+
 test('a native foreground service keeps the export alive while another app is open', () => {
   // A JavaScript timer is not a guarantee: Android may freeze a hidden
   // WebView. The export therefore holds a mediaProcessing foreground service

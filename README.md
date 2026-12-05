@@ -1,4 +1,4 @@
-# VoiceCut Studio 2.43.4 — Accessible editor, camera capture, reload, captions and media trimming
+# VoiceCut Studio 2.43.5 — Accessible editor, camera capture, reload, captions and media trimming
 
 An accessible-first browser video editor, packaged Android WebView app, and private Node/FFmpeg backend.
 
@@ -7,7 +7,7 @@ An accessible-first browser video editor, packaged Android WebView app, and priv
 The earlier manual alternative remains in [AI_UPDATE_START_HERE.md](AI_UPDATE_START_HERE.md). For precise key creation/paste instructions, read [docs/API_KEYS_GUIDE.md](docs/API_KEYS_GUIDE.md).
 
 ## What is new
-- **Android APK 2.43.4 (version code 27):** the toolbar has a **Close** button that moves TalkBack from the Reload and Check for updates buttons straight into the editor content, and **Show toolbar** brings the bar back; exports keep their sound while the screen is off or the app is in the background — audio is captured on the audio thread, the export waits for the real sound instead of padding silence, and an Android foreground service keeps the job alive. Also includes camera video capture, microphone recording, opt-in completion notifications, an accessible reload action that saves and restores the open project, and the editor loaded from the live website.
+- **Android APK 2.43.5 (version code 28):** the toolbar has a **Close** button that moves TalkBack from the Reload and Check for updates buttons straight into the editor content, and **Show toolbar** brings the bar back; exports keep running when you leave the app — export deadlines measure only visible time, so switching away during a long export no longer cancels it, and coming back kicks the pump at once. Export progress no longer rewrites the progress bar every frame, so TalkBack can read other buttons without flicker, and exported sound stays level instead of fluctuating. Audio is captured on the audio thread, the export waits for the real sound instead of padding silence, and an Android foreground service keeps the job alive. Also includes camera video capture, microphone recording, opt-in completion notifications, an accessible reload action that saves and restores the open project, and the editor loaded from the live website.
 - **Camera capture:** Record Video uses the device camera and microphone only after the user taps Start. The recording can be previewed, discarded, or loaded as the project's source video.
 - **Editing:** video trim/split/marked-range edits, audio clip trimming and track controls, automatic captions with review and SRT/VTT export, and local video export.
 - **Simple shell:** HOME, LIBRARY and SETTINGS navigation. The editor opens only after a project is uploaded or opened; a direct editor link with no project shows a friendly “No project is open” view.
@@ -22,7 +22,7 @@ Cloud features require your own provider accounts and may cost money. No paid ac
 ## Android permissions and APK
 The manifest declares internet, camera, microphone, and Android 13+ notification permission. Camera and microphone permission prompts appear only after the user taps **Record Video**; microphone permission for voice-over recording is still requested only when recording. Notifications are requested only when enabling completion alerts. Camera hardware is optional, and files are selected through Android's system picker, so the app does not request broad storage/photo-library access or unrelated game permissions.
 
-The Android app version is `2.43.4+27`. Use the **Android test APK and optional signed AAB** GitHub Actions workflow to build the debug APK; see [the Android build guide](docs/PLAY_STORE_GUIDE.md). Debug APKs are for testing/distribution outside Play, not a Play Store release. The APK loads the live website, so it needs internet; website updates apply to installed apps after the Pages deployment, without reinstalling.
+The Android app version is `2.43.5+28`. Use the **Android test APK and optional signed AAB** GitHub Actions workflow to build the debug APK; see [the Android build guide](docs/PLAY_STORE_GUIDE.md). Debug APKs are for testing/distribution outside Play, not a Play Store release. The APK loads the live website, so it needs internet; website updates apply to installed apps after the Pages deployment, without reinstalling.
 
 ## Source layout
 - `index.html`: semantic interface and accessible forms.
