@@ -60,6 +60,25 @@
   // that jump instead of being paused and restarted (which recorded a hole of
   // silence at every cut).
   let exportCutHold = false;
+  // Export deadlines measure only the time the page could actually run.
+  // Leaving the app freezes a hidden page's timers and animation frames (the
+  // foreground service keeps the process alive, but Chromium still throttles
+  // a hidden WebView), so a wall-clock deadline that keeps counting while
+  // hidden kills a healthy export: the user comes back to "Export cancelled"
+  // even though nothing went wrong. Hidden time is accumulated here and
+  // subtracted, so a background export pauses its deadlines and carries on
+  // when the user returns instead of being cancelled by a clock it could
+  // not beat.
+  let exportHiddenSince = 0; // performance.now() when the page went hidden, 0 while visible
+  let exportHiddenMs = 0; // hidden milliseconds accumulated during the current export
+  let exportFrameKick = null; // running export's frame scheduler, kicked when the page returns
+  function exportVisibleNow(now = performance.now()) {
+    return now - exportHiddenMs - (exportHiddenSince ? now - exportHiddenSince : 0);
+  }
+  function resetExportVisibleClock() {
+    exportHiddenMs = 0;
+    exportHiddenSince = document.hidden ? performance.now() : 0;
+  }
 
   const video = $('#mainVideo');
   const exportCanvas = $('#exportCanvas');
@@ -284,9 +303,16 @@
     const raw=VoiceCutCaptions.active(project.captions,video.currentTime);
     const text=raw?raw.split('\n').map(l=>VoiceCutCaptions.wrapCueText(l)).join('\n'):'';
     const overlay=$('#captionOverlay');
-    overlay.textContent=text;overlay.hidden=!text||!project.captionSettings?.preview;
+    // timeupdate fires about four times a second, all through an export.
+    // Replacing identical text every time churns the accessibility tree for
+    // no visible change, so only a real caption change writes to the page.
+    if (overlay.textContent !== text) overlay.textContent = text;
+    const overlayHidden = !text || !project.captionSettings?.preview;
+    if (overlay.hidden !== overlayHidden) overlay.hidden = overlayHidden;
     // Not a live region: screen-reader users choose when to hear changing captions.
-    $('#currentCaption').textContent='Current caption: '+(raw?raw.replace(/\n+/g,' '):'none');
+    const capEl = $('#currentCaption');
+    const capText = 'Current caption: ' + (raw ? raw.replace(/\n+/g, ' ') : 'none');
+    if (capEl.textContent !== capText) capEl.textContent = capText;
   }
   async function generateCaptions() {
     if(captionRequestBusy||isExporting||cleanupBusy){announce('Wait for the current operation to finish.',true);return;}
@@ -446,7 +472,14 @@
   // Utilities
   function setExportProgressText(percent) {
     const el = $('#exportProgressText');
-    if (el) el.textContent = 'Export progress: ' + Math.max(0, Math.min(100, Math.round(Number(percent) || 0))) + ' percent.';
+    if (!el) return;
+    const text = 'Export progress: ' + Math.max(0, Math.min(100, Math.round(Number(percent) || 0))) + ' percent.';
+    // Assigning the same text still replaces the text node and invalidates
+    // the accessibility tree. The export pump calls this every animation
+    // frame, so an unguarded write churns the tree TalkBack is walking:
+    // reading buttons then flickers and stutters, and the pump loses frames
+    // to the rebuilds. Only a changed percent touches the page.
+    if (el.textContent !== text) el.textContent = text;
   }
   // TalkBack must not be interrupted mid-sentence by export progress. Percent
   // updates stay in a non-live element and are spoken only when the user asks,
@@ -1455,7 +1488,8 @@
     let fade = 1;
     if (original.fadeIn > 0) fade = Math.min(fade, Math.max(0, t / original.fadeIn));
     if (original.fadeOut > 0) fade = Math.min(fade, Math.max(0, (duration - t) / original.fadeOut));
-    video.volume = Math.max(0, Math.min(1, original.volume / 100 * fade));
+    const wantedVolume = Math.max(0, Math.min(1, original.volume / 100 * fade));
+    if (video.volume !== wantedVolume) video.volume = wantedVolume;
     if (!project.clips.length) return;
     const currentTime = video.currentTime;
     const voiceoverActive = project.clips.some(c=>{
@@ -1537,9 +1571,17 @@
       const finalVol = clip.muted ? 0 : effectiveVolume * Math.max(0,fadeVol);
       // Smooth gain moves so ducking, fades and mutes glide instead of
       // clicking: 50ms follows every change without dulling any of them.
-      node.gain.gain.cancelScheduledValues(audioContext.currentTime);
-      node.gain.gain.setTargetAtTime(finalVol, audioContext.currentTime, 0.05);
-      audioEl.playbackRate = project.playbackSpeed;
+      // During export this runs every animation frame plus a 40ms timer, and
+      // TalkBack reading buttons competes for the same main thread. Reissuing
+      // an identical ramp every call is pure churn (and a stale ramp landing
+      // late is heard as the level fluctuating), so during export an unchanged
+      // target keeps the ramp already running instead of replacing it.
+      if (!forExport || node.lastExportGain === undefined || Math.abs(node.lastExportGain - finalVol) > 0.001) {
+        node.lastExportGain = finalVol;
+        node.gain.gain.cancelScheduledValues(audioContext.currentTime);
+        node.gain.gain.setTargetAtTime(finalVol, audioContext.currentTime, 0.05);
+      }
+      if (audioEl.playbackRate !== project.playbackSpeed) audioEl.playbackRate = project.playbackSpeed;
 
       const inWindow = timeInClip >= 0 && timeInClip <= clipDur;
       if (holdingOverlays) {
@@ -2333,8 +2375,19 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   function seekTo(time) {
     if (Math.abs(video.currentTime-time) < 0.001 && video.readyState >= 2) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { video.removeEventListener('seeked', done); reject(new Error('Video seek timed out.')); }, 10000);
+      let timer = 0;
+      const armSeekTimer = () => {
+        timer = setTimeout(() => {
+          // A hidden page's timers freeze, so this deadline must not fire the
+          // moment the page thaws on return: a seek that spans going to
+          // another app gets the same grace as the export watchdog.
+          if (document.hidden) { armSeekTimer(); return; }
+          video.removeEventListener('seeked', done);
+          reject(new Error('Video seek timed out.'));
+        }, 10000);
+      };
       function done() { clearTimeout(timer); resolve(); }
+      armSeekTimer();
       video.addEventListener('seeked', done, {once:true});
       video.currentTime = time;
     });
@@ -2479,6 +2532,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     video.pause();
     for (const node of audioNodes.values()) node.element.pause();
     isExporting = true; exportCancelled = false; lockExportControls(true);
+    resetExportVisibleClock();
     ensureExportNotifications();
     startExportBackgroundJob();
     duckExportHotSince = 0; duckExportSpokeUntil = 0; exportCutHold = false;
@@ -2577,8 +2631,17 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     let doneResolve = null;
     const donePromise = new Promise((resolve) => { doneResolve = resolve; });
     const finishPump = () => { if (!finished) { finished = true; doneResolve(); } };
+    // This runs on every animation frame. Writing the bar width (a CSS
+    // transition restarts on every write), aria-valuenow and the progress
+    // text at frame rate churns the accessibility tree TalkBack is walking
+    // and steals frames from the pump, which the exported picture then
+    // shows as flicker. The integer percent is the only thing anyone can
+    // see or hear, so only a changed percent touches the page.
+    let lastPercent = -1;
     const reportProgress = (elapsed) => {
       const percent = Math.min(99, Math.round(100 * elapsed / exportDuration));
+      if (percent === lastPercent) return;
+      lastPercent = percent;
       $('#exportProgressBar').style.width = percent + '%'; $('#exportProgressBar').setAttribute('aria-valuenow', String(percent));
       setExportProgressText(percent);
     };
@@ -2600,6 +2663,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       for (const node of audioNodes.values()) node.element.pause();
       wireExportAudio(audioContext.destination);
       stopExportBackgroundJob();
+      exportFrameKick = null;
       isExporting = false; lockExportControls(false); $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
       exportCleanup = null;
       finishPump();
@@ -2668,7 +2732,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       let needPostCutFadeIn = false, heldAudioBlock = null;
       let pumpStarted = false, clockStarted = false, pumpStartWall = 0;
       let audioBlocksEncoded = 0, capturedFrames = 0;
-      let holdingForAudio = false, holdStartedAt = 0, audioHoldMs = 0, audioHoldCount = 0;
+      let holdingForAudio = false, holdStartedAt = 0, holdStartedVisible = 0, lastHoldResumeTry = 0, audioHoldMs = 0, audioHoldCount = 0;
       // True only while the picture is jumping across a deleted range. Sound
       // captured during that jump has no place on the kept timeline, so it is
       // discarded instead of stretching the file (a hold, by contrast, keeps
@@ -2738,7 +2802,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if (!data || !data.planes) return;
         receiveAudio(data.planes, data.frames);
       };
-      const startAudioPump = () => { pumpStarted = true; pumpStartWall = performance.now(); diag.audioTrack = 'worklet'; };
+      // pumpStartWall holds visible-clock time (see exportVisibleNow): the
+      // 12-second no-sound deadline below must not count time the page spent
+      // frozen in another app, or leaving right after pressing Export fails
+      // the export before it ever had a chance to make sound.
+      const startAudioPump = () => { pumpStarted = true; pumpStartWall = exportVisibleNow(); diag.audioTrack = 'worklet'; };
       finishAudio = () => {
         audioDone = true;
         flushHeldBlock(false);
@@ -2789,12 +2857,17 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (exportCancelled) { exportCleanup?.(); return; }
       video.playbackRate = project.playbackSpeed;
       const armExportWatchdog = () => {
+        const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
+        const armedVisible = exportVisibleNow();
         timeout = setTimeout(() => {
-          // Hidden pages have their timers throttled, so a slow hidden export
-          // is healthy, not hung: wait for it instead of cancelling the job.
-          if (document.hidden) { armExportWatchdog(); return; }
+          // The budget counts only time the page could actually run. Hidden
+          // pages have their timers throttled or frozen, so a slow hidden
+          // export is healthy, not hung: if the visible clock says the job
+          // has not had its full budget yet, wait for it instead of
+          // cancelling the job the user comes back to.
+          if (exportVisibleNow() - armedVisible < budgetMs) { armExportWatchdog(); return; }
           cancelExport();
-        }, (exportDuration / project.playbackSpeed + 60) * 1000);
+        }, budgetMs);
       };
       armExportWatchdog();
       await video.play();
@@ -2808,28 +2881,42 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
         else raf = requestAnimationFrame(frame);
       };
+      // Returning to the app kicks the pump at once: a background timer can
+      // be throttled to a minute, and the user should not stare at a stalled
+      // export after coming back.
+      exportFrameKick = scheduleFrame;
       async function frame() {
         if (!isExporting || exportCancelled) return;
         try {
           // Never let the picture run ahead of sound that has not arrived yet.
           // Hiding the app slows the page down; the clock used to keep running
           // and the missing time was written as silence. Now the export waits
-          // for the sound, and fails honestly if it never comes back.
+          // for the sound, and fails honestly if it never comes back. Both
+          // deadlines below run on the visible clock: time spent in another
+          // app froze this page, so it must not count against the export, or
+          // every trip away from the app ended in a cancellation on return.
           if (pumpStarted) {
-            if (!clockStarted && performance.now() - pumpStartWall > 12000) {
+            if (!clockStarted && exportVisibleNow() - pumpStartWall > 12000) {
               throw new Error('This video\u2019s sound never started. Play the video once, then export again.');
             }
             if (clockStarted && !cuttingAway) {
               const action = audioCatchUp();
               if (action === 'hold') {
                 if (!holdingForAudio) {
-                  holdingForAudio = true; holdStartedAt = performance.now(); audioHoldCount++;
+                  holdingForAudio = true; holdStartedAt = performance.now(); holdStartedVisible = exportVisibleNow(); lastHoldResumeTry = holdStartedVisible; audioHoldCount++;
                   clockPause(); video.pause();
                   announce('Waiting for the sound so the export stays in time.');
                   if (audioContext.state !== 'running') { try { await audioContext.resume(); } catch (e) {} }
                 }
-                if (performance.now() - holdStartedAt > 25000) {
-                  throw new Error('The sound stopped coming back, so the export was stopped instead of saving a file with missing sound. Keep VoiceCut open while exporting, then try again.');
+                if (exportVisibleNow() - holdStartedVisible > 25000) {
+                  throw new Error('The sound stopped coming back, so the export was stopped instead of saving a file with missing sound. Try exporting again; the export now waits while the app is in the background instead of giving up.');
+                }
+                // A resume attempted while backgrounded may have been refused
+                // (the graph was suspended with the page). Keep trying, at
+                // most once a second, until the sound graph runs again.
+                if (audioContext.state !== 'running' && exportVisibleNow() - lastHoldResumeTry >= 1000) {
+                  lastHoldResumeTry = exportVisibleNow();
+                  try { const pending = audioContext.resume(); if (pending && pending.catch) pending.catch(() => {}); } catch (e) {}
                 }
                 drawFrame(); emitVideo(false);
                 reportProgress(clockNowUs() / 1000000);
@@ -2838,7 +2925,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               }
               if (holdingForAudio) {
                 holdingForAudio = false;
-                audioHoldMs += performance.now() - holdStartedAt;
+                audioHoldMs += exportVisibleNow() - holdStartedVisible;
                 clockStart(project.playbackSpeed);
                 lastCt = null;
                 await video.play();
@@ -3082,6 +3169,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       video.pause();
       for (const node of audioNodes.values()) node.element.pause();
       isExporting = true; exportCancelled = false; lockExportControls(true);
+      resetExportVisibleClock();
       ensureExportNotifications();
       startExportBackgroundJob();
       duckExportHotSince = 0; duckExportSpokeUntil = 0; exportCutHold = false;
@@ -3140,8 +3228,14 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const stream = new MediaStream([...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
       let raf, timeout, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
       let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
+      // Same percent-only DOM writes as the direct path: frame-rate writes
+      // churn the accessibility tree TalkBack is walking and starve the
+      // recorder, which the exported picture shows as flicker.
+      let lastPercent = -1;
       const reportProgress = (elapsed) => {
         const percent = Math.min(99, Math.round(100*elapsed/exportDuration));
+        if (percent === lastPercent) return;
+        lastPercent = percent;
         $('#exportProgressBar').style.width = percent+'%'; $('#exportProgressBar').setAttribute('aria-valuenow',String(percent));
         setExportProgressText(percent);
       };
@@ -3156,14 +3250,15 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         wireExportAudio(audioContext.destination);
         stream.getTracks().forEach(t => t.stop());
         stopExportBackgroundJob();
+        exportFrameKick = null;
         isExporting = false; lockExportControls(false); $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
         exportCleanup = null;
       };
       recorder = new MediaRecorder(stream, {mimeType: mime, videoBitsPerSecond: 6000000, audioBitsPerSecond: 128000});
       exportRecorder = recorder;
       const chunks = [];
-      let lastChunkAt = 0;
-      recorder.ondataavailable = e => { if (e.data.size) { chunks.push(e.data); lastChunkAt = performance.now(); } };
+      let lastChunkAt = 0, lastChunkVisibleAt = 0;
+      recorder.ondataavailable = e => { if (e.data.size) { chunks.push(e.data); lastChunkAt = performance.now(); lastChunkVisibleAt = exportVisibleNow(); } };
       recorder.onerror = () => { exportCancelled = true; exportCleanup?.(); announce('Recording failed. Try another browser or resolution.', true); };
       recorder.onstop = async () => {
         exportCleanup?.();
@@ -3214,12 +3309,14 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       recorder.start(250);
       await video.play();
       const armExportWatchdog = () => {
+        const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
+        const armedVisible = exportVisibleNow();
         timeout = setTimeout(() => {
-          // Hidden pages have their timers throttled, so a slow hidden export
-          // is healthy, not hung: wait for it instead of cancelling the job.
-          if (document.hidden) { armExportWatchdog(); return; }
+          // Same visible-time budget as the direct path: hidden time froze
+          // this page's timers, so it must not count against the recording.
+          if (exportVisibleNow() - armedVisible < budgetMs) { armExportWatchdog(); return; }
           cancelExport();
-        }, (exportDuration / project.playbackSpeed + 60) * 1000);
+        }, budgetMs);
       };
       armExportWatchdog();
       const scheduleFrame = () => {
@@ -3227,12 +3324,17 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
         else raf = requestAnimationFrame(frame);
       };
+      exportFrameKick = scheduleFrame;
       async function frame() {
         if (!isExporting || exportCancelled) return;
         try {
           // Fail fast when the phone stops writing data mid-recording: stop
-          // this attempt so the length check retries the next method.
-          if (lastChunkAt && performance.now() - lastChunkAt > 8000 && recorder.state !== 'inactive') { recorder.stop(); return; }
+          // this attempt so the length check retries the next method. The
+          // deadline runs on the visible clock, though: a hidden page's
+          // recorder is throttled with the page, so wall-clock silence while
+          // the user is in another app must not stop (and then fail) the
+          // recording they come back to.
+          if (lastChunkAt && exportVisibleNow() - lastChunkVisibleAt > 8000 && recorder.state !== 'inactive') { recorder.stop(); return; }
           const range = ranges[rangeIndex];
           if (freezeHoldUntil) {
             if (performance.now() < freezeHoldUntil) {
@@ -4305,6 +4407,15 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   function noteExportLifecycle(){
     try{
       if(!isExporting)return;
+      // Keep the export's visible clock honest: hidden time froze this page,
+      // so it must not count against any export deadline, or leaving the app
+      // mid-export ends in a cancellation on return. Coming back kicks the
+      // pump at once instead of waiting for a throttled background timer.
+      if(document.hidden){ if(!exportHiddenSince) exportHiddenSince = performance.now(); }
+      else {
+        if(exportHiddenSince){ exportHiddenMs += performance.now() - exportHiddenSince; exportHiddenSince = 0; }
+        if(exportFrameKick) exportFrameKick();
+      }
       const debug=window.VoiceCutDebug=window.VoiceCutDebug||{};
       const snap=debug.lastExport||(debug.lastExport={});
       const life=(snap.diag&&snap.diag.lifecycle)||(snap.lifecycle=snap.lifecycle||{hidden:0,visible:0});

@@ -496,6 +496,52 @@ test('an export keeps running when the app goes to the background', () => {
   assert.match(page, /never cancels a hidden export/);
 });
 
+test('export deadlines measure visible time only, so leaving the app cannot cancel them', () => {
+  // The 12s "sound never started" deadline, the 25s audio-hold deadline and
+  // the recorder stall deadline all used wall-clock time. A hidden page's
+  // timers freeze but wall clock keeps counting, so a healthy background
+  // export used to fail before the user ever came back. All three now run on
+  // the visible clock (exportVisibleNow), which only advances while the page
+  // can run.
+  assert.match(page, /let exportHiddenSince = 0/);
+  assert.match(page, /let exportHiddenMs = 0/);
+  assert.match(page, /function exportVisibleNow/);
+  assert.match(page, /function resetExportVisibleClock/);
+  assert.match(page, /resetExportVisibleClock\(\)/);
+  assert.match(page, /pumpStartWall = exportVisibleNow\(\)/);
+  assert.match(page, /exportVisibleNow\(\) - pumpStartWall > 12000/);
+  assert.match(page, /holdStartedVisible = exportVisibleNow\(\)/);
+  assert.match(page, /exportVisibleNow\(\) - holdStartedVisible > 25000/);
+  assert.match(page, /lastChunkVisibleAt = exportVisibleNow\(\)/);
+  assert.match(page, /exportVisibleNow\(\) - lastChunkVisibleAt > 8000/);
+});
+
+test('export watchdog budget counts visible time, never wall-clock hidden time', () => {
+  // The overall watchdog deadline must also pause while hidden: otherwise
+  // leaving the app for a long export makes the watchdog fire on return.
+  assert.match(page, /const armedVisible = exportVisibleNow\(\)/);
+  assert.match(page, /exportVisibleNow\(\) - armedVisible < budgetMs/);
+});
+
+test('export progress only touches the page when the percent actually changes', () => {
+  // reportProgress ran every frame and rewrote width, aria-valuenow and the
+  // text node each time. That churns the accessibility tree TalkBack is
+  // walking (reading buttons flickers) and steals frames from the pump
+  // (exported picture shows flicker). The integer percent is the only thing
+  // anyone sees or hears, so a changed percent is the only write.
+  assert.match(page, /let lastPercent = -1/);
+  assert.match(page, /if \(percent === lastPercent\) return;/);
+  assert.match(page, /lastPercent = percent;/);
+});
+
+test('export returns kick the pump at once instead of waiting on a throttled timer', () => {
+  // Background timers can be throttled to a minute, so the user coming back
+  // to a stalled-looking export needs an immediate nudge.
+  assert.match(page, /let exportFrameKick = null;/);
+  assert.match(page, /exportFrameKick = scheduleFrame;/);
+  assert.match(page, /if\(exportFrameKick\) exportFrameKick\(\)/);
+});
+
 test('a native foreground service keeps the export alive while another app is open', () => {
   // A JavaScript timer is not a guarantee: Android may freeze a hidden
   // WebView. The export therefore holds a mediaProcessing foreground service
