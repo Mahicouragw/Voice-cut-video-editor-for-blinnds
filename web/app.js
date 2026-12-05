@@ -2839,7 +2839,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // hand. A hidden page slows JavaScript down; instead of inventing silence
       // for the missing time the picture waits, and if the sound never returns
       // the export fails loudly rather than saving a file with holes in it.
-      const audioDeficitSec = () => (clockRunning ? clockNowUs() / 1000000 : 0) - audioContentSec();
+      // When the clock is paused (holding for audio), use the frozen clockUs
+      // instead of 0. Using 0 made audioDeficitSec go negative, which
+      // audioCatchUpAction clamps to 0, which is <= the 0.12s resume threshold,
+      // so the export immediately resumed — then the clock advanced a fraction,
+      // the deficit grew past 0.3s, and it held again. That hold/resume cycle
+      // every frame is what made the exported sound stutter (talk-stop-talk in
+      // milliseconds) and inserted silence after coming back from the home
+      // screen. With the frozen clock value, the real deficit is preserved and
+      // the export only resumes once audio has actually caught up.
+      const audioDeficitSec = () => (clockRunning ? clockNowUs() / 1000000 : clockUs / 1000000) - audioContentSec();
       const audioCatchUp = () => VoiceCutCore.audioCatchUpAction(audioDeficitSec(), holdingForAudio, 0.3, 0.12);
       const audioDiagnostics = () => {
         diag.expectedSec = Math.round((clockNowUs() / 1000000) * 1000) / 1000;
