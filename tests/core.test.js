@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {ranges,mimeFor,mimeOptions,exportLooksShort,extension,expired,TTL_MS,deleteRange,detectCaptionScript,captionScriptMismatch,audioBlockTimestamp,nextTrackIndex,exportShapeSize,exportShapeCover,exportShapeVerdict,exportAudioPadSeconds} = require('../web/core');
+const {ranges,mimeFor,mimeOptions,exportLooksShort,extension,expired,TTL_MS,deleteRange,detectCaptionScript,captionScriptMismatch,audioBlockTimestamp,nextTrackIndex,exportShapeSize,exportShapeCover,exportShapeVerdict,audioCaptureDeficitSec,audioCatchUpAction} = require('../web/core');
 test('15-minute boundary',()=>{assert.equal(expired(0,TTL_MS-1),false);assert.equal(expired(0,TTL_MS),true);});
 test('deleted segments omitted and trim intersects retained segments',()=>assert.deepEqual(ranges({trimStart:2,trimEnd:9,duration:10,segments:[{start:0,end:4},{start:6,end:10}]}),[{start:2,end:4},{start:6,end:9}]));
 test('invalid trim rejected',()=>assert.throws(()=>ranges({trimStart:5,trimEnd:2,duration:10,segments:[]})));
@@ -217,19 +217,29 @@ test('2.37 audio stamps derive from content, not encode wall-clock',()=>{
   assert.equal(audioBlockTimestamp(base,0,sr,9999999),10000000,'stamps stay strictly increasing');
 });
 
-test('dropped export sound becomes silence, not a faster song',()=>{
-  // A busy phone can drop the sound the browser was capturing. Counting only
-  // the captured blocks squeezed the song into less time than the picture, so
-  // the music ran ahead and rose in pitch. A real gap is filled instead.
-  assert.equal(exportAudioPadSeconds(10, 10, 0.5), 0, 'on-time capture needs no fill');
-  assert.equal(exportAudioPadSeconds(10, 9.9, 0.5), 0, 'ordinary jitter is not a dropout');
-  assert.equal(+exportAudioPadSeconds(10, 9.7, 0.5).toFixed(3), 0.3, 'beyond the jitter line the gap itself is filled');
-  assert.equal(exportAudioPadSeconds(10, 9.5, 0.5), 0.5, 'a real dropout is filled');
-  assert.equal(+exportAudioPadSeconds(30, 21.5, 0.5).toFixed(3), 0.5, 'one fill is capped so a bad clock read cannot dump seconds of silence');
-  assert.equal(+exportAudioPadSeconds(10, 6, 2).toFixed(3), 2, 'the cap is honoured');
-  assert.equal(exportAudioPadSeconds(5, 9, 0.5), 0, 'captured sound ahead of the clock is not touched');
-  assert.equal(exportAudioPadSeconds(NaN, 1, 0.5), 0);
-  assert.equal(exportAudioPadSeconds(2, 'x', 0.5), 0);
+test('the export waits for lost sound instead of inventing silence',()=>{
+  // A hidden page slows the export pump down. Writing silence into that hole is
+  // what made the exported file go quiet while the user was in another app, so
+  // the missing time is measured and the picture waits for the sound instead.
+  assert.equal(audioCaptureDeficitSec(10, 10), 0, 'sound in step is no deficit');
+  assert.equal(+audioCaptureDeficitSec(10, 9.9).toFixed(3), 0.1, 'the shortfall is measured');
+  assert.equal(+audioCaptureDeficitSec(10, 9.7).toFixed(3), 0.3);
+  assert.equal(audioCaptureDeficitSec(5, 9), 0, 'sound ahead of the clock is not a deficit');
+  assert.equal(audioCaptureDeficitSec(NaN, 1), 0);
+  assert.equal(audioCaptureDeficitSec(2, 'x'), 0);
+  // Below the hold line the export keeps going; past it the picture waits.
+  assert.equal(audioCatchUpAction(0, false), 'ok');
+  assert.equal(audioCatchUpAction(0.2, false), 'ok');
+  assert.equal(audioCatchUpAction(0.31, false), 'hold');
+  assert.equal(audioCatchUpAction(40, false), 'hold', 'a whole background gap holds instead of dumping silence');
+  // While holding, only a real catch-up releases it, so the picture cannot
+  // stutter between two thresholds.
+  assert.equal(audioCatchUpAction(0.9, true), 'hold');
+  assert.equal(audioCatchUpAction(0.12, true), 'resume');
+  assert.equal(audioCatchUpAction(0, true), 'resume');
+  assert.equal(audioCatchUpAction(NaN, false), 'ok');
+  // A nonsense threshold never holds the export forever.
+  assert.equal(audioCatchUpAction(0.02, false, undefined, undefined), 'ok');
 });
 
 test('2.39 track numbers fill freed gaps',()=>{

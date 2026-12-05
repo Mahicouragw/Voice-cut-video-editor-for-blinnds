@@ -14,6 +14,10 @@ test('Android source declares only the app permissions it uses and keeps camera 
     .map((match) => match[1]).sort();
   assert.deepEqual(declared, [
     'android.permission.CAMERA',
+    // The export runs in a mediaProcessing foreground service with a wake lock,
+    // so Android keeps the page (and its audio) alive in the background.
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING',
     'android.permission.INTERNET',
     'android.permission.MODIFY_AUDIO_SETTINGS',
     'android.permission.POST_NOTIFICATIONS',
@@ -21,6 +25,7 @@ test('Android source declares only the app permissions it uses and keeps camera 
     // Needed only for the in-app APK update: the system installer still asks
     // the user to approve each install.
     'android.permission.REQUEST_INSTALL_PACKAGES',
+    'android.permission.WAKE_LOCK',
   ]);
   assert.match(manifest, /android\.hardware\.camera(?:\.any)?" android:required="false"/);
   assert.doesNotMatch(manifest, /READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_|ACCESS_FINE_LOCATION|READ_CONTACTS/);

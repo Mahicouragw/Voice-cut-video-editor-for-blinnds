@@ -3,6 +3,13 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- An export is a job the user started: this service keeps the WebView and
+         its audio graph running while another app is in front, with a wake lock
+         so the CPU is not parked. It is a mediaProcessing job, which is exactly
+         what converting a video is. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- In-app updates: lets the app hand its own downloaded APK to Android's
          package installer. The user still approves the install in the system UI. -->
@@ -13,6 +20,12 @@
             <meta-data android:name="io.flutter.embedding.android.NormalTheme" android:resource="@style/NormalTheme" />
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
+        <!-- Started from the Export button's own tap and stopped when the job
+             ends. Android 14+ refuses a foreground service without its type. -->
+        <service
+            android:name=".ExportService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing" />
         <meta-data android:name="flutterEmbedding" android:value="2" />
         <!-- Shares cacheDir/updates/update.apk with the installer. No public
              storage is exposed, and the URI is granted read-only per install. -->

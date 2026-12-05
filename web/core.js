@@ -484,21 +484,26 @@
     const ts = baseUs + Math.round((keptFrames * 1000000) / sampleRate);
     return Math.max(lastTs + 1, ts);
   }
-  // A busy phone (screen reader talking, another app grabbing the audio
-  // device) can make the browser drop the sound it was capturing for export.
-  // Stamping by captured blocks alone then squeezed the song into less time
-  // than the picture: it ran ahead of the video and rose in pitch, which is
-  // heard as the music swelling while the voice thins out. A real gap in the
-  // captured sound becomes silence at that spot instead, so the file keeps
-  // the timeline the preview played. Small differences are jitter, not a
-  // dropout, and are left alone.
-  function exportAudioPadSeconds(expectedKeptSec, capturedKeptSec, maxPadSec) {
-    const want = Number(expectedKeptSec), have = Number(capturedKeptSec);
+  // A hidden page slows JavaScript down, so the export clock can run further
+  // than the sound that has actually been captured. That difference is not
+  // sound that has to be invented: a busy phone used to get silence written
+  // into the file at that spot, and once the clock kept running the song was
+  // squeezed or pushed out of time. The export waits for the sound instead.
+  // These two helpers decide when, so the rule is testable on its own.
+  function audioCaptureDeficitSec(exportedSec, capturedSec) {
+    const want = Number(exportedSec), have = Number(capturedSec);
     if (!Number.isFinite(want) || !Number.isFinite(have)) return 0;
-    const gap = want - have;
-    if (!(gap >= 0.25)) return 0;
-    const cap = Number(maxPadSec);
-    return Number.isFinite(cap) && cap > 0 ? Math.min(cap, gap) : gap;
+    return Math.max(0, want - have);
+  }
+  // 'hold' the picture until the sound arrives, 'resume' once it has caught
+  // up, 'ok' while the two are within the tolerance. Two thresholds keep the
+  // picture from stuttering on every packet.
+  function audioCatchUpAction(deficitSec, holding, holdSec, resumeSec) {
+    const hold = Number.isFinite(Number(holdSec)) ? Number(holdSec) : 0.3;
+    const resume = Number.isFinite(Number(resumeSec)) ? Number(resumeSec) : 0.12;
+    const deficit = Math.max(0, Number(deficitSec) || 0);
+    if (holding) return deficit <= resume ? 'resume' : 'hold';
+    return deficit > hold ? 'hold' : 'ok';
   }
   // 2.39: track numbers survive deletes. Smallest positive int not in
   // use, so removing Track 1 of {1,2} frees 1 instead of duplicating 2.
@@ -584,7 +589,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, exportAudioPadSeconds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

@@ -2236,6 +2236,79 @@
     }
     return graph;
   }
+  // Android (and every Chromium) throttles JavaScript in a hidden page. The
+  // export used to read its sound on the main thread through a
+  // MediaStreamTrackProcessor, so opening another app dropped whole seconds of
+  // audio, and the old pad wrote silence into those holes. An AudioWorklet runs
+  // on the audio thread, which keeps rendering for as long as sound is playing,
+  // and posts whole blocks to the page: nothing can be lost while the page is
+  // throttled, the blocks simply wait their turn.
+  const EXPORT_TAP_SOURCE = `
+class VoiceCutExportTap extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.size = 1024; this.buf = null; this.fill = 0;
+  }
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || !input.length) return true;
+    const channels = input.length, frames = input[0].length;
+    if (!this.buf || this.buf.length !== channels) {
+      this.buf = [];
+      for (let c = 0; c < channels; c++) this.buf.push(new Float32Array(this.size));
+      this.fill = 0;
+    }
+    for (let i = 0; i < frames; i++) {
+      for (let c = 0; c < channels; c++) this.buf[c][this.fill] = input[c][i];
+      this.fill++;
+      if (this.fill === this.size) {
+        const planes = this.buf;
+        this.port.postMessage({ planes: planes, frames: this.size }, planes.map(function (p) { return p.buffer; }));
+        this.buf = [];
+        for (let c = 0; c < channels; c++) this.buf.push(new Float32Array(this.size));
+        this.fill = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('voicecut-export-tap', VoiceCutExportTap);
+`;
+  // A processor name can only be registered once per audio context, so the
+  // module is added on the first export and reused by every later one. (A
+  // second addModule would throw and turn the next export into a fallback.)
+  let exportTapContext = null, exportTapModuleReady = false;
+  async function createExportAudioTap() {
+    ensureAudioContext();
+    if (!audioContext.audioWorklet || typeof AudioWorkletNode === 'undefined') return null;
+    if (exportTapContext !== audioContext) { exportTapContext = audioContext; exportTapModuleReady = false; }
+    const url = exportTapModuleReady ? null : URL.createObjectURL(new Blob([EXPORT_TAP_SOURCE], { type: 'application/javascript' }));
+    let node = null, mute = null;
+    try {
+      if (!exportTapModuleReady) {
+        await audioContext.audioWorklet.addModule(url);
+        exportTapModuleReady = true;
+      }
+      node = new AudioWorkletNode(audioContext, 'voicecut-export-tap', {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+        channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers',
+      });
+      // Only a graph that reaches the output is rendered at all, so the tap
+      // needs a path to the speakers. Gain zero keeps the export silent.
+      mute = audioContext.createGain();
+      mute.gain.value = 0;
+      node.connect(mute).connect(audioContext.destination);
+      node.port.start();
+      return { node, mute };
+    } catch (e) {
+      try { node?.disconnect(); } catch (err) {}
+      try { mute?.disconnect(); } catch (err) {}
+      console.warn('VoiceCut export: the audio thread tap is unavailable.', e);
+      return null;
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+    }
+  }
   function ensureOriginalGraph() {
     ensureAudioContext();
     if (!originalSource) {
@@ -2407,6 +2480,7 @@
     for (const node of audioNodes.values()) node.element.pause();
     isExporting = true; exportCancelled = false; lockExportControls(true);
     ensureExportNotifications();
+    startExportBackgroundJob();
     duckExportHotSince = 0; duckExportSpokeUntil = 0; exportCutHold = false;
     // Clip levels, ducking and fades are pushed on a steady clock as well as
     // on animation frames: frames stop while the decoder or a screen reader
@@ -2422,8 +2496,12 @@
     setExportProgressText(0);
     announce('Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('direct')) + ' You can switch apps; a notification tells you when it is finished.');
     await ensureAudioContext().resume();
-    const dest = audioContext.createMediaStreamDestination();
-    const gain = wireExportAudio(dest);
+    // Sound is taken by an audio-thread tap, not by a realtime media stream
+    // read on the main thread: a throttled page cannot drop it (see
+    // createExportAudioTap below).
+    const tap = await createExportAudioTap();
+    if (!tap) failover('This browser cannot record sound.');
+    const gain = wireExportAudio(tap.node);
     gain.gain.value = 1;
     const size = webCodecsExportSize();
     exportCanvas.height = size.height;
@@ -2480,8 +2558,18 @@
     const mux = new window.VoiceCutMuxer.WCMuxer({ fragmentUs: 1000000 });
     const fileParts = [];
     const drainMuxer = () => { for (const b of mux.takeBoxes()) fileParts.push(b); };
-    let venc = null, aenc = null, reader = null, audioTrack = null;
+    let venc = null, aenc = null;
     let audioCodec = null, audioSampleRate = 0, audioChannels = 0;
+    let finishAudio = () => {};
+    // Everything a bug report needs about the sound, in one object. Missing
+    // sound is never hidden behind an empty catch: it is counted, spoken, and
+    // kept on window.VoiceCutDebug.lastExport.diag.
+    const diag = {
+      engine: 'direct', audioContext: '', audioTrack: '', sampleRate: 0, channels: 0,
+      expectedSec: 0, capturedSec: 0, missingSec: 0, audioBlocks: 0,
+      capturedFrames: 0, audioHoldSec: 0, audioHoldCount: 0,
+      videoFrames: 0, driftUs: 0, lifecycle: { hidden: 0, visible: 0 }, finalDuration: NaN,
+    };
     let pendingVideo = null; // duration chaining: each output's length is the gap to the next stamp
     let raf = 0, timeout = 0, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
     let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
@@ -2502,29 +2590,23 @@
       cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
       exportCutHold = false;
       clockRunning = false; audioDone = true;
-      try { reader?.cancel(); } catch (e) {}
+      try { tap.node.port.onmessage = null; } catch (e) {}
+      try { tap.node.disconnect(); } catch (e) {}
+      try { tap.mute.disconnect(); } catch (e) {}
       try { venc?.close(); } catch (e) {}
       try { aenc?.close(); } catch (e) {}
       venc = null; aenc = null;
       video.pause();
       for (const node of audioNodes.values()) node.element.pause();
       wireExportAudio(audioContext.destination);
-      try { audioTrack?.stop(); } catch (e) {}
-      try { dest.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      stopExportBackgroundJob();
       isExporting = false; lockExportControls(false); $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
       exportCleanup = null;
       finishPump();
     };
     try {
-      audioTrack = dest.stream.getAudioTracks()[0];
-      if (!audioTrack) failover('This browser cannot record sound.');
-      const processor = new MediaStreamTrackProcessor({ track: audioTrack });
-      reader = processor.readable.getReader();
-      const first = await reader.read();
-      if (exportCancelled) { exportCleanup?.(); return; }
-      if (first.done || !first.value) failover('This browser cannot record sound.');
-      const q0 = first.value;
-      audioSampleRate = q0.sampleRate; audioChannels = q0.numberOfChannels;
+      audioSampleRate = audioContext.sampleRate;
+      audioChannels = 2;
       const tryCodecs = ['mp4a.40.2', 'opus'];
       for (const c of tryCodecs) {
         try {
@@ -2532,7 +2614,7 @@
           if (sup.supported) { audioCodec = c; break; }
         } catch (e) {}
       }
-      if (!audioCodec) { try { q0.close(); } catch (e) {} failover('This browser cannot record sound.'); }
+      if (!audioCodec) failover('This browser cannot record sound.');
       venc = new VideoEncoder({
         output: (chunk, meta) => {
           try {
@@ -2573,22 +2655,28 @@
       });
       aenc.configure({ codec: audioCodec, sampleRate: audioSampleRate, numberOfChannels: audioChannels, bitrate: 128000 });
       drainMuxer();
-      // Audio pump: re-stamp captured sound onto the export clock, dropping
-      // anything captured while the clock is paused (seeks). Timestamps are
-      // content-derived (kept-frame count), so event-loop stalls that bunch
-      // encodes together still stamp spread-out times (2.37).
+      // ---- Export audio pump -------------------------------------------------
+      // Sound is copied on the audio thread by the worklet tap, in whole
+      // 1024-frame blocks. Nothing is read from the main thread, so a page
+      // throttled by another app cannot drop the sound it was capturing: the
+      // blocks wait in the queue and are encoded the moment JavaScript runs
+      // again. (Reading a MediaStreamTrackProcessor on the main thread is what
+      // used to lose seconds of audio, which was then filled with silence.)
       const BLOCK = 1024;
       const exportRate = project.playbackSpeed || 1;
-      let carry = [];
-      let carryFrames = 0;
-      let lastAudioTs = -1;
-      let audioBaseUs = -1;
-      let nextBlockKept = 0;
-      let audioStallEvents = 0;
-      let lastQuantumWall = 0;
-      let needPostCutFadeIn = false;
-      let heldAudioBlock = null;
-      let audioPadBlocks = 0;
+      let carry = [], carryFrames = 0, lastAudioTs = -1, audioBaseUs = -1, nextBlockKept = 0;
+      let needPostCutFadeIn = false, heldAudioBlock = null;
+      let pumpStarted = false, clockStarted = false, pumpStartWall = 0;
+      let audioBlocksEncoded = 0, capturedFrames = 0;
+      let holdingForAudio = false, holdStartedAt = 0, audioHoldMs = 0, audioHoldCount = 0;
+      // True only while the picture is jumping across a deleted range. Sound
+      // captured during that jump has no place on the kept timeline, so it is
+      // discarded instead of stretching the file (a hold, by contrast, keeps
+      // every block so it can catch up).
+      let cuttingAway = false;
+      let lastBlockWall = 0;
+      const audioContentSec = () => nextBlockKept / (audioSampleRate || 48000);
+      diag.sampleRate = audioSampleRate; diag.channels = audioChannels;
       const flushHeldBlock = (fadeOut) => {
         if (!heldAudioBlock) return;
         const hb = heldAudioBlock; heldAudioBlock = null;
@@ -2598,41 +2686,9 @@
             format: 'f32-planar', sampleRate: audioSampleRate, numberOfFrames: BLOCK,
             numberOfChannels: audioChannels, timestamp: hb.ts, data: hb.out.buffer,
           }));
-        } catch (e) {}
+        } catch (e) { console.warn('VoiceCut export: a sound block could not be encoded.', e); }
       };
-      const feedQuantum = (qd) => {
-        if (!qd || clockRunning === false) { try { qd?.close(); } catch (e) {} return; }
-        try {
-        const nowWall = performance.now();
-        if (lastQuantumWall && nowWall - lastQuantumWall > 50) audioStallEvents++;
-        lastQuantumWall = nowWall;
-        const n = qd.numberOfFrames;
-        const planes = [];
-        for (let c = 0; c < audioChannels; c++) {
-          const plane = new Float32Array(n);
-          qd.copyTo(plane, { planeIndex: Math.min(c, qd.numberOfChannels - 1), frameCount: n, format: 'f32-planar' });
-          planes.push(plane);
-        }
-        try { qd.close(); } catch (e) {}
-        if (audioBaseUs < 0) audioBaseUs = clockNowUs();
-        // Fill a real capture dropout with silence instead of squeezing the
-        // song into the missing time (exportAudioPadSeconds explains why).
-        const padSec = VoiceCutCore.exportAudioPadSeconds(clockNowUs() / 1000000, nextBlockKept / audioSampleRate, 0.5);
-        if (padSec > 0) {
-          const padBlocks = Math.max(1, Math.floor(padSec * audioSampleRate / BLOCK));
-          for (let b = 0; b < padBlocks; b++) {
-            const silence = new Float32Array(BLOCK * audioChannels);
-            const ts = VoiceCutCore.audioBlockTimestamp(audioBaseUs, nextBlockKept, audioSampleRate, lastAudioTs);
-            nextBlockKept += BLOCK;
-            lastAudioTs = ts;
-            flushHeldBlock(false);
-            heldAudioBlock = { out: silence, ts };
-            audioPadBlocks++;
-          }
-        }
-        const inHold = freezeHoldUntil && performance.now() < freezeHoldUntil;
-        carry.push({ n, planes, rate: inHold ? 1 : exportRate });
-        carryFrames += n;
+      const encodeReadyBlocks = () => {
         while (carryFrames >= BLOCK && isExporting && !exportCancelled) {
           const out = new Float32Array(BLOCK * audioChannels);
           let need = BLOCK, qp = 0;
@@ -2640,7 +2696,7 @@
             const head = carry[qp];
             const take = Math.min(need, head.n - (head.off || 0));
             for (let c = 0; c < audioChannels; c++) {
-              out.set(head.planes[c].subarray(head.off || 0, (head.off || 0) + take), (BLOCK - need) * 1 + c * BLOCK);
+              out.set(head.planes[Math.min(c, head.planes.length - 1)].subarray(head.off || 0, (head.off || 0) + take), c * BLOCK + (BLOCK - need));
             }
             head.off = (head.off || 0) + take;
             need -= take;
@@ -2653,51 +2709,84 @@
             VoiceCutCore.applyCutMicroFade(out, audioChannels, BLOCK, Math.round(audioSampleRate * 0.012), 'in');
             needPostCutFadeIn = false;
           }
-          const ts = VoiceCutCore.audioBlockTimestamp(audioBaseUs, nextBlockKept, audioSampleRate, lastAudioTs);
-          nextBlockKept += BLOCK * blockRate;
+          const ts = VoiceCutCore.audioBlockTimestamp(audioBaseUs < 0 ? 0 : audioBaseUs, nextBlockKept, audioSampleRate, lastAudioTs);
+          nextBlockKept += Math.round(BLOCK * blockRate);
           lastAudioTs = ts;
           flushHeldBlock(false);
           heldAudioBlock = { out, ts };
+          audioBlocksEncoded++;
         }
-        } catch (e) {}
       };
-      const audioPump = (async () => {
-        // q0 was captured while paused before video.play(); close it so zero leading silence is added!
-        try { q0?.close(); } catch (e) {}
-        for (;;) {
-          if (audioDone || !isExporting || exportCancelled) break;
-          let r;
-          try { r = await reader.read(); } catch (e) { break; }
-          if (!r || r.done) break;
-          feedQuantum(r.value);
-        }
+      const receiveAudio = (planes, frames) => {
+        if (!pumpStarted || audioDone || !isExporting || exportCancelled) return;
+        if (!planes || !planes.length || !(frames > 0)) return;
+        if (!clockRunning && cuttingAway) return;
+        capturedFrames += frames;
+        lastBlockWall = performance.now();
+        diag.audioContext = audioContext.state || '';
+        if (audioBaseUs < 0) audioBaseUs = 0;
+        const inHold = freezeHoldUntil && performance.now() < freezeHoldUntil;
+        carry.push({ n: frames, planes, rate: inHold ? 1 : exportRate });
+        carryFrames += frames;
+        encodeReadyBlocks();
+        // The export clock starts with the first sound it actually has, so the
+        // file never opens with silence waiting for the audio graph to wake up.
+        if (!clockStarted) { clockStarted = true; clockStart(project.playbackSpeed); }
+      };
+      tap.node.port.onmessage = (event) => {
+        const data = event && event.data;
+        if (!data || !data.planes) return;
+        receiveAudio(data.planes, data.frames);
+      };
+      const startAudioPump = () => { pumpStarted = true; pumpStartWall = performance.now(); diag.audioTrack = 'worklet'; };
+      finishAudio = () => {
+        audioDone = true;
         flushHeldBlock(false);
-        // Pad the tail with silence so the last frame is complete.
+        // The last partial block is padded to one encoder block. That is the
+        // codec's own block size, not a hole in the timeline: every real sample
+        // captured is still in the file at its own timestamp.
         if (carryFrames > 0 && !exportCancelled) {
           const out = new Float32Array(BLOCK * audioChannels);
           let qp = 0;
           for (const head of carry) {
+            const left = head.n - (head.off || 0);
             for (let c = 0; c < audioChannels; c++) {
-              out.set(head.planes[c].subarray(head.off || 0, head.n), qp + c * BLOCK);
+              out.set(head.planes[Math.min(c, head.planes.length - 1)].subarray(head.off || 0, head.n), c * BLOCK + qp);
             }
-            qp += head.n - (head.off || 0);
+            qp += left;
           }
-          const tailRate = (carry[0] && carry[0].rate) || exportRate;
-          const ts = VoiceCutCore.audioBlockTimestamp(audioBaseUs < 0 ? clockNowUs() : audioBaseUs, nextBlockKept, audioSampleRate, lastAudioTs);
-          nextBlockKept += BLOCK * tailRate;
+          const ts = VoiceCutCore.audioBlockTimestamp(audioBaseUs < 0 ? 0 : audioBaseUs, nextBlockKept, audioSampleRate, lastAudioTs);
+          nextBlockKept += BLOCK;
           lastAudioTs = ts;
           try {
             aenc.encode(new AudioData({
               format: 'f32-planar', sampleRate: audioSampleRate, numberOfFrames: BLOCK,
               numberOfChannels: audioChannels, timestamp: ts, data: out.buffer,
             }));
-          } catch (e) {}
+          } catch (e) { console.warn('VoiceCut export: the closing sound block could not be encoded.', e); }
         }
         carry = []; carryFrames = 0;
-      })();
+      };
+      // The picture is never allowed to run further than the sound already in
+      // hand. A hidden page slows JavaScript down; instead of inventing silence
+      // for the missing time the picture waits, and if the sound never returns
+      // the export fails loudly rather than saving a file with holes in it.
+      const audioDeficitSec = () => (clockRunning ? clockNowUs() / 1000000 : 0) - audioContentSec();
+      const audioCatchUp = () => VoiceCutCore.audioCatchUpAction(audioDeficitSec(), holdingForAudio, 0.3, 0.12);
+      const audioDiagnostics = () => {
+        diag.expectedSec = Math.round((clockNowUs() / 1000000) * 1000) / 1000;
+        diag.capturedSec = Math.round(audioContentSec() * 1000) / 1000;
+        diag.missingSec = Math.round(VoiceCutCore.audioCaptureDeficitSec(diag.expectedSec, diag.capturedSec) * 1000) / 1000;
+        diag.audioBlocks = audioBlocksEncoded;
+        diag.capturedFrames = capturedFrames;
+        diag.audioHoldSec = Math.round(audioHoldMs / 100) / 10;
+        diag.audioHoldCount = audioHoldCount;
+        diag.audioContext = audioContext.state || '';
+        return diag;
+      };
       await seekTo(ranges[0].start);
       lastCt = null;
-      if (exportCancelled) { exportCleanup?.(); await audioPump.catch(() => {}); return; }
+      if (exportCancelled) { exportCleanup?.(); return; }
       video.playbackRate = project.playbackSpeed;
       const armExportWatchdog = () => {
         timeout = setTimeout(() => {
@@ -2709,7 +2798,9 @@
       };
       armExportWatchdog();
       await video.play();
-      clockStart(project.playbackSpeed);
+      // The clock starts with the first captured sound block, so the file never
+      // opens with silence while the audio graph wakes up.
+      startAudioPump();
       // Declared next to frame(): a function declared inside this block is not
       // visible from the function body above it, so the scheduler lives here.
       const scheduleFrame = () => {
@@ -2720,6 +2811,40 @@
       async function frame() {
         if (!isExporting || exportCancelled) return;
         try {
+          // Never let the picture run ahead of sound that has not arrived yet.
+          // Hiding the app slows the page down; the clock used to keep running
+          // and the missing time was written as silence. Now the export waits
+          // for the sound, and fails honestly if it never comes back.
+          if (pumpStarted) {
+            if (!clockStarted && performance.now() - pumpStartWall > 12000) {
+              throw new Error('This video\u2019s sound never started. Play the video once, then export again.');
+            }
+            if (clockStarted && !cuttingAway) {
+              const action = audioCatchUp();
+              if (action === 'hold') {
+                if (!holdingForAudio) {
+                  holdingForAudio = true; holdStartedAt = performance.now(); audioHoldCount++;
+                  clockPause(); video.pause();
+                  announce('Waiting for the sound so the export stays in time.');
+                  if (audioContext.state !== 'running') { try { await audioContext.resume(); } catch (e) {} }
+                }
+                if (performance.now() - holdStartedAt > 25000) {
+                  throw new Error('The sound stopped coming back, so the export was stopped instead of saving a file with missing sound. Keep VoiceCut open while exporting, then try again.');
+                }
+                drawFrame(); emitVideo(false);
+                reportProgress(clockNowUs() / 1000000);
+                scheduleFrame();
+                return;
+              }
+              if (holdingForAudio) {
+                holdingForAudio = false;
+                audioHoldMs += performance.now() - holdStartedAt;
+                clockStart(project.playbackSpeed);
+                lastCt = null;
+                await video.play();
+              }
+            }
+          }
           const range = ranges[rangeIndex];
           if (freezeHoldUntil) {
             if (performance.now() < freezeHoldUntil) {
@@ -2765,6 +2890,7 @@
             rangeIndex++;
             if (rangeIndex === ranges.length) { await finishExport(); return; }
             clockPause();
+            cuttingAway = true;
             // The cut fade and the dropped audio buffer exist to hide the
             // VIDEO's own sound jumping at a cut. A song, voice-over or
             // effect running across the cut must stay smooth: keep its audio
@@ -2791,6 +2917,7 @@
             syncAudioPlayback(true);
             await video.play();
             exportCutHold = false;
+            cuttingAway = false;
             clockStart(project.playbackSpeed);
           }
           drawFrame();
@@ -2813,6 +2940,7 @@
         try {
           vf = new VideoFrame(exportCanvas, { timestamp: nowUs, duration: frameIntervalUs });
           venc.encode(vf, requestKey ? { keyFrame: true } : undefined);
+          diag.videoFrames++;
           requestKey = false;
         } catch (e) {} finally { try { vf?.close(); } catch (err) {} }
       }
@@ -2820,8 +2948,7 @@
         clockPause();
         video.pause();
         for (const node of audioNodes.values()) node.element.pause();
-        audioDone = true;
-        try { await audioPump; } catch (e) {}
+        finishAudio();
         try { if (pendingVideo) { mux.addVideoSample(pendingVideo.ts, frameIntervalUs, pendingVideo.key, pendingVideo.data); pendingVideo = null; drainMuxer(); } } catch (e) {}
         try { await venc.flush(); } catch (e) {}
         try { await aenc.flush(); } catch (e) {}
@@ -2868,8 +2995,13 @@
         $('#exportStatus').textContent = 'Export complete.' + lengthWords + verdictWords + ' Preview, then download.';
         announce('Export complete.' + lengthWords + verdictWords + ' Preview, then download.', true);
         notifyComplete('Export complete', 'Your video export is ready. Preview, then download.');
-        const padMs = Math.round(audioPadBlocks * BLOCK / (audioSampleRate || 48000) * 1000);
-        try { console.log('[VoiceCut export audio] stallEvents=' + audioStallEvents + ' padMs=' + padMs); if (window.VoiceCutDebug && window.VoiceCutDebug.lastExport) { window.VoiceCutDebug.lastExport.stallEvents = audioStallEvents; window.VoiceCutDebug.lastExport.padMs = padMs; } } catch (e) {}
+        try {
+          diag.finalDuration = Number.isFinite(measuredLength) ? measuredLength : NaN;
+          diag.driftUs = Math.round((audioContentSec() - exportDuration) * 1000000);
+          const info = audioDiagnostics();
+          if (window.VoiceCutDebug && window.VoiceCutDebug.lastExport) window.VoiceCutDebug.lastExport.diag = info;
+          console.log('[VoiceCut export audio] ' + JSON.stringify(info));
+        } catch (e) { console.warn('VoiceCut export: the audio report could not be written.', e); }
         exportCleanup?.();
       }
       scheduleFrame();
@@ -2951,6 +3083,7 @@
       for (const node of audioNodes.values()) node.element.pause();
       isExporting = true; exportCancelled = false; lockExportControls(true);
       ensureExportNotifications();
+      startExportBackgroundJob();
       duckExportHotSince = 0; duckExportSpokeUntil = 0; exportCutHold = false;
       // Same steady level clock as the direct path (see there).
       const audioTick = setInterval(() => { if (isExporting && !exportCancelled) { try { syncAudioPlayback(true); } catch (e) {} } }, 40);
@@ -3022,6 +3155,7 @@
         for (const node of audioNodes.values()) node.element.pause();
         wireExportAudio(audioContext.destination);
         stream.getTracks().forEach(t => t.stop());
+        stopExportBackgroundJob();
         isExporting = false; lockExportControls(false); $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
         exportCleanup = null;
       };
@@ -4148,6 +4282,37 @@
   // Completion notifications default to on: an export that finishes while the
   // user is in another app is useless if nothing tells them. The setting stays
   // available, and permission is only requested when a long job starts.
+  // Android only keeps a WebView working while the app holds a foreground
+  // service. Without one the system may freeze the page as soon as another app
+  // is in front, which is exactly when an export used to lose its sound and its
+  // progress. The service is started from the Export button's own tap (so
+  // Android's background-start rules are met), holds a partial wake lock, and
+  // shows a quiet ongoing notification that never interrupts TalkBack.
+  function exportServiceCall(name){
+    try{
+      if(window.flutter_inappwebview&&window.flutter_inappwebview.callHandler){
+        const pending=window.flutter_inappwebview.callHandler(name);
+        if(pending&&pending.catch)pending.catch(()=>{});
+        return true;
+      }
+    }catch(e){console.warn('Export background service call failed:',e);}
+    return false;
+  }
+  function startExportBackgroundJob(){return exportServiceCall('exportServiceStart');}
+  function stopExportBackgroundJob(){return exportServiceCall('exportServiceStop');}
+  // Lifecycle counts make a bug report say whether the export spent time away
+  // from the screen, which is the first thing that matters when sound misbehaves.
+  function noteExportLifecycle(){
+    try{
+      if(!isExporting)return;
+      const debug=window.VoiceCutDebug=window.VoiceCutDebug||{};
+      const snap=debug.lastExport||(debug.lastExport={});
+      const life=(snap.diag&&snap.diag.lifecycle)||(snap.lifecycle=snap.lifecycle||{hidden:0,visible:0});
+      if(document.hidden)life.hidden++;else life.visible++;
+      console.log('[VoiceCut export lifecycle] '+(document.hidden?'background':'foreground')+' hidden='+life.hidden+' visible='+life.visible);
+    }catch(e){console.warn('Export lifecycle note failed:',e);}
+  }
+  document.addEventListener('visibilitychange', noteExportLifecycle);
   function notificationsEnabled(){return userPrefs().notifications!==false;}
   let exportNotifyPermissionAsked=false;
   async function ensureExportNotifications(){
