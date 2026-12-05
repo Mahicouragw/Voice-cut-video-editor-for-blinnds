@@ -25,6 +25,10 @@ final FlutterLocalNotificationsPlugin notificationsPlugin = FlutterLocalNotifica
 // app. Started on Export, stopped when the job ends.
 const MethodChannel exportChannel = MethodChannel('voicecut/export');
 
+// Only Android can hand accessibility focus to the WebView view itself, which
+// is what actually moves TalkBack off the native toolbar and into the page.
+const MethodChannel a11yChannel = MethodChannel('voicecut/a11y');
+
 // One channel for every finished job. The sound is the device's own recorded
 // notification ringtone, so it plays offline and is never a synthesised tone.
 final AndroidNotificationChannel _jobChannel = AndroidNotificationChannel(
@@ -121,6 +125,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   // in the accessibility tree left TalkBack able to reach only the two app bar
   // buttons and nothing else.
   UpdateInfo? _availableUpdate;
+  // TalkBack starts on the native toolbar (Reload and Check for updates) and
+  // can bounce back there instead of walking into the WebView. Closing the
+  // toolbar removes those two buttons, gives the WebView accessibility focus
+  // and makes the editor content the next thing to read. The bar comes back
+  // from one Show toolbar button placed after the page, so the user is never
+  // stranded in chrome they cannot leave.
+  bool _toolbarHidden = false;
   Timer? _loadWatchdog;
 
   @override
@@ -159,6 +170,50 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   void _announceUpdate(String message) {
     SemanticsService.announce(message, TextDirection.ltr);
   }
+
+  /// Gives accessibility focus to the WebView and then to the page's main
+  /// landmark. The native call comes first: page focus alone leaves TalkBack
+  /// on the Flutter toolbar.
+  Future<void> _requestContentFocus() async {
+    try {
+      await a11yChannel.invokeMethod<bool>('focusContent');
+    } catch (_) {
+      // Without the native bridge the page-level focus below still runs.
+    }
+    final controller = webController;
+    if (controller == null) return;
+    try {
+      await controller.evaluateJavascript(source: "try { var el = document.getElementById('main-content'); if (el) { if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex','-1'); el.focus({preventScroll:true}); } } catch (e) {}");
+    } catch (_) {
+      // A page that will not take focus still has the WebView focus above.
+    }
+  }
+
+  void _closeToolbar() {
+    setState(() {
+      _toolbarHidden = true;
+      _availableUpdate = null;
+    });
+    _requestContentFocus();
+    _announceUpdate('Toolbar closed. You are in the editor content.');
+  }
+
+  void _showToolbar() {
+    setState(() => _toolbarHidden = false);
+    _announceUpdate('Toolbar shown. Reload page and Check for updates are available.');
+  }
+
+  Widget _showToolbarBar() => Material(
+    color: const Color(0xFF14202E),
+    child: SizedBox(
+      width: double.infinity,
+      child: TextButton.icon(
+        onPressed: _showToolbar,
+        icon: const Icon(Icons.expand_more),
+        label: const Text('Show toolbar'),
+      ),
+    ),
+  );
 
   Future<void> _checkForUpdates({bool auto = false}) async {
     if (auto && _updateChecked) return;
@@ -394,23 +449,31 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   // hybrid composition exposes the page as native views so swiping walks
   // straight into the editor buttons.
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('VoiceCut Studio'),
-      actions: [
-        IconButton(
-          icon: const Icon(Icons.system_update),
-          tooltip: 'Check for updates',
-          onPressed: () => _checkForUpdates(),
-        ),
-        IconButton(
-          icon: const Icon(Icons.refresh),
-          tooltip: 'Reload page',
-          onPressed: retry,
-        ),
-      ],
-    ),
+    appBar: _toolbarHidden
+        ? null
+        : AppBar(
+            title: const Text('VoiceCut Studio'),
+            // The first thing TalkBack meets is the way out of the toolbar.
+            leading: IconButton(
+              icon: const Icon(Icons.close),
+              tooltip: 'Close toolbar and go to the editor',
+              onPressed: _closeToolbar,
+            ),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.system_update),
+                tooltip: 'Check for updates',
+                onPressed: () => _checkForUpdates(),
+              ),
+              IconButton(
+                icon: const Icon(Icons.refresh),
+                tooltip: 'Reload page',
+                onPressed: retry,
+              ),
+            ],
+          ),
     body: SafeArea(child: Column(children: [
-      if (_availableUpdate != null) _updateBanner(_availableUpdate!),
+      if (!_toolbarHidden && _availableUpdate != null) _updateBanner(_availableUpdate!),
       Expanded(child: Stack(children: [
       InAppWebView(
         initialUrlRequest: URLRequest(url: WebUri(siteUrl)),
@@ -613,6 +676,9 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           // Move TalkBack focus straight into the loaded app content instead of
           // leaving it on the reload/update bar.
           controller.evaluateJavascript(source: "try { var el = document.getElementById('main-content'); if (el) { if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex','-1'); el.focus({preventScroll:true}); } } catch (e) {}");
+          // A reload while the toolbar is closed must not drop the reading
+          // cursor back onto native chrome: hand it to the page again.
+          if (_toolbarHidden) _requestContentFocus();
           SemanticsService.announce('VoiceCut editor loaded.', TextDirection.ltr);
         },
         onReceivedError: (controller, request, details) {
@@ -631,6 +697,9 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         TextButton(onPressed: () => UpdateService.openInBrowser(siteUrl), child: const Text('Open in browser')),
       ]))),
     ])),
+      // After the page in reading order, so swiping goes: page content, then
+      // the one button that brings the toolbar back.
+      if (_toolbarHidden) _showToolbarBar(),
     ])),
   );
 }

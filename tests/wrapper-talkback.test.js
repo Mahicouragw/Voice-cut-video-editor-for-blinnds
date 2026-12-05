@@ -21,6 +21,29 @@ test('opening a project puts the screen-reader cursor on Play', () => {
   assert.match(page, /\$\('#btnPlay'\)\?\.focus\(\{preventScroll:true\}\)/);
 });
 
+test('closing the toolbar moves TalkBack from Reload/Check for updates into the page', () => {
+  const activity = fs.readFileSync(
+    path.join(root, 'flutter_app/android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/MainActivity.kt'),
+    'utf8'
+  );
+  // The way out of the toolbar is the first control TalkBack meets.
+  assert.match(dart, /leading: IconButton\(/);
+  assert.match(dart, /tooltip: 'Close toolbar and go to the editor'/);
+  assert.match(dart, /Icons\.close/);
+  // Closing hides the native bar instead of leaving its two buttons in reach.
+  assert.match(dart, /bool _toolbarHidden = false;/);
+  assert.match(dart, /appBar: _toolbarHidden\s*\?\s*null/);
+  assert.match(dart, /if \(_toolbarHidden\) _showToolbarBar\(\)/);
+  assert.match(dart, /label: const Text\('Show toolbar'\)/);
+  // Android gives the WebView accessibility focus; a DOM focus() cannot do it.
+  assert.match(dart, /const MethodChannel a11yChannel = MethodChannel\('voicecut\/a11y'\)/);
+  assert.match(dart, /invokeMethod<bool>\('focusContent'\)/);
+  assert.match(dart, /'Toolbar closed\. You are in the editor content\.'/);
+  assert.match(activity, /"focusContent" -> result\.success\(focusWebContent\(\)\)/);
+  assert.match(activity, /AccessibilityNodeInfo\.ACTION_ACCESSIBILITY_FOCUS/);
+  assert.match(activity, /webView\.requestFocus\(\)/);
+});
+
 test('an available update is a reachable banner, never a dialog at launch', () => {
   assert.match(dart, /Widget _updateBanner\(UpdateInfo info\)/);
   assert.match(dart, /if \(auto && !info\.forceUpdate\)/);

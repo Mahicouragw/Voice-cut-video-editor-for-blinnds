@@ -2,7 +2,7 @@
   "version_name": "2.43.4",
   "version_code": 27,
   "title": "Update to the latest version",
-  "changelog": "Exports keep their sound while the screen is off or the app is in the background. Audio is captured on the audio thread, the export waits for the real sound instead of padding silence, and an Android foreground service keeps the job alive with progress in the notification shade.",
+  "changelog": "The toolbar now has a Close button: it takes TalkBack straight into the editor content instead of the Reload and Check for updates buttons, and Show toolbar brings the bar back. Exports also keep their sound while the screen is off or the app is in the background: audio is captured on the audio thread, the export waits for the real sound instead of padding silence, and an Android foreground service keeps the job alive with progress in the notification shade.",
   "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.4/voicecut-studio-2.43.4-release.apk",
   "force_update": false
 }
