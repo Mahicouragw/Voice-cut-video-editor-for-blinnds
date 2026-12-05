@@ -2290,6 +2290,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       mute = audioContext.createGain();
       mute.gain.value = 0;
       node.connect(mute).connect(audioContext.destination);
+      node.port.start();
       return { node, mute };
     } catch (e) {
       try { node?.disconnect(); } catch (err) {}
@@ -2581,7 +2582,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
       exportCutHold = false;
       clockRunning = false; audioDone = true;
-      try { tap.port.onmessage = null; } catch (e) {}
+      try { tap.node.port.onmessage = null; } catch (e) {}
       try { tap.node.disconnect(); } catch (e) {}
       try { tap.mute.disconnect(); } catch (e) {}
       try { venc?.close(); } catch (e) {}
@@ -2724,7 +2725,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         // file never opens with silence waiting for the audio graph to wake up.
         if (!clockStarted) { clockStarted = true; clockStart(project.playbackSpeed); }
       };
-      tap.port.onmessage = (event) => {
+      tap.node.port.onmessage = (event) => {
         const data = event && event.data;
         if (!data || !data.planes) return;
         receiveAudio(data.planes, data.frames);
