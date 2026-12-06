@@ -755,3 +755,34 @@ test('ducking off never touches the configured original and music levels', () =>
   assert.equal(core.duckedGain(20, 40, true, true).toFixed(2), '0.12', 'ducking only happens when it is on');
   assert.equal(core.duckedGain(20, 0, true, true), 0.2, 'a zero duck level changes nothing');
 });
+
+test('trim end syncs to last segment end after deletion, so timeline duration is correct', () => {
+  // After deleting a range from the middle or end, project.trimEnd must be
+  // updated to the end of the last kept segment. Otherwise the timeline,
+  // trim end input and TalkBack keep showing the source video's full duration
+  // (e.g. 4:40) even though the deleted part is gone, making it look like
+  // nothing was deleted.
+  assert.match(page, /function syncTrimEndToSegments/);
+  assert.match(page, /Math\.max\(\.\.\.project\.segments\.map\(s => s\.end\)\)/);
+  assert.match(page, /syncTrimEndToSegments\(\);/);
+});
+
+test('fade custom sliders have aria-valuetext so TalkBack reads seconds not raw numbers', () => {
+  // Without aria-valuetext, TalkBack reads the raw slider value (e.g. "0" or
+  // "2.5") which is confusing. With aria-valuetext, TalkBack reads
+  // "Fade in 2 seconds" which is clear and matches the announce message.
+  assert.match(page, /setAttribute\('aria-valuetext',\`Fade in/);
+  assert.match(page, /setAttribute\('aria-valuetext',\`Fade out/);
+});
+
+test('export volume applies configured levels exactly, no ducking when off', () => {
+  // syncAudioPlayback during export uses ducking only when project.ducking
+  // is enabled. With ducking off, music stays at its configured volume (e.g.
+  // 20%) and original audio stays at 100%. No gain changes from TalkBack,
+  // notifications or main-thread delays affect the exported file.
+  assert.match(page, /let effectiveVolume = clip\.volume\/100;/);
+  assert.match(page, /if \(clip\.type==='music' && project\.ducking\.enabled\)/);
+  assert.match(page, /VoiceCutCore\.duckedGain\(clip\.volume, project\.ducking\.level, duckVoice, true\)/);
+  assert.match(page, /if \(video\.volume !== wantedVolume\) video\.volume = wantedVolume;/);
+  assert.match(page, /if \(audioEl\.playbackRate !== project\.playbackSpeed\) audioEl\.playbackRate = project\.playbackSpeed;/);
+});
