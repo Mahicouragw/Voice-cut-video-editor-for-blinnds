@@ -1,6 +1,6 @@
 {
   "name": "voicecut-video-editor",
-  "version": "2.43.5",
+  "version": "2.43.4",
   "private": true,
   "description": "Accessible browser video editor with optional FFmpeg server",
   "scripts": {
