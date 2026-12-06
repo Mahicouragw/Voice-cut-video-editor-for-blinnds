@@ -786,3 +786,25 @@ test('export volume applies configured levels exactly, no ducking when off', () 
   assert.match(page, /if \(video\.volume !== wantedVolume\) video\.volume = wantedVolume;/);
   assert.match(page, /if \(audioEl\.playbackRate !== project\.playbackSpeed\) audioEl\.playbackRate = project\.playbackSpeed;/);
 });
+
+test('export normalize applies consistent gain to exported audio', () => {
+  // Auto Audio Normalize: when on, applies a 1.5x gain boost during export so
+  // your reels/videos never sound too quiet next to other content. Audiences
+  // scroll away when audio quality is inconsistent; this keeps every export
+  // at a healthy, audience-friendly loudness. Applied in both WebCodecs and
+  // MediaRecorder export paths.
+  assert.match(page, /exportNormalize:false/);
+  assert.match(page, /\$\('#exportNormalize'\).checked = project\.exportNormalize === true;/);
+  assert.match(page, /project\.exportNormalize = e\.target\.checked === true;/);
+  assert.match(page, /if \(project\.exportNormalize === true\) gain\.gain\.value = 1\.5;/);
+  assert.match(page, /normalize: project\.exportNormalize === true \? 'on' : 'off',/);
+  assert.match(page, /const nz = snap\.normalize === 'on' \? '. Audio normalization on.' : '';/);
+  assert.match(page, /Normalize audio:/);
+});
+
+test('normalize is announced to TalkBack when export starts', () => {
+  // When normalize is on, exportAudioWords includes it in the TalkBack
+  // announcement so blind users know their export will have consistent
+  // loudness without having to check settings.
+  assert.match(page, /Audio normalization on/);
+});

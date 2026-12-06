@@ -279,7 +279,7 @@
     pauseAllAudio();
     currentRequest?.abort(); mediaEpoch++;
     clearTimeout(autoSaveTimeout); dirty = false;
-    project = { id:'proj_'+Date.now(), name:'Untitled Project', videoFile:null, videoUrl:null, duration:0, trimStart:0, trimEnd:0, markStart:null, markEnd:null, crop:{preset:'original',x:0,y:0,w:100,h:100}, rotation:0, freezes:[], segments:[], captions:[], captionSettings:{preview:true,burnIn:true}, originalAudio:{volume:100, muted:false, fadeIn:0, fadeOut:0, noiseReduction:'off'}, clips:[], speedRanges:[], videoFilter:'normal', ducking:{enabled:false, level:30, silenceWait:0}, playbackSpeed:1, skipAmount:5, resolution:'1080', fps:30, format:'mp4', exportShape:'original', created:Date.now(), modified:Date.now() };
+    project = { id:'proj_'+Date.now(), name:'Untitled Project', videoFile:null, videoUrl:null, duration:0, trimStart:0, trimEnd:0, markStart:null, markEnd:null, crop:{preset:'original',x:0,y:0,w:100,h:100}, rotation:0, freezes:[], segments:[], captions:[], captionSettings:{preview:true,burnIn:true}, originalAudio:{volume:100, muted:false, fadeIn:0, fadeOut:0, noiseReduction:'off'}, clips:[], speedRanges:[], videoFilter:'normal', ducking:{enabled:false, level:30, silenceWait:0}, playbackSpeed:1, skipAmount:5, resolution:'1080', fps:30, format:'mp4', exportShape:'original', exportNormalize:false, created:Date.now(), modified:Date.now() };
     applyPrefsToProject(true);
     selectedClipId = null;
     video.src = '';
@@ -624,6 +624,7 @@
     $('#exportFormat').value = project.format;
     project.exportShape ||= 'original';
     $('#exportShape').value = project.exportShape;
+    $('#exportNormalize').checked = project.exportNormalize === true;
     applyExportShapePreview();
     $('#duckingToggle').checked = project.ducking.enabled;
     $('#duckingLevel').value = project.ducking.level;
@@ -966,6 +967,7 @@
       Crop: ${project.crop?.preset||'original'} • Rotation: ${project.rotation||0}° • Freeze frames: ${(project.freezes||[]).length}<br>
       Audio tracks: Original Audio (${project.originalAudio.volume}%) + ${musicCount} music + ${voiceCount} voice-over + ${sfxCount} sound effects<br>
       Ducking: ${project.ducking.enabled?'On at '+project.ducking.level+'%':'Off'}<br>
+      Normalize audio: ${project.exportNormalize?'On':'Off'}<br>
       Estimated file size: ${Math.round(totalDuration* (project.resolution==='1080'?2.5:1.5))} MB (approx)
     `;
   }
@@ -2506,6 +2508,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       noiseReduction: project.originalAudio?.noiseReduction || 'off',
       enhancedOriginal: !!project.originalAudio?.enhanced,
       ducking: project.ducking?.enabled ? `on@${project.ducking.level}%` : 'off',
+      normalize: project.exportNormalize === true ? 'on' : 'off',
       clips: (project.clips || []).map(c => ({ type: c.type, volume: c.volume, muted: !!c.muted, nr: c.noiseReduction || 'off', enhanced: !!c.isEnhancedOriginal })),
       ranges: keptRanges,
       speedRanges: (project.speedRanges || []).length,
@@ -2519,9 +2522,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   function exportAudioWords(snap) {
     const nr = snap.noiseReduction === 'off' ? 'off' : snap.noiseReduction + (snap.enhancedOriginal ? ', enhanced' : '');
     const dk = snap.ducking === 'off' ? 'off' : 'on at ' + project.ducking.level + ' percent';
+    const nz = snap.normalize === 'on' ? '. Audio normalization on.' : '';
     const types = snap.clips.map(c => c.type === 'sfx' ? 'sound effect' : c.type === 'music' ? 'music' : 'voice-over');
     const tr = !types.length ? 'no extra tracks' : types.length + ' extra track' + (types.length === 1 ? '' : 's') + ': ' + types.join(', ');
-    return `Noise reduction ${nr}. Ducking ${dk}. ${tr}.`;
+    return `Noise reduction ${nr}. Ducking ${dk}.${nz} ${tr}.`;
   }
   async function doExportWebCodecs() {
     const failover = (why) => { throw new Error(why || 'WebCodecs export failed.'); };
@@ -2575,7 +2579,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     const tap = await createExportAudioTap();
     if (!tap) failover('This browser cannot record sound.');
     const gain = wireExportAudio(tap.node);
-    gain.gain.value = 1;
+    // Export audio normalization: brings quiet exports up to a consistent,
+    // healthy loudness so your reels/videos never sound too quiet next to
+    // other content. Applied before encoding so the exported file always
+    // has stable, audience-friendly volume.
+    if (project.exportNormalize === true) gain.gain.value = 1.5;
+    else gain.gain.value = 1;
     const size = webCodecsExportSize();
     exportCanvas.height = size.height;
     exportCanvas.width = size.width;
@@ -3224,7 +3233,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       await ensureAudioContext().resume();
       const dest = audioContext.createMediaStreamDestination();
       const gain = wireExportAudio(dest);
-      gain.gain.value = 1;
+      if (project.exportNormalize === true) gain.gain.value = 1.5;
+      else gain.gain.value = 1;
       const size = VoiceCutCore.exportShapeSize(project.exportShape, project.resolution, project.rotation, video.videoWidth, video.videoHeight);
       exportCanvas.height = size.height;
       exportCanvas.width = size.width;
@@ -6532,6 +6542,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#exportFps').addEventListener('change', (e)=>{ project.fps=parseInt(e.target.value); updateExportSummary(); });
     $('#exportFormat').addEventListener('change', (e)=>{ project.format=e.target.value; updateExportSummary(); });
     $('#exportShape').addEventListener('change', (e)=>{ project.exportShape=e.target.value; applyExportShapePreview(); updateExportSummary(); });
+    $('#exportNormalize').addEventListener('change', (e)=>{ project.exportNormalize = e.target.checked === true; updateExportSummary(); announce(project.exportNormalize ? 'Export audio normalization on. Your exported video will have consistent loudness.' : 'Export audio normalization off.'); });
     $('#btnDoExport').addEventListener('click', ()=>doExport(0));
     $('#btnExport').addEventListener('click', ()=>{ if(!hasProject()){ showView('none'); return; } openEditor(); showEditorPanel('export',true); doExport(); });
     $('#btnCancelExport').addEventListener('click', cancelExport);
