@@ -173,6 +173,21 @@
     const kept = VoiceCutCore.retainedDuration(p);
     return {kept, total, cut: total - kept > 1};
   }
+  // After segments change (delete, split), keep project.trimEnd in sync with
+  // the actual end of the last kept segment. Otherwise the timeline, trim
+  // end input and TalkBack announcements keep showing the source video's full
+  // duration (e.g. 4:40) even after the user deleted the end part, making it
+  // look like nothing was deleted.
+  function syncTrimEndToSegments() {
+    if (!project.segments || project.segments.length === 0) {
+      project.trimEnd = 0;
+      return;
+    }
+    const lastEnd = Math.max(...project.segments.map(s => s.end));
+    if (project.trimEnd == null || project.trimEnd > lastEnd + 0.01) {
+      project.trimEnd = lastEnd;
+    }
+  }
   function projectCardHTML(p) {
     const rt = retainedAndTotal(p);
     const extra = rt.cut ? ` Originally ${formatTimeVerbose(rt.total)}.` : '';
@@ -1670,6 +1685,7 @@
         // playback and export all fail with "No video segments remain".
         if (project.segments.length <= 1) { announce('This is the only video part left. Keep at least one part, or undo and trim instead.', true); return; }
         project.segments.splice(segIndex,1);
+        syncTrimEndToSegments();
         pushHistory();
         renderAll();
         announce('Video segment deleted.');
@@ -1769,6 +1785,7 @@
       const newSeg2 = {id:uid(), start:pos, end:seg.end, label: seg.label+' B'};
       project.segments.splice(segIndex,1,newSeg1,newSeg2);
     }
+    syncTrimEndToSegments();
     pushHistory();
     renderAll();
     announce(`Video split at ${formatTimeVerbose(pos)}.`);
@@ -1842,6 +1859,7 @@
     try {
       const pieces = VoiceCutCore.deleteRange(project, m.ms, m.me);
       project.segments = pieces.map(s=>({...s, id:uid(), label:'Segment'}));
+      syncTrimEndToSegments();
       selectedClipId = null; pushHistory(); renderAll();
       announce(`Deleted ${formatTimeVerbose(m.ms)} to ${formatTimeVerbose(m.me)}. Export will skip it. Undo is available.`);
     } catch(e) { announce(e.message, true); }
@@ -1851,6 +1869,7 @@
     try {
       project.segments = VoiceCutCore.splitAt(project, m.ms).map(s=>({...s, id:uid(), label:'Segment'}));
       project.segments = VoiceCutCore.splitAt(project, m.me).map(s=>({...s, id:uid(), label:'Segment'}));
+      syncTrimEndToSegments();
       const mid = project.segments.find(s=>Math.abs(s.start-m.ms)<0.02 && Math.abs(s.end-m.me)<0.02);
       selectedClipId = mid?mid.id:null;
       pushHistory(); renderAll();
@@ -4033,7 +4052,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
                 if (after < before - 0.005) { project.segments = next.map(s=>({...s, id:uid(), label:'Segment'})); applied++; cutSecs += before-after; }
               }
             } catch(e) { /* gap list missing: the saved file is still correct */ }
-            if (applied) { selectedClipId = null; pushHistory(); renderAll(); }
+            if (applied) { syncTrimEndToSegments(); selectedClipId = null; pushHistory(); renderAll(); }
           }
         }
         silenceTickStop();showSilenceProgress(100);
@@ -4108,6 +4127,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           if (after < before - 0.005) { project.segments = next.map(s=>({...s, id:uid(), label:'Segment'})); applied++; cutSecs += before-after; }
         }
         if (!applied) throw new Error('Quiet gaps cover almost the whole video. Nothing was removed.');
+        syncTrimEndToSegments();
         selectedClipId = null; pushHistory(); renderAll();
         const deviceReplaceWanted = $('#silenceReplaceVideo')?.checked === true;
         const message = `Removed ${applied} silent ${applied===1?'gap':'gaps'}. Timeline is shorter by ${cutSecs.toFixed(1)} seconds. Export will skip them. Undo is available.` + sensNote
@@ -6247,6 +6267,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         const ds=parseTime($('#delRangeStart').value), de=parseTime($('#delRangeEnd').value);
         const pieces=VoiceCutCore.deleteRange(project,ds,de);
         project.segments=pieces.map(s=>({...s,id:uid(),label:'Segment'}));
+        syncTrimEndToSegments();
         selectedClipId=null; pushHistory(); renderAll();
         announce(`Deleted ${formatTimeVerbose(ds)} to ${formatTimeVerbose(de)}. Export will skip it.`);
       }catch(e){ announce(e.message,true); }
@@ -6457,9 +6478,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#fadeOutSelect').addEventListener('change', (e)=>{ const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip){ announce('Select a music or voice-over track first, then set its fade out.', true); renderAll(); return; } clip.fadeOut=parseFloat(e.target.value); pushHistory(); renderAll(); announce(`Fade out set to ${clip.fadeOut} seconds on ${clip.name}.`); });
     if ($('#musicAutoFadeToggle')) $('#musicAutoFadeToggle').addEventListener('change', (e)=>{ project.musicAutoFade = { enabled: !!e.target.checked, duration: Number(project.musicAutoFade?.duration) || 2 }; pushHistory(); renderAll(); announce(`Automatic background music fade out at the end of the video ${project.musicAutoFade.enabled ? 'on' : 'off'}.`); });
     if ($('#musicAutoFadeDuration')) $('#musicAutoFadeDuration').addEventListener('change', (e)=>{ project.musicAutoFade = { enabled: project.musicAutoFade?.enabled === true, duration: parseFloat(e.target.value) || 2 }; pushHistory(); renderAll(); announce(`Automatic music fade out lasts ${project.musicAutoFade.duration} seconds.`); });
-    $('#fadeInCustom').addEventListener('input', (e)=>{ $('#fadeInCustomVal').textContent=e.target.value+'s'; if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip) clip.fadeIn=parseFloat(e.target.value); } });
+    $('#fadeInCustom').addEventListener('input', (e)=>{ const v=e.target.value; $('#fadeInCustomVal').textContent=v+'s'; $('#fadeInCustom').setAttribute('aria-valuetext',`Fade in ${v} seconds`); if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip) clip.fadeIn=parseFloat(v); } });
     $('#fadeInCustom').addEventListener('change', ()=>{ if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip){ pushHistory(); renderAll(); announce(`Fade in set to ${clip.fadeIn} seconds.`); } } });
-    $('#fadeOutCustom').addEventListener('input', (e)=>{ $('#fadeOutCustomVal').textContent=e.target.value+'s'; if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip) clip.fadeOut=parseFloat(e.target.value); } });
+    $('#fadeOutCustom').addEventListener('input', (e)=>{ const v=e.target.value; $('#fadeOutCustomVal').textContent=v+'s'; $('#fadeOutCustom').setAttribute('aria-valuetext',`Fade out ${v} seconds`); if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip) clip.fadeOut=parseFloat(v); } });
     $('#fadeOutCustom').addEventListener('change', ()=>{ if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip){ pushHistory(); renderAll(); announce(`Fade out set to ${clip.fadeOut} seconds.`); } } });
     $('#duckingToggle').addEventListener('change', (e)=>{ project.ducking.enabled=e.target.checked; pushHistory(); announce(`Voice ducking ${e.target.checked?'enabled':'disabled'}.`); });
     $('#duckingLevel').addEventListener('change', (e)=>{ project.ducking.level=parseInt(e.target.value); pushHistory(); announce(`Ducking level set to ${e.target.value} percent.`); });
