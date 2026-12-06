@@ -611,6 +611,26 @@ test('export audio deficit uses frozen clock when paused, not zero', () => {
   assert.match(page, /clockRunning \? clockNowUs\(\) \/ 1000000 : clockUs \/ 1000000/);
 });
 
+test('export clock uses visible time so it does not advance while hidden', () => {
+  // The export clock must use exportVisibleNow() instead of performance.now()
+  // directly. Otherwise the clock keeps running while the page is hidden in
+  // another app, the audio deficit grows, and the export enters a rapid
+  // hold/resume cycle that stutters the exported sound and repeats
+  // "Waiting for the sound" on TalkBack.
+  assert.match(page, /const now = exportVisibleNow\(\);/);
+  assert.match(page, /clockWall = exportVisibleNow\(\);/);
+  assert.match(page, /The clock uses\n    \/\/ visible time \(exportVisibleNow\)/);
+});
+
+test('export hold announcement is throttled so TalkBack is not stuck in a loop', () => {
+  // The "Waiting for the sound" announcement must not repeat every frame.
+  // It announces once when entering hold, then throttles repeats to at most
+  // every 8 seconds so TalkBack is not stuck in an announcement loop while
+  // audio catches up after the user returns from another app.
+  assert.match(page, /lastHoldAnnounce = exportVisibleNow\(\);/);
+  assert.match(page, /exportVisibleNow\(\) - lastHoldAnnounce >= 8000/);
+});
+
 test('deleted video ranges keep continuous music without jumping', () => {
   const core = require('../web/core');
   // A song plays continuously across a deleted range: kept-timeline seconds

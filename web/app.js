@@ -2598,16 +2598,21 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       ctx.drawImage(video, rect.x, rect.y, rect.w, rect.h, -w / 2, -h / 2, w, h); ctx.restore(); ctx.filter = 'none';
     };
     // Export clock: both tracks stamp from this, and it pauses across seeks,
-    // so a slow seek can never stretch the audio or captions.
+    // so a slow seek can never stretch the audio or captions. The clock uses
+    // visible time (exportVisibleNow) so it does not advance while the page is
+    // hidden in another app. Otherwise the clock keeps running on performance.now()
+    // while audio blocks arrive slowly (throttled page), the deficit grows, the
+    // export holds, resumes, holds again — a rapid cycle that stutters the
+    // exported audio and repeats "Waiting for the sound" on TalkBack.
     let clockUs = 0, clockWall = 0, clockRate = 1, clockRunning = false;
     const clockTick = () => {
       if (!clockRunning) return;
-      const now = performance.now();
+      const now = exportVisibleNow();
       clockUs += Math.max(0, (now - clockWall) * 1000 * clockRate);
       clockWall = now;
     };
     const clockNowUs = () => { clockTick(); return Math.round(clockUs); };
-    const clockStart = (rate) => { clockRate = rate; clockWall = performance.now(); clockRunning = true; };
+    const clockStart = (rate) => { clockRate = rate; clockWall = exportVisibleNow(); clockRunning = true; };
     const clockPause = () => { clockTick(); clockRunning = false; };
     const mux = new window.VoiceCutMuxer.WCMuxer({ fragmentUs: 1000000 });
     const fileParts = [];
@@ -2732,7 +2737,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       let needPostCutFadeIn = false, heldAudioBlock = null;
       let pumpStarted = false, clockStarted = false, pumpStartWall = 0;
       let audioBlocksEncoded = 0, capturedFrames = 0;
-      let holdingForAudio = false, holdStartedAt = 0, holdStartedVisible = 0, lastHoldResumeTry = 0, audioHoldMs = 0, audioHoldCount = 0;
+      let holdingForAudio = false, holdStartedAt = 0, holdStartedVisible = 0, lastHoldResumeTry = 0, lastHoldAnnounce = 0, audioHoldMs = 0, audioHoldCount = 0;
       // True only while the picture is jumping across a deleted range. Sound
       // captured during that jump has no place on the kept timeline, so it is
       // discarded instead of stretching the file (a hold, by contrast, keeps
@@ -2912,10 +2917,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               const action = audioCatchUp();
               if (action === 'hold') {
                 if (!holdingForAudio) {
-                  holdingForAudio = true; holdStartedAt = performance.now(); holdStartedVisible = exportVisibleNow(); lastHoldResumeTry = holdStartedVisible; audioHoldCount++;
+                  holdingForAudio = true; holdStartedAt = performance.now(); holdStartedVisible = exportVisibleNow(); lastHoldResumeTry = holdStartedVisible; lastHoldAnnounce = exportVisibleNow(); audioHoldCount++;
                   clockPause(); video.pause();
+                  // Announce once when entering hold, then throttle repeats to
+                  // at most every 8 seconds so TalkBack is not stuck in a
+                  // "waiting for the sound" loop while audio catches up.
                   announce('Waiting for the sound so the export stays in time.');
                   if (audioContext.state !== 'running') { try { await audioContext.resume(); } catch (e) {} }
+                } else if (exportVisibleNow() - lastHoldAnnounce >= 8000) {
+                  lastHoldAnnounce = exportVisibleNow();
+                  announce('Waiting for the sound so the export stays in time.');
                 }
                 if (exportVisibleNow() - holdStartedVisible > 25000) {
                   throw new Error('The sound stopped coming back, so the export was stopped instead of saving a file with missing sound. Try exporting again; the export now waits while the app is in the background instead of giving up.');
