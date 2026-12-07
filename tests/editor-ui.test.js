@@ -455,7 +455,7 @@ test('2.42 inserted music starts where the user stopped, not seconds in',()=>{
   for (const btn of ['btnAddMusic','btnAddMusic2','btnImportAudioEditor','btnAddSfx','btnImportVoiceover','btnImportVO2']) {
     assert.match(app, new RegExp("'#" + btn + "'\\).addEventListener\\('click', \\(\\)=>\\{ pickAudioInsertPoint"), 'button '+btn+' keeps its own sound type and spot');
   }
-  assert.match(app, /const point=takeAudioInsertPoint\(\); if\(f\) addAudioFile\(f,point\.type,point\.at\)/, 'file dialog keeps the picked spot and type');
+  assert.match(app, /const point=takeAudioInsertPoint\(\); if\(f\) { await addAudioFile\(f,point\.type,point\.at\); }/, 'file dialog keeps the picked spot and type');
 });
 
 test('settings shows the app version and can check for updates there too', () => {

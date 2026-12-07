@@ -496,11 +496,24 @@
     // to the rebuilds. Only a changed percent touches the page.
     if (el.textContent !== text) el.textContent = text;
   }
+  // Track whether TalkBack is actively speaking so announcements never cut it
+  // off mid-sentence. The live region is only overwritten when it is silent
+  // or when the new message is urgent (assertive).
+  let lastAnnounceTime = 0;
+  const ANNOUNCE_MIN_GAP = 700; // ms between polite announcements
   // TalkBack must not be interrupted mid-sentence by export progress. Percent
   // updates stay in a non-live element and are spoken only when the user asks,
   // through the Read Progress button.
   function announce(msg, assertive=false, long=false) {
+    const now = performance.now();
     const el = assertive ? $('#aria-live-assertive') : $('#aria-live-polite');
+    // Never interrupt an in-progress polite announcement. Export progress and
+    // non-urgent status wait until the previous polite message has aired.
+    if (!assertive && now - lastAnnounceTime < ANNOUNCE_MIN_GAP && el.textContent.trim().length > 0) {
+      $('#statusText').textContent = msg;
+      return;
+    }
+    lastAnnounceTime = now;
     el.textContent = '';
     setTimeout(()=>{ el.textContent = msg; }, 50);
     $('#statusText').textContent = msg;
@@ -1218,68 +1231,78 @@
   }
 
   function clipTypeLabel(type) { return type==='music' ? 'Music' : type==='sfx' ? 'Sound effect' : 'Voice-over'; }
-  function addAudioFile(file, type='music', position=video.currentTime || 0) {
+  async function addAudioFile(file, type='music', position=video.currentTime || 0) {
     if (!file) return;
-    ensureAudioContext();
-    const url = URL.createObjectURL(file);
-    const audio = new Audio();
-    audio.src = url;
-    audio.addEventListener('error', () => { URL.revokeObjectURL(url); announce('Audio cannot be decoded by this browser.', true); }, {once:true});
-    audio.addEventListener('loadedmetadata', async ()=>{
-      if (!Number.isFinite(audio.duration)) {
+    return new Promise((resolve, reject) => {
+      ensureAudioContext();
+      const url = URL.createObjectURL(file);
+      const audio = new Audio();
+      audio.src = url;
+      let settled = false;
+      const settle = () => { if (settled) return; settled = true; resolve(); };
+      audio.addEventListener('error', () => { if (settled) return; settled = true; URL.revokeObjectURL(url); announce('Audio cannot be decoded by this browser.', true); reject(new Error('Audio cannot be decoded by this browser.')); }, {once:true});
+      audio.addEventListener('loadedmetadata', async ()=>{
         try {
-          const decoded = await ensureAudioContext().decodeAudioData(await file.arrayBuffer());
-          Object.defineProperty(audio, 'duration', {value: decoded.duration});
-        } catch { announce('Could not determine recording duration. Try importing another audio format.',true); return; }
-      }
-      // Freed track numbers are reused (2.39): deleting Track 1 frees 1.
-      const nextTrackIndex = VoiceCutCore.nextTrackIndex(project.clips.filter(c=>c.type===type).map(c=>c.trackIndex));
-      // Overlay clips live on the KEPT timeline, but the playhead reports a
-      // position in the original video. Map it, or a song dropped after a
-      // deleted range would land seconds late or never play at all.
-      const startTime = keptTimeAt(position);
-      const clip = {
-        id: uid(),
-        name: file.name.replace(/\.[^/.]+$/,''),
-        type,
-        file,
-        url,
-        startTime,
-        trimStart: 0,
-        trimEnd: 0,
-        duration: audio.duration || 60,
-        // Uploaded audio must sound exactly like the original file: the
-        // volume chosen in Settings (full by default), no effects. Users
-        // lower it themselves with the slider.
-        volume: defaultClipVolume(),
-        muted: false,
-        fadeIn: 0,
-        fadeOut: 0,
-        noiseReduction: 'off',
-        trackIndex: nextTrackIndex
-      };
-      // A new song stops the previous one: earlier music ends where this
-      // starts. The gap is measured on the KEPT timeline, because deleted
-      // video ranges take no time, so a cut can never leave a silent hole
-      // or chop the earlier song in the wrong place.
-      let stopped = 0;
-      if (type==='music') for (const c of project.clips.filter(c=>c.type==='music')) {
-        const audibleEnd = c.startTime + (c.duration - c.trimStart - c.trimEnd);
-        if (c.startTime < startTime && audibleEnd > startTime + 0.05) {
-          // Both starts are KEPT-timeline seconds, so the overlap is a plain
-          // subtraction. Mapping the earlier song's start through the player
-          // timeline again cut it in the wrong place after deleted parts.
-          const gap = Math.max(0, startTime - c.startTime);
-          c.trimEnd = Math.max(0, Math.min(c.duration - c.trimStart, c.duration - c.trimStart - gap));
-          stopped++;
-        }
-      }
-      project.clips.push(clip);
-      pushHistory();
-      renderAll();
-      announce(`${clipTypeLabel(type)} Track ${nextTrackIndex} added at ${formatTimeVerbose(startTime)}. ${clip.name}. Duration ${formatTimeVerbose(clip.duration)}. Volume ${clip.volume} percent.${stopped?` Previous song stopped here.`:''}`);
-      // Auto play preview?
-      createAudioNodeForClip(clip);
+          if (!Number.isFinite(audio.duration)) {
+            try {
+              const decoded = await ensureAudioContext().decodeAudioData(await file.arrayBuffer());
+              Object.defineProperty(audio, 'duration', {value: decoded.duration});
+            } catch { announce('Could not determine recording duration. Try importing another audio format.',true); settle(); return; }
+          }
+          // Freed track numbers are reused (2.39): deleting Track 1 frees 1.
+          const nextTrackIndex = VoiceCutCore.nextTrackIndex(project.clips.filter(c=>c.type===type).map(c=>c.trackIndex));
+          // Overlay clips live on the KEPT timeline, but the playhead reports a
+          // position in the original video. Map it, or a song dropped after a
+          // deleted range would land seconds late or never play at all.
+          const startTime = keptTimeAt(position);
+          const clip = {
+            id: uid(),
+            name: file.name.replace(/\.[^/.]+$/,''),
+            type,
+            file,
+            url,
+            startTime,
+            trimStart: 0,
+            trimEnd: 0,
+            duration: audio.duration || 60,
+            // Uploaded audio must sound exactly like the original file: the
+            // volume chosen in Settings (full by default), no effects. Users
+            // lower it themselves with the slider.
+            volume: defaultClipVolume(),
+            muted: false,
+            fadeIn: 0,
+            fadeOut: 0,
+            noiseReduction: 'off',
+            trackIndex: nextTrackIndex
+          };
+          // A new song stops the previous one: earlier music ends where this
+          // starts. The gap is measured on the KEPT timeline, because deleted
+          // video ranges take no time, so a cut can never leave a silent hole
+          // or chop the earlier song in the wrong place.
+          let stopped = 0;
+          if (type==='music') for (const c of project.clips.filter(c=>c.type==='music')) {
+            const audibleEnd = c.startTime + (c.duration - c.trimStart - c.trimEnd);
+            if (c.startTime < startTime && audibleEnd > startTime + 0.05) {
+              // Both starts are KEPT-timeline seconds, so the overlap is a plain
+              // subtraction. Mapping the earlier song's start through the player
+              // timeline again cut it in the wrong place after deleted parts.
+              const gap = Math.max(0, startTime - c.startTime);
+              c.trimEnd = Math.max(0, Math.min(c.duration - c.trimStart, c.duration - c.trimStart - gap));
+              stopped++;
+            }
+          }
+          project.clips.push(clip);
+          pushHistory();
+          renderAll();
+          announce(`${clipTypeLabel(type)} Track ${nextTrackIndex} added at ${formatTimeVerbose(startTime)}. ${clip.name}. Duration ${formatTimeVerbose(clip.duration)}. Volume ${clip.volume} percent.${stopped?` Previous song stopped here.`:''}`);
+          // Auto play preview?
+          createAudioNodeForClip(clip);
+          settle();
+        } catch (e) { if (settled) return; settled = true; reject(e); }
+      }, {once:true});
+      // If metadata is already ready (cached audio), the event may have fired
+      // before the listener was added: resolve immediately so callers don't hang.
+      if (audio.readyState >= 1) settle();
     });
   }
 
@@ -2079,14 +2102,14 @@
         const cached = pendingRecording.effect;
         const effected = (cached && cached.filter === filter) ? cached.blob
           : audioBufferToWavBlob(await renderVoiceFilter(await decodeAudioFile(blob), filter));
-        addAudioFile(new File([effected],`Voiceover_${Date.now()}_${filter}.wav`,{type:'audio/wav'}),'voiceover',position);
+        await addAudioFile(new File([effected],`Voiceover_${Date.now()}_${filter}.wav`,{type:'audio/wav'}),'voiceover',position);
         clearRecordPreview(); closeRecordDialog();
         announce('Voice-over applied with ' + label + '.');
         return;
       } catch(e) { announce('The ' + label + ' effect failed. Applying the plain recording instead.', true); }
     }
     const extension = blob.type.includes('mp4') ? 'm4a' : 'webm';
-    addAudioFile(new File([blob],`Voiceover_${Date.now()}.${extension}`,{type:blob.type}),'voiceover',position);
+    await addAudioFile(new File([blob],`Voiceover_${Date.now()}.${extension}`,{type:blob.type}),'voiceover',position);
     clearRecordPreview(); closeRecordDialog();
     announce('Voice-over applied.');
   }
@@ -5233,7 +5256,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               model: 'auto',
             }, { timeoutMs: 90000 });
             if (ttsBlob instanceof Blob && ttsBlob.size > 100) narrationBlob = ttsBlob;
-          } catch {}
+            else announce('Narration came back empty and was skipped.', true);
+          } catch (e) {
+            announce('Narration could not be generated: ' + (e.message || 'service unavailable'), true);
+          }
         }
 
         if (scenes.length > 1 && finalAnalysis.musicRequested) {
@@ -5245,7 +5271,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               model: 'auto',
             }, { timeoutMs: 120000 });
             if (mBlob instanceof Blob && mBlob.size > 100) musicBlob = mBlob;
-          } catch {}
+            else announce('Background music came back empty and was skipped.', true);
+          } catch (e) {
+            announce('Background music could not be generated: ' + (e.message || 'service unavailable'), true);
+          }
         }
 
         renderStudioStageProgress('syncing', 'Synchronizing Audio and Video', finalAnalysis);
@@ -5462,17 +5491,17 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if (comp.narrationBlob) {
           const voExt = (comp.narrationBlob.type || '').includes('wav') ? 'wav' : 'mp3';
           const voFile = new File([comp.narrationBlob], `ai-narration.${voExt}`, { type: comp.narrationBlob.type || 'audio/mpeg' });
-          addAudioFile(voFile, 'voiceover', 0);
+          await addAudioFile(voFile, 'voiceover', 0);
         }
         if (comp.musicBlob) {
-          const mExt = (comp.musicBlob.type || '').includes('wav') ? 'wav' : 'mp3';
+          const mExt = (comp.musicBlob.type || 'wav') ? 'wav' : 'mp3';
           const mFile = new File([comp.musicBlob], `ai-background-music.${mExt}`, { type: comp.musicBlob.type || 'audio/mpeg' });
-          addAudioFile(mFile, 'music', 0);
+          await addAudioFile(mFile, 'music', 0);
         }
         if (comp.sfxBlob) {
-          const sExt = (comp.sfxBlob.type || '').includes('wav') ? 'wav' : 'mp3';
+          const sExt = (comp.sfxBlob.type || 'wav') ? 'wav' : 'mp3';
           const sFile = new File([comp.sfxBlob], `ai-sound-effects.${sExt}`, { type: comp.sfxBlob.type || 'audio/mpeg' });
-          addAudioFile(sFile, 'sfx', 0);
+          await addAudioFile(sFile, 'sfx', 0);
         }
       }
       captionDefaults();
@@ -5703,7 +5732,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         }
         if (nextClip.narration && !nextClip.embeddedNarration) {
           const voFile = new File([nextClip.narration.blob], 'continuation-narration.mp3', { type: 'audio/mpeg' });
-          addAudioFile(voFile, 'voiceover', prevDuration);
+          await addAudioFile(voFile, 'voiceover', prevDuration);
         }
         for (const c of project.clips) if (c.url) createAudioNodeForClip(c);
         statusEl.textContent = 'Extended clip merged cleanly.';
@@ -6221,8 +6250,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       pendingAudioType = 'music';
       return { at: at === null ? ((video && video.currentTime) || 0) : at, type };
     }
-    $('#fileAudio').addEventListener('change', (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint(); if(f) addAudioFile(f,point.type,point.at); e.target.value=''; });
-    $('#fileVoiceover').addEventListener('change', (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint('voiceover'); if(f) addAudioFile(f,'voiceover',point.at); e.target.value=''; });
+    $('#fileAudio').addEventListener('change', async (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint(); if(f) { await addAudioFile(f,point.type,point.at); } e.target.value=''; });
+    $('#fileVoiceover').addEventListener('change', async (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint('voiceover'); if(f) { await addAudioFile(f,'voiceover',point.at); } e.target.value=''; });
 
     $('#btnUploadVideoEditor').addEventListener('click', ()=>$('#fileVideo').click());
     $('#btnAddMusic').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
