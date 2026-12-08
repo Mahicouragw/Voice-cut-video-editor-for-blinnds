@@ -40,8 +40,10 @@ jobs:
           if ! new_result=$("$tools/apksigner" verify --print-certs "$new" 2>&1); then
             echo "::error title=Candidate APK signature::$new_result"; exit 1
           fi
-          old_cert=$(printf '%s\n' "$old_result" | grep 'Signer #1 certificate SHA-256 digest:' | sed -n '1p')
-          new_cert=$(printf '%s\n' "$new_result" | grep 'Signer #1 certificate SHA-256 digest:' | sed -n '1p')
+          echo "::notice title=Old signature output::${old_result//$'\n'/ | }"
+          echo "::notice title=Candidate signature output::${new_result//$'\n'/ | }"
+          old_cert=$(printf '%s\n' "$old_result" | grep -i 'certificate SHA-256 digest:' | sed -n '1p' || true)
+          new_cert=$(printf '%s\n' "$new_result" | grep -i 'certificate SHA-256 digest:' | sed -n '1p' || true)
           echo "::notice title=Installed release signer::$old_cert"
           echo "::notice title=Candidate update signer::$new_cert"
           if [[ "$old_cert" != "$new_cert" ]]; then
