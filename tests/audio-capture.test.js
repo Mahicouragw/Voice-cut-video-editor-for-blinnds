@@ -18,6 +18,7 @@ function loadTap() {
   const posted = [];
   const sandbox = {
     Float32Array,
+    currentFrame: 0,
     AudioWorkletProcessor: class {
       constructor() {
         this.port = { postMessage: (data, transfer) => posted.push({ data, transfer }) };
@@ -27,7 +28,7 @@ function loadTap() {
   };
   vm.createContext(sandbox);
   vm.runInContext(found[1], sandbox);
-  return { Tap: processors['voicecut-export-tap'], posted };
+  return { Tap: processors['voicecut-export-tap'], posted, sandbox };
 }
 
 test('the export tap registers itself with the audio thread', () => {
@@ -36,7 +37,7 @@ test('the export tap registers itself with the audio thread', () => {
 });
 
 test('the export tap hands back every sample it is given, in order', () => {
-  const { Tap, posted } = loadTap();
+  const { Tap, posted, sandbox } = loadTap();
   const tap = new Tap();
   const channels = 2;
   const total = 4096 + 128 * 3; // four whole blocks, then a partial one
@@ -45,11 +46,13 @@ test('the export tap hands back every sample it is given, in order', () => {
   const renderSize = 128; // the audio thread's real quantum
   for (let at = 0; at < total; at += renderSize) {
     const frames = Math.min(renderSize, total - at);
+    sandbox.currentFrame = at;
     tap.process([[left.subarray(at, at + frames), right.subarray(at, at + frames)]]);
   }
   assert.equal(posted.length, 4, 'whole 1024-frame blocks are posted; the tail waits for the main thread');
   posted.forEach((entry, index) => {
     assert.equal(entry.data.frames, 1024);
+    assert.equal(entry.data.startFrame, index * 1024);
     assert.equal(entry.data.planes.length, channels);
     assert.equal(entry.transfer.length, channels, 'buffers move without a copy');
     for (let c = 0; c < channels; c++) {
@@ -89,4 +92,25 @@ test('a channel count change starts a fresh block instead of mixing layouts', ()
   assert.equal(posted.length, 1, 'the mono render posts its own complete block');
   assert.equal(posted[0].data.planes.length, 1);
   assert.equal(posted[0].data.planes[0].length, 1024);
+});
+
+const core = require('../web/core.js');
+test('hold intervals retain only actual samples outside pauses, including split blocks', () => {
+  const slices = (holds) => core.audioSlicesOutsideHolds(100, 100, holds);
+  assert.deepEqual(slices([]), [{offset:0,frames:100}]);
+  assert.deepEqual(slices([{start:125,end:175}]), [{offset:0,frames:25},{offset:75,frames:25}]);
+  assert.deepEqual(slices([{start:125,end:null}]), [{offset:0,frames:25}]);
+  assert.deepEqual(slices([{start:0,end:110},{start:130,end:150},{start:190,end:220}]), [{offset:10,frames:20},{offset:50,frames:40}]);
+  assert.deepEqual(slices([{start:0,end:null}]), []);
+  assert.throws(()=>core.audioSlicesOutsideHolds(NaN, 100, []));
+});
+
+test('audio blocks carry the actual start frame across rendering quanta', () => {
+  const { Tap, posted, sandbox } = loadTap();
+  const tap = new Tap();
+  for (let at=4096; at<5120; at+=128) {
+    sandbox.currentFrame = at;
+    tap.process([[new Float32Array(128),new Float32Array(128)]]);
+  }
+  assert.equal(posted[0].data.startFrame, 4096);
 });

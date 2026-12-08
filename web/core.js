@@ -549,6 +549,26 @@
     if (holding) return deficit <= resume ? 'resume' : 'hold';
     return deficit > hold ? 'hold' : 'ok';
   }
+  // Retain only portions of an audio-thread block outside paused-export
+  // intervals. Frame coordinates are AudioContext frames, not wall time, so
+  // queued messages posted before a pause remain distinguishable from sound
+  // rendered while the media elements were paused. Never synthesize samples.
+  function audioSlicesOutsideHolds(startFrame, frameCount, holds) {
+    if (!Number.isSafeInteger(startFrame) || startFrame < 0 || !Number.isSafeInteger(frameCount) || frameCount < 0) throw new Error('Invalid captured audio frame range');
+    let slices = [[startFrame, startFrame + frameCount]];
+    for (const hold of holds) {
+      const from = hold.start, to = hold.end == null ? Infinity : hold.end;
+      if (!Number.isSafeInteger(from) || from < 0 || !(to === Infinity || (Number.isSafeInteger(to) && to >= from))) throw new Error('Invalid audio hold range');
+      slices = slices.flatMap(([a, b]) => {
+        if (b <= from || a >= to) return [[a, b]];
+        const kept = [];
+        if (a < from) kept.push([a, from]);
+        if (b > to) kept.push([to, b]);
+        return kept;
+      });
+    }
+    return slices.filter(([a, b]) => b > a).map(([a, b]) => ({ offset: a - startFrame, frames: b - a }));
+  }
   // 2.39: track numbers survive deletes. Smallest positive int not in
   // use, so removing Track 1 of {1,2} frees 1 instead of duplicating 2.
   function nextTrackIndex(used) {
@@ -633,7 +653,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);
