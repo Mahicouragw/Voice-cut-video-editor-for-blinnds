@@ -21,7 +21,7 @@ To make an update available:
    release. Verify the package ID, version name, version code, signer, and
    installation and launch before publishing. The version code must be higher
    than the previous release and the version name must match the release tag.
-2. Create a **draft** GitHub Release with a tag such as `v2.43.6`. Upload the
+2. Create a **draft** GitHub Release with a tag such as `v2.43.7`. Upload the
    verified APK with the exact filename above. If you use another asset name,
    the stable link will not work. Publish the draft only after upload and
    verification; the publish event triggers the website workflow.
@@ -57,3 +57,9 @@ upgrade and launch on an Android emulator. Test the candidate on a physical
 device before attaching it to a release.
 It does not publish a release automatically. Never use an untested candidate as
 a production APK.
+
+The 2.43.6/code 29 candidate was installed on a test phone, so subsequent
+update candidates must use a version code above 29. The Android wrapper loads
+the deployed website; building a new APK alone does not put branch-only web
+audio fixes into that deployed website. Test the website change on the actual
+intended origin before claiming that an installed APK contains the fix.

@@ -66,5 +66,26 @@ const assert = require('node:assert/strict');
       assert.ok(min > median - 15, `${format} music must not drop out: minimum ${min}, median ${median}`);
       await page.close();
     }
+    // If no pre-pause audio ever arrives, paused rendering must not count as
+    // catch-up and produce a successful file full of silence.
+    const failed = await browser.newPage();
+    await failed.goto('http://127.0.0.1:3102');
+    await failed.setInputFiles('#fileVideo', video);
+    await failed.waitForFunction(()=>document.querySelector('#mainVideo').duration > 5,{}, {timeout:30000});
+    await failed.setInputFiles('#fileAudio', music);
+    await failed.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Music Track'),{}, {timeout:30000});
+    await failed.evaluate(()=>{
+      const original = window.VoiceCutCore.audioCatchUpAction;
+      window.VoiceCutCore.audioCatchUpAction = (deficit, holding, high, low) =>
+        document.querySelector('#mainVideo').currentTime > 1.5 ? 'hold' : original(deficit, holding, high, low);
+    });
+    await failed.locator('#tab-export').click();
+    await failed.locator('#exportFormat').selectOption('mp4');
+    await failed.locator('#btnDoExport').click();
+    await failed.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export failed:'),{}, {timeout:60000});
+    assert.match(await failed.locator('#exportStatus').textContent(), /sound stopped coming back/);
+    assert.equal(await failed.locator('#btnDownloadExported').isVisible(), false, 'failed export must not offer a damaged file');
+    await failed.close();
+    console.log('Direct export fails rather than saving when held sound cannot catch up.');
   } finally { if(browser) await browser.close(); server.kill(); }
 })().catch(e=>{ console.error(e); process.exitCode=1; });

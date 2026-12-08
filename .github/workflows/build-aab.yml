@@ -14,11 +14,11 @@ on:
         description: Build an APK candidate with the existing public VoiceCut signing identity
       release_name:
         type: string
-        default: '2.43.6'
+        default: '2.43.7'
         description: APK version name, matching the future v-tag
       release_code:
         type: string
-        default: '29'
+        default: '30'
         description: APK version code, greater than all previously installed builds
 permissions:
   contents: read
@@ -73,21 +73,21 @@ jobs:
       - name: Build a release APK candidate
         if: github.event_name == 'pull_request' || inputs.release_candidate
         env:
-          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.6' || inputs.release_name }}
-          VERSION_CODE: ${{ github.event_name == 'pull_request' && '29' || inputs.release_code }}
+          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.7' || inputs.release_name }}
+          VERSION_CODE: ${{ github.event_name == 'pull_request' && '30' || inputs.release_code }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid version name'; exit 1; }
-          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] && [ "$VERSION_CODE" -gt 27 ] || { echo 'Version code must be an integer greater than 27'; exit 1; }
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] && [ "$VERSION_CODE" -gt 29 ] || { echo 'Version code must be an integer greater than 29'; exit 1; }
           cd flutter_app
           flutter build apk --release --build-name="$VERSION_NAME" --build-number="$VERSION_CODE"
           cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/voicecut-studio-for-blinds-latest.apk"
       - name: Verify APK candidate metadata and signing identity
         if: github.event_name == 'pull_request' || inputs.release_candidate
         env:
-          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.6' || inputs.release_name }}
-          VERSION_CODE: ${{ github.event_name == 'pull_request' && '29' || inputs.release_code }}
+          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.7' || inputs.release_name }}
+          VERSION_CODE: ${{ github.event_name == 'pull_request' && '30' || inputs.release_code }}
         shell: bash
         run: |
           set -euo pipefail
@@ -124,8 +124,8 @@ jobs:
         if: github.event_name == 'pull_request' || inputs.release_candidate
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.6' || inputs.release_name }}
-          VERSION_CODE: ${{ github.event_name == 'pull_request' && '29' || inputs.release_code }}
+          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.7' || inputs.release_name }}
+          VERSION_CODE: ${{ github.event_name == 'pull_request' && '30' || inputs.release_code }}
         with:
           api-level: 33
           arch: x86_64
