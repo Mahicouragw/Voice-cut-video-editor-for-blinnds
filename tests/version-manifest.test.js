@@ -13,12 +13,15 @@ const activity = fs.readFileSync(
 const androidManifest = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/AndroidManifest.xml'), 'utf8');
 const filePaths = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/res/xml/file_paths.xml'), 'utf8');
 
-test('version.json matches the APK version it advertises', () => {
+test('version.json advertises a valid current or newer APK', () => {
   const found = pubspec.match(/^version: (\d+\.\d+\.\d+)\+(\d+)$/m);
   assert.ok(found, 'pubspec must declare versionName+versionCode');
-  assert.equal(manifest.version_name, found[1]);
-  assert.equal(manifest.version_code, Number(found[2]));
-  assert.match(manifest.apk_url, new RegExp('/releases/download/v' + found[1].replace(/\./g, '\\.') + '/'));
+  assert.match(manifest.version_name, /^\d+\.\d+\.\d+$/);
+  assert.ok(Number.isInteger(manifest.version_code) && manifest.version_code >= Number(found[2]),
+    'the published update must not be older than this wrapper');
+  // The manifest is intentionally allowed to describe a newer APK than this
+  // checkout: that is how an older installed wrapper discovers an update.
+  assert.match(manifest.apk_url, new RegExp('/releases/download/v' + manifest.version_name.replace(/\./g, '\\.') + '/'));
   assert.ok(manifest.apk_url.endsWith('.apk'), 'the manifest must point at an APK');
   assert.equal(manifest.force_update, false);
   assert.ok(manifest.title.length > 0);
