@@ -1664,6 +1664,9 @@
         if (!audioEl.paused) {
           // 12ms micro-ramp before pause prevents mid-waveform pop/click
           node.gain.gain.setTargetAtTime(0, audioContext.currentTime, 0.004);
+          // The pause ramp overrides the cached export target. Invalidate it
+          // so playback at the same volume restores the gain on the next tick.
+          node.lastExportGain = undefined;
           setTimeout(() => { try { if (!shouldClipPlayNow(clip)) audioEl.pause(); } catch {} }, 14);
         }
       }
