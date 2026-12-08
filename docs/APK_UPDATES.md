@@ -27,7 +27,7 @@ To make an update available:
    verification; the publish event triggers the website workflow.
 3. Wait for **Test and deploy website** to pass. It inspects the APK and signer
    and prepares the site's update manifest automatically. It checks against
-   the certificate of the existing 2.43.4 release. It does not perform a device
+   the certificate of the existing 2.43.4 release. It does not perform a physical-device
    test. If no properly named asset exists, it keeps the checked-in 2.43.4
    manifest rather than advertising a nonexistent file. A rejected APK stops
    the deployment rather than being offered.
@@ -52,7 +52,8 @@ select the branch or commit containing your desired app, check **release
 candidate**, and enter the intended version name and a higher version code.
 Download the `voicecut-update-apk-candidate` artifact when the run succeeds;
 it contains the required fixed-name APK. The workflow verifies the package,
-version and the existing 2.43.4 signing certificate, but does not install or
-launch it. Test the candidate on a device before attaching it to a release.
+version and the existing 2.43.4 signing certificate, and tests an in-place
+upgrade and launch on an Android emulator. Test the candidate on a physical
+device before attaching it to a release.
 It does not publish a release automatically. Never use an untested candidate as
 a production APK.
