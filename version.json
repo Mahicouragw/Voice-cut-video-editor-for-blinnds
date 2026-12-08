@@ -1,9 +1,9 @@
 {
-  "version_name": "2.43.5",
-  "version_code": 28,
-  "title": "VoiceCut Studio 2.43.5 — Export fixes, TalkBack-safe announcements",
-  "changelog": "Fixed: exported video no longer loses music, sound effects, or voice-over tracks. TalkBack is never interrupted mid-sentence during export — announcements wait until the previous one finishes. AI narration and music generation failures are now announced instead of being silently swallowed. All 220 tests pass.",
-  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.5/voicecut-studio-2.43.5-release.apk",
+  "version_name": "2.43.4",
+  "version_code": 27,
+  "title": "VoiceCut Studio 2.43.4",
+  "changelog": "The available published release is 2.43.4. A previously advertised 2.43.5 download was unavailable; a newer update will be offered after its APK is verified.",
+  "apk_url": "https://github.com/Mahicouragw/Voice-cut-video-editor-for-blinnds/releases/download/v2.43.4/voicecut-studio-2.43.4-release.apk",
   "apk_fallbacks": [],
   "force_update": false
 }
