@@ -24,12 +24,26 @@ jobs:
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           old="$RUNNER_TEMP/voicecut-apks/old/voicecut-studio-2.43.4-release.apk"
           new="$RUNNER_TEMP/voicecut-apks/new/app-debug.apk"
-          old_info=$("$tools/aapt" dump badging "$old" | sed -n '1p')
-          new_info=$("$tools/aapt" dump badging "$new" | sed -n '1p')
-          old_cert=$("$tools/apksigner" verify --print-certs "$old" | grep 'Signer #1 certificate SHA-256 digest:' | sed -n '1p')
-          new_cert=$("$tools/apksigner" verify --print-certs "$new" | grep 'Signer #1 certificate SHA-256 digest:' | sed -n '1p')
-          echo "::notice title=Installed release metadata::$old_info; $old_cert"
-          echo "::notice title=Candidate update metadata::$new_info; $new_cert"
+          if ! old_info=$("$tools/aapt" dump badging "$old" 2>&1); then
+            echo "::error title=Old APK metadata::$old_info"; exit 1
+          fi
+          old_info=$(printf '%s\n' "$old_info" | sed -n '1p')
+          echo "::notice title=Installed release metadata::$old_info"
+          if ! new_info=$("$tools/aapt" dump badging "$new" 2>&1); then
+            echo "::error title=Candidate APK metadata::$new_info"; exit 1
+          fi
+          new_info=$(printf '%s\n' "$new_info" | sed -n '1p')
+          echo "::notice title=Candidate update metadata::$new_info"
+          if ! old_result=$("$tools/apksigner" verify --print-certs "$old" 2>&1); then
+            echo "::error title=Old APK signature::$old_result"; exit 1
+          fi
+          if ! new_result=$("$tools/apksigner" verify --print-certs "$new" 2>&1); then
+            echo "::error title=Candidate APK signature::$new_result"; exit 1
+          fi
+          old_cert=$(printf '%s\n' "$old_result" | grep 'Signer #1 certificate SHA-256 digest:' | sed -n '1p')
+          new_cert=$(printf '%s\n' "$new_result" | grep 'Signer #1 certificate SHA-256 digest:' | sed -n '1p')
+          echo "::notice title=Installed release signer::$old_cert"
+          echo "::notice title=Candidate update signer::$new_cert"
           if [[ "$old_cert" != "$new_cert" ]]; then
             echo '::error::Candidate APK has a different signing certificate and cannot update the prior release.'
             exit 1
