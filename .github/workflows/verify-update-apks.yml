@@ -1,0 +1,38 @@
+name: Verify published update APKs
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download the existing APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/voicecut-apks/old" "$RUNNER_TEMP/voicecut-apks/new"
+          gh release download v2.43.4 --repo "$GITHUB_REPOSITORY" --pattern voicecut-studio-2.43.4-release.apk --dir "$RUNNER_TEMP/voicecut-apks/old"
+          gh release download v2.43.5 --repo "$GITHUB_REPOSITORY" --pattern app-debug.apk --dir "$RUNNER_TEMP/voicecut-apks/new"
+      - name: Inspect package metadata and compare signing certificates
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          old="$RUNNER_TEMP/voicecut-apks/old/voicecut-studio-2.43.4-release.apk"
+          new="$RUNNER_TEMP/voicecut-apks/new/app-debug.apk"
+          old_info=$("$tools/aapt" dump badging "$old" | head -1)
+          new_info=$("$tools/aapt" dump badging "$new" | head -1)
+          old_cert=$("$tools/apksigner" verify --print-certs "$old" | grep 'Signer #1 certificate SHA-256 digest:' | head -1)
+          new_cert=$("$tools/apksigner" verify --print-certs "$new" | grep 'Signer #1 certificate SHA-256 digest:' | head -1)
+          echo "::notice title=Installed release metadata::$old_info; $old_cert"
+          echo "::notice title=Candidate update metadata::$new_info; $new_cert"
+          if [[ "$old_cert" != "$new_cert" ]]; then
+            echo '::error::Candidate APK has a different signing certificate and cannot update the prior release.'
+            exit 1
+          fi
+          if [[ "$new_info" != *"name='com.mahicouragw.voicecut_studio'"* || "$new_info" != *"versionCode='28'"* || "$new_info" != *"versionName='2.43.5'"* ]]; then
+            echo '::error::Candidate APK package or version does not match the advertised 2.43.5 build 28.'
+            exit 1
+          fi
