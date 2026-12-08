@@ -219,7 +219,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     if (auto && _updateChecked) return;
     _updateChecked = true;
     if (!auto) _announceUpdate('Checking for an update.');
-    final info = await UpdateService.checkForUpdate();
+    UpdateInfo? info;
+    try {
+      info = await UpdateService.checkForUpdate();
+    } on UpdateException catch (error) {
+      if (mounted && !auto) _announceUpdate(error.message);
+      return;
+    }
     if (!mounted) return;
     if (info == null) {
       if (!auto) _announceUpdate('VoiceCut is up to date.');
@@ -473,7 +479,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             ],
           ),
     body: SafeArea(child: Column(children: [
-      if (!_toolbarHidden && _availableUpdate != null) _updateBanner(_availableUpdate!),
+      if (_availableUpdate != null) _updateBanner(_availableUpdate!),
       Expanded(child: Stack(children: [
       InAppWebView(
         initialUrlRequest: URLRequest(url: WebUri(siteUrl)),
@@ -621,10 +627,14 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           controller.addJavaScriptHandler(handlerName: 'checkForUpdates', callback: (args) async {
             final url = await controller.getUrl();
             if (url?.origin != siteOrigin) throw StateError('Invalid update request');
-            final info = await UpdateService.checkForUpdate();
-            if (info == null) return 'VoiceCut is up to date.';
-            if (mounted) await _showUpdateDialog(info);
-            return 'Version ${info.versionName} is available. ${info.changelog}';
+            try {
+              final info = await UpdateService.checkForUpdate();
+              if (info == null) return 'VoiceCut is up to date.';
+              if (mounted) await _showUpdateDialog(info);
+              return 'Version ${info.versionName} is available. ${info.changelog}';
+            } on UpdateException catch (error) {
+              return error.message;
+            }
           });
           controller.addJavaScriptHandler(handlerName: 'showNotification', callback: (args) async {
             final url = await controller.getUrl();

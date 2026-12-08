@@ -134,11 +134,14 @@ class UpdateService {
     }
   }
 
-  /// A newer release, or null when up to date, offline, or the manifest is bad.
+  /// A newer release, or null when the manifest is valid and not newer.
+  /// Offline and invalid manifests throw instead of falsely reporting up to date.
   static Future<UpdateInfo?> checkForUpdate() async {
     final installed = await installedVersionCode();
     final body = await _fetchManifest();
-    if (body == null) return null;
+    if (UpdateInfo.fromManifest(body, -1) == null) {
+      throw const UpdateException('The update information is invalid. Try again later.');
+    }
     return UpdateInfo.fromManifest(body, installed);
   }
 
@@ -146,21 +149,22 @@ class UpdateService {
     ..connectionTimeout = _timeout
     ..userAgent = _userAgent;
 
-  static Future<String?> _fetchManifest() async {
+  static Future<String> _fetchManifest() async {
     final client = _newClient();
     try {
       final request = await client.getUrl(Uri.parse(updateManifestUrl)).timeout(_timeout);
       request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
       final response = await request.close().timeout(_timeout);
       if (response.statusCode != HttpStatus.ok) {
+        final status = response.statusCode;
         await response.drain<void>();
-        return null;
+        throw UpdateException('The update server answered $status.');
       }
       return await response.transform(utf8.decoder).join().timeout(_timeout);
+    } on UpdateException {
+      rethrow;
     } catch (_) {
-      // Offline, DNS failure or a server error: an update check never crashes
-      // the app and never blocks the editor from loading.
-      return null;
+      throw const UpdateException('Could not check for updates. Check your connection and try again.');
     } finally {
       client.close(force: true);
     }
