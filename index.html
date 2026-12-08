@@ -513,7 +513,18 @@
       <h1 id="libraryTitle">Library</h1>
       <p>All saved projects on this device. Media stays private in this browser.</p>
     </div>
-    <p id="libraryEmpty">No recent projects.</p>
+    <form id="librarySearchForm" role="search" aria-label="Search saved projects" class="card">
+      <div class="grid grid-2">
+        <div><label for="librarySearchName">Project name</label>
+          <input id="librarySearchName" type="search" maxlength="200" autocomplete="off" placeholder="Search by name" aria-describedby="librarySearchHelp"></div>
+        <div><label for="librarySearchDate">Last modified date</label>
+          <input id="librarySearchDate" type="date" aria-describedby="librarySearchHelp"></div>
+      </div>
+      <p id="librarySearchHelp">Search by project name, last modified date, or both. Small spelling mistakes are allowed.</p>
+      <div class="flex gap-8 wrap"><button type="submit" class="primary">Search projects</button><button type="button" id="libraryClearSearch">Clear search</button></div>
+    </form>
+    <p id="librarySearchResult" aria-live="off"></p>
+    <p id="libraryEmpty">No saved projects.</p>
     <div id="libraryList" class="library-list"></div>
   </section>
 

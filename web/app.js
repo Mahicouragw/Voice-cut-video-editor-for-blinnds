@@ -230,11 +230,28 @@
       card.append(input, save); input.focus(); input.select();
     }));
   }
-  async function renderLibrary() {
-    const list = await VoiceCutStorage.list().catch(() => []);
+  let librarySearch = {name:'', date:''}, libraryRenderId = 0;
+  async function renderLibrary(announceResults = false) {
+    const requestId = ++libraryRenderId;
+    let list;
+    try { list = await VoiceCutStorage.list(); }
+    catch (error) {
+      if (requestId !== libraryRenderId) return;
+      $('#libraryEmpty').style.display = 'none';
+      $('#libraryList').replaceChildren();
+      $('#librarySearchResult').textContent = 'Could not load saved projects. Try again.';
+      announce('Could not load saved projects. Try again.', true);
+      return;
+    }
+    if (requestId !== libraryRenderId) return;
+    const found = VoiceCutCore.searchLibraryProjects(list, librarySearch.name, librarySearch.date);
+    const filtering = Boolean(librarySearch.name.trim() || librarySearch.date);
     $('#libraryEmpty').style.display = list.length ? 'none' : '';
-    $('#libraryList').innerHTML = list.map(projectCardHTML).join('');
+    $('#libraryList').innerHTML = found.map(projectCardHTML).join('');
     wireProjectCards($('#libraryList'));
+    const result = filtering ? (found.length ? `${found.length} matching project${found.length === 1 ? '' : 's'}.` : 'No matching projects. Try another name or date.') : `${list.length} saved project${list.length === 1 ? '' : 's'}.`;
+    $('#librarySearchResult').textContent = result;
+    if (announceResults) announce(result);
   }
   async function renderHomeRecent() {
     const list = (await VoiceCutStorage.list().catch(() => [])).slice(0,3);
@@ -6004,6 +6021,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   // Event Listeners
   function initEvents() {
     addTimeSteppers();
+    $('#librarySearchForm').addEventListener('submit', event => {
+      event.preventDefault();
+      librarySearch = {name:$('#librarySearchName').value, date:$('#librarySearchDate').value};
+      renderLibrary(true);
+    });
+    $('#libraryClearSearch').addEventListener('click', () => {
+      $('#librarySearchName').value = ''; $('#librarySearchDate').value = '';
+      librarySearch = {name:'', date:''};
+      renderLibrary(true);
+    });
     // Home buttons
     $('#btnReloadApp').addEventListener('click', reloadApplication);
     $('#homeUploadVideo').addEventListener('click', ()=>$('#fileVideo').click());
