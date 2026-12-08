@@ -44,3 +44,15 @@ wrapper only checks when it starts or when the user requests a check. The
 updated wrapper prepares a download when it detects an update, but Android
 still requires the user to approve installation. Older installed wrappers need
 to receive this wrapper update before automatic pre-download is available.
+
+## Building a candidate in GitHub Actions
+
+Open **Actions → Android test APK and optional signed AAB → Run workflow**,
+select the branch or commit containing your desired app, check **release
+candidate**, and enter the intended version name and a higher version code.
+Download the `voicecut-update-apk-candidate` artifact when the run succeeds;
+it contains the required fixed-name APK. The workflow verifies the package,
+version and the existing 2.43.4 signing certificate, but does not install or
+launch it. Test the candidate on a device before attaching it to a release.
+It does not publish a release automatically. Never use an untested candidate as
+a production APK.
