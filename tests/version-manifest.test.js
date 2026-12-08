@@ -79,3 +79,10 @@ test('the installer is opened through FileProvider from cache-path updates', () 
   // A blank or empty file is never handed to the installer.
   assert.match(activity, /file\.length\(\) <= 0L/);
 });
+
+test('update banner remains visible with the toolbar hidden and failed checks are not reported as up to date', () => {
+  assert.match(main, /if \(_availableUpdate != null\) _updateBanner\(_availableUpdate!\)/);
+  assert.doesNotMatch(main, /if \(!_toolbarHidden && _availableUpdate != null\)/);
+  assert.match(updater, /The update information is invalid/);
+  assert.match(updater, /Could not check for updates\. Check your connection/);
+});

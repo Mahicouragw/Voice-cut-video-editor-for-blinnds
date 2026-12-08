@@ -386,6 +386,18 @@
     return (t.rotation === 90 || t.rotation === 270) ? { w: h, h: w } : { w, h };
   }
 
+  // Sum the original and the mastered overlay at their existing levels.
+  // Clamp only the final sum to the PCM range; never attenuate one source
+  // simply because another source exists.
+  function mixMasterAudio(out, blockSize, frames, sampleBase, left, right) {
+    if (!left || !right) return;
+    for (let i = 0; i < frames; i++) {
+      const idx = sampleBase + i;
+      out[i] = Math.max(-1, Math.min(1, out[i] + (idx < left.length ? left[idx] : 0)));
+      out[blockSize + i] = Math.max(-1, Math.min(1, out[blockSize + i] + (idx < right.length ? right[idx] : 0)));
+    }
+  }
+
   async function mergeMp4Files(files, opts) {
     opts = opts || {};
     const onProgress = opts.onProgress || function () {};
@@ -665,15 +677,7 @@
         aCarryL = aCarryL.slice(qi); aCarryR = aCarryR.slice(qi);
         aCarryLen -= BLOCK;
         const sampleBase = audioBlockCount * BLOCK;
-        if (extL && extR) {
-          for (let si = 0; si < BLOCK; si++) {
-            const idx = sampleBase + si;
-            const ml = idx < extL.length ? extL[idx] : 0;
-            const mr = idx < extR.length ? extR[idx] : 0;
-            out[si] = Math.max(-0.96, Math.min(0.96, out[si] * 0.42 + ml));
-            out[BLOCK + si] = Math.max(-0.96, Math.min(0.96, out[BLOCK + si] * 0.42 + mr));
-          }
-        }
+        mixMasterAudio(out, BLOCK, BLOCK, sampleBase, extL, extR);
         const ts = Math.round((audioBlockCount * BLOCK * 1000000) / outRate);
         audioBlockCount++;
         aenc.encode(new root.AudioData({
@@ -951,15 +955,7 @@
           qp += len;
         }
         const sampleBase = audioBlockCount * BLOCK;
-        if (extL && extR) {
-          for (let si = 0; si < qp; si++) {
-            const idx = sampleBase + si;
-            const ml = idx < extL.length ? extL[idx] : 0;
-            const mr = idx < extR.length ? extR[idx] : 0;
-            out[si] = Math.max(-0.96, Math.min(0.96, out[si] * 0.42 + ml));
-            out[BLOCK + si] = Math.max(-0.96, Math.min(0.96, out[BLOCK + si] * 0.42 + mr));
-          }
-        }
+        mixMasterAudio(out, BLOCK, qp, sampleBase, extL, extR);
         const ts = Math.round((audioBlockCount * BLOCK * 1000000) / outRate);
         audioBlockCount++;
         aenc.encode(new root.AudioData({
@@ -1005,7 +1001,7 @@
     }
   }
 
-  const api = { demuxMp4, mergeMp4Files, parseAsc, displaySize, normaliseGapSeconds, normaliseSilenceMode, silenceEdgeSamples, createSilenceScanner, audioTrimPlan };
+  const api = { mixMasterAudio, demuxMp4, mergeMp4Files, parseAsc, displaySize, normaliseGapSeconds, normaliseSilenceMode, silenceEdgeSamples, createSilenceScanner, audioTrimPlan };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutMerge = api;
 })(typeof self !== 'undefined' ? self : this);

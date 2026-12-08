@@ -1161,9 +1161,14 @@
       group.className = 'vc-stepper'; group.setAttribute('role', 'group'); group.setAttribute('aria-label', name + ' adjust');
       const move = (dir) => () => {
         const next = Math.min(el.options.length - 1, Math.max(0, el.selectedIndex + dir));
+        const changed = next !== el.selectedIndex;
         el.selectedIndex = next;
+        if (!changed) { announce(name + ' ' + (el.options[next] ? el.options[next].text : '')); return; }
         stepperFire(el);
-        announce(name + ' ' + (el.options[next] ? el.options[next].text : ''));
+        // Fade change handlers announce the applied value or the real error.
+        // Do not overwrite either with a second, potentially false message.
+        if (id !== 'fadeInSelect' && id !== 'fadeOutSelect')
+          announce(name + ' ' + (el.options[el.selectedIndex] ? el.options[el.selectedIndex].text : ''));
       };
       group.appendChild(mkBtn('\u2212', name + ', previous choice', move(-1)));
       group.appendChild(mkBtn('+', name + ', next choice', move(1)));
@@ -1862,8 +1867,9 @@
       const pieces = VoiceCutCore.deleteRange(project, m.ms, m.me);
       project.segments = pieces.map(s=>({...s, id:uid(), label:'Segment'}));
       syncTrimEndToSegments();
+      project.markStart = null; project.markEnd = null;
       selectedClipId = null; pushHistory(); renderAll();
-      announce(`Deleted ${formatTimeVerbose(m.ms)} to ${formatTimeVerbose(m.me)}. Export will skip it. Undo is available.`);
+      announce('Selected range deleted successfully. Undo is available.');
     } catch(e) { announce(e.message, true); }
   }
   function splitMarkedPart() {
@@ -5222,7 +5228,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           return;
         }
 
-        if (finalAnalysis.narrationRequested && finalAnalysis.narrationScript) {
+        if (scenes.length > 1 && finalAnalysis.narrationRequested && finalAnalysis.narrationScript) {
           renderStudioStageProgress('narration', 'Generating Voice Narration', finalAnalysis);
           try {
             const ttsBlob = await requestServerJson('/api/tts', {
@@ -6279,7 +6285,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         project.segments=pieces.map(s=>({...s,id:uid(),label:'Segment'}));
         syncTrimEndToSegments();
         selectedClipId=null; pushHistory(); renderAll();
-        announce(`Deleted ${formatTimeVerbose(ds)} to ${formatTimeVerbose(de)}. Export will skip it.`);
+        announce('Selected range deleted successfully. Undo is available.');
       }catch(e){ announce(e.message,true); }
     });
     $('#btnApplySpeedRange').addEventListener('click', ()=>{

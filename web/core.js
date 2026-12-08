@@ -66,6 +66,8 @@
       ? project
       : {...project, segments: [{start: Number(project.trimStart) || 0, end: Number(project.trimEnd || project.duration)}]};
     const kept = ranges(normalized);
+    if (!kept.some(r => Math.min(r.end, de) - Math.max(r.start, ds) >= 0.01))
+      throw new Error('The selected range contains no remaining video to delete.');
     if (kept.every(r => r.start >= ds - 0.001 && r.end <= de + 0.001))
       throw new Error('That range covers the whole video. Delete a smaller range instead.');
     const out = [];
