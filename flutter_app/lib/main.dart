@@ -125,6 +125,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   // in the accessibility tree left TalkBack able to reach only the two app bar
   // buttons and nothing else.
   UpdateInfo? _availableUpdate;
+  Future<File?>? _preparedUpdate;
+  UpdateInfo? _preparedInfo;
+  bool _preparingUpdate = false;
+  bool _preparationCancelled = false;
+  bool _installingUpdate = false;
+  double _preparationProgress = 0;
+  ValueNotifier<double>? _updateProgressDialog;
   // TalkBack starts on the native toolbar (Reload and Check for updates) and
   // can bounce back there instead of walking into the WebView. Closing the
   // toolbar removes those two buttons, gives the WebView accessibility focus
@@ -231,6 +238,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       if (!auto) _announceUpdate('VoiceCut is up to date.');
       return;
     }
+    _prepareUpdate(info);
     if (auto && !info.forceUpdate) {
       // Never put a dialog between the user and the editor at launch. The
       // banner is native, so TalkBack walks straight into it.
@@ -242,12 +250,43 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     await _showUpdateDialog(info);
   }
 
+  // Download once when a newer update is found. Installation remains a user
+  // action and Android will still require its normal confirmation. A failed
+  // background download is retried if the user presses Update.
+  void _prepareUpdate(UpdateInfo info) {
+    if (_preparedUpdate != null) return;
+    _preparedInfo = info;
+    _preparationCancelled = false;
+    _preparationProgress = 0;
+    _preparingUpdate = true;
+    _preparedUpdate = () async {
+      try {
+        final file = await UpdateService.downloadApk(
+          info,
+          onProgress: (value) {
+            _preparationProgress = value;
+            _updateProgressDialog?.value = value;
+          },
+          isCancelled: () => _preparationCancelled,
+        );
+        if (mounted) _announceUpdate('Update downloaded. Select Update to install it.');
+        return file;
+      } catch (_) {
+        if (mounted && !_preparationCancelled) _announceUpdate('Update download failed. Select Update to retry.');
+        return null;
+      } finally {
+        _preparingUpdate = false;
+        if (mounted) setState(() {});
+      }
+    }();
+  }
+
   Widget _updateBanner(UpdateInfo info) => Material(
     color: const Color(0xFF1B3A5C),
     child: Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Row(children: [
-        Expanded(child: Text('Version ${info.versionName} is available.', style: const TextStyle(fontSize: 15))),
+        Expanded(child: Text(_preparingUpdate ? 'Version ${info.versionName} is downloading.' : 'Version ${info.versionName} is available.', style: const TextStyle(fontSize: 15))),
         TextButton(
           onPressed: () => setState(() => _availableUpdate = null),
           child: const Text('Later'),
@@ -357,8 +396,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   }
 
   Future<void> _downloadAndInstall(UpdateInfo info) async {
-    if (!mounted) return;
-    final progress = ValueNotifier<double>(0);
+    if (!mounted || _installingUpdate) return;
+    _installingUpdate = true;
+    final progress = ValueNotifier<double>(_preparationProgress);
+    _updateProgressDialog = progress;
     var cancelled = false;
     var dialogShown = true;
     void closeDialog() {
@@ -383,18 +424,32 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             ]),
           ),
           actions: [
-            TextButton(onPressed: () { cancelled = true; }, child: const Text('Cancel')),
+            TextButton(onPressed: () { cancelled = true; _preparationCancelled = true; }, child: const Text('Cancel')),
           ],
         ),
       ),
     );
 
     try {
-      final file = await UpdateService.downloadApk(
+      File? file;
+      if (_preparedUpdate != null) {
+        final preparedFor = _preparedInfo;
+        final preparedFile = await _preparedUpdate;
+        _preparedUpdate = null;
+        _preparedInfo = null;
+        if (preparedFor?.versionCode == info.versionCode && preparedFor?.apkUrl == info.apkUrl) {
+          file = preparedFile;
+        } else if (preparedFile != null) {
+          await UpdateService.clearCachedApk();
+        }
+      }
+      if (cancelled) throw const UpdateCancelled();
+      file ??= await UpdateService.downloadApk(
         info,
         onProgress: (value) { if (!cancelled) progress.value = value; },
         isCancelled: () => cancelled,
       );
+      if (cancelled) { await UpdateService.clearCachedApk(); throw const UpdateCancelled(); }
       closeDialog();
       final launched = await UpdateService.installApk(file);
       if (!mounted) return;
@@ -419,7 +474,9 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       await _showUpdateTrouble(info, 'The new version could not be downloaded.');
     } finally {
       closeDialog();
+      _updateProgressDialog = null;
       progress.dispose();
+      _installingUpdate = false;
     }
   }
   final Map<String, _ChunkedTransfer> _transfers = {};
