@@ -17,8 +17,32 @@ const assert = require('node:assert/strict');
   try {
     await new Promise((resolve,reject) => { server.stdout.on('data',d=>{if(d.toString().includes('preview on port')) resolve();}); server.on('error',reject); server.on('exit',code=>reject(new Error('server exited '+code))); });
     browser = await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
-    for (const format of ['mp4','webm']) {
+    for (const {format, mode} of [{format:'mp4',mode:'forced'},{format:'mp4',mode:'delayed'},{format:'webm',mode:'normal'}]) {
       const page = await browser.newPage({acceptDownloads:true});
+      if (mode === 'delayed') await page.addInitScript(() => {
+        // Delay actual worklet messages while the audio thread keeps running.
+        // Deliver them FIFO so the exporter sees a real, recoverable queue.
+        const Native = window.AudioWorkletNode;
+        const descriptor = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
+        window.testDelayedBlocks = {started:false, delivered:0};
+        window.AudioWorkletNode = class extends Native {
+          constructor(context, name, options) {
+            super(context, name, options);
+            if (name !== 'voicecut-export-tap') return;
+            const port=this.port; let handler, buffering=false, completed=false, pending=[];
+            Object.defineProperty(port,'onmessage',{configurable:true,get:()=>handler,set:fn=>{
+              handler=fn;
+              descriptor.set.call(port, event=>{
+                if (!completed && !buffering && document.querySelector('#mainVideo').currentTime > 1.5) {
+                  buffering=true; window.testDelayedBlocks.started=true;
+                  setTimeout(()=>{completed=true;buffering=false;const q=pending;pending=[];for(const e of q){window.testDelayedBlocks.delivered++;handler.call(port,e);}},700);
+                }
+                if(buffering) pending.push(event); else handler.call(port,event);
+              });
+            }});
+          }
+        };
+      });
       await page.goto('http://127.0.0.1:3102');
       await page.setInputFiles('#fileVideo',video);
       await page.waitForFunction(()=>document.querySelector('#mainVideo').duration > 5,{}, {timeout:30000});
@@ -26,7 +50,7 @@ const assert = require('node:assert/strict');
       await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Music Track'),{}, {timeout:30000});
       await page.locator('#tab-clips').click();
       await page.locator('#btnMuteOrig').click();
-      if (format === 'mp4') await page.evaluate(() => {
+      if (mode === 'forced') await page.evaluate(() => {
         const original = window.VoiceCutCore.audioCatchUpAction;
         let started = 0, complete = false;
         window.testHold = {entered:false, resumed:false};
@@ -44,14 +68,15 @@ const assert = require('node:assert/strict');
       await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{}, {timeout:120000});
       if (format === 'mp4') {
-        const state = await page.evaluate(()=>({test:window.testHold, diag:window.VoiceCutDebug?.lastExport?.diag}));
-        assert.ok(state.test.entered && state.test.resumed, 'forced audio wait must actually be entered and resumed');
+        const state = await page.evaluate(()=>({test:window.testHold, delayed:window.testDelayedBlocks, diag:window.VoiceCutDebug?.lastExport?.diag}));
+        if (mode === 'forced') assert.ok(state.test.entered && state.test.resumed, 'forced audio wait must actually be entered and resumed');
+        if (mode === 'delayed') assert.ok(state.delayed.started && state.delayed.delivered > 1, 'actual worklet blocks must be delayed and delivered');
         assert.equal(state.diag?.engine, 'direct', 'the test must exercise the direct MP4 path');
         assert.ok(state.diag.audioHoldCount >= 1, 'direct exporter must register a hold');
       }
       const pending = page.waitForEvent('download');
       await page.locator('#btnDownloadExported').click();
-      const file = path.join(dir,`music-${format}.${format}`); await (await pending).saveAs(file);
+      const file = path.join(dir,`music-${format}-${mode}.${format}`); await (await pending).saveAs(file);
       const raw = execFileSync('ffmpeg', ['-v','error','-i',file,'-map','0:a:0','-ac','1','-ar','48000','-f','f32le','-'], {maxBuffer:32*1024*1024});
       const pcm = new Float32Array(raw.buffer,raw.byteOffset,Math.floor(raw.length/4));
       assert.ok(pcm.length/48000 > 5, `${format} exported sound must span the video`);
@@ -61,7 +86,7 @@ const assert = require('node:assert/strict');
         windows.push(10*Math.log10(Math.max(1e-12,sum/win)));
       }
       const sorted=[...windows].sort((a,b)=>a-b), median=sorted[Math.floor(sorted.length/2)], min=sorted[0];
-      console.log(`${format}: decoded audio ${pcm.length/48000}s, minimum 100ms RMS ${min.toFixed(1)} dB, median ${median.toFixed(1)} dB`);
+      console.log(`${format}/${mode}: decoded audio ${pcm.length/48000}s, minimum 100ms RMS ${min.toFixed(1)} dB, median ${median.toFixed(1)} dB`);
       assert.ok(median > -55, `${format} music must be audible`);
       assert.ok(min > median - 15, `${format} music must not drop out: minimum ${min}, median ${median}`);
       await page.close();

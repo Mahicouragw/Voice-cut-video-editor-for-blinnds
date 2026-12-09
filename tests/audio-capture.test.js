@@ -114,3 +114,16 @@ test('audio blocks carry the actual start frame across rendering quanta', () => 
   }
   assert.equal(posted[0].data.startFrame, 4096);
 });
+
+test('audio delivery backlog uses the audio clock and detects delayed blocks', () => {
+  const lag = core.audioRenderBacklogSec;
+  assert.equal(lag(4800000, 4800000, 48000), 0);
+  assert.equal(lag(4800000, 4776000, 48000), 0.5);
+  assert.equal(lag(4800000, 4801024, 48000), 0);
+  assert.equal(lag(4800000, null, 48000), Infinity);
+  assert.equal(lag(4800000, 4800000, 0), Infinity);
+  // A 0.5 second wall-vs-audio clock discrepancy after 100 seconds must
+  // not report a backlog when the worklet's last block has been delivered.
+  assert.equal(core.audioCatchUpAction(lag(4800000, 4800000, 48000), false), 'ok');
+  assert.equal(core.audioCatchUpAction(lag(4800000, 4776000, 48000), false), 'hold');
+});

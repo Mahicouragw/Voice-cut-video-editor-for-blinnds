@@ -549,6 +549,16 @@
     if (holding) return deficit <= resume ? 'resume' : 'hold';
     return deficit > hold ? 'hold' : 'ok';
   }
+  // Measure unprocessed AudioWorklet output using a single audio clock. A
+  // wall clock and an audio-device clock need not run at identical rates;
+  // subtracting their accumulated durations creates a false deficit over a
+  // long export even when every audio block was delivered on time.
+  function audioRenderBacklogSec(renderedFrame, deliveredFrame, sampleRate) {
+    if (!Number.isSafeInteger(renderedFrame) || renderedFrame < 0 ||
+        !Number.isSafeInteger(deliveredFrame) || deliveredFrame < 0 ||
+        !Number.isFinite(sampleRate) || sampleRate <= 0) return Infinity;
+    return Math.max(0, renderedFrame - deliveredFrame) / sampleRate;
+  }
   // Retain only portions of an audio-thread block outside paused-export
   // intervals. Frame coordinates are AudioContext frames, not wall time, so
   // queued messages posted before a pause remain distinguishable from sound
@@ -653,7 +663,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

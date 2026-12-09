@@ -1,0 +1,73 @@
+// Continuous three-tone fixture: original audio plus two separate music
+// tracks. Analyze each frequency separately, in many 0.5 second windows.
+// SOAK_TRIALS / SOAK_DURATION allow CI to repeat the 127 second case.
+const {chromium} = require('playwright');
+const {execFileSync, spawn} = require('node:child_process');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const duration = Number(process.env.SOAK_DURATION || 127);
+const trials = Number(process.env.SOAK_TRIALS || 3);
+const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
+const dir = path.resolve('artifacts/multitrack-soak');
+fs.mkdirSync(dir,{recursive:true});
+const ff = args => execFileSync('ffmpeg',['-v','error',...args]);
+const video = path.join(dir,'original.mp4'), music1=path.join(dir,'music1.m4a'), music2=path.join(dir,'music2.m4a');
+ff(['-f','lavfi','-i',`color=c=blue:s=320x180:r=24:d=${duration}`,'-f','lavfi','-i',`sine=frequency=440:duration=${duration}`,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',video]);
+for (const [file,freq] of [[music1,660],[music2,880]]) ff(['-f','lavfi','-i',`sine=frequency=${freq}:duration=${duration}`,'-c:a','aac','-b:a','128k','-y',file]);
+function frequencyPower(pcm, start, length, hz) {
+  const w=2*Math.PI*hz/48000; let re=0,im=0;
+  for(let i=0;i<length;i++){const x=pcm[start+i];re+=x*Math.cos(w*i);im+=x*Math.sin(w*i);}
+  return 20*Math.log10(Math.max(1e-12,2*Math.hypot(re,im)/length));
+}
+(async()=>{
+  const server=spawn(process.execPath,['scripts/serve.js'],{env:{...process.env,PORT:'3103'},stdio:['ignore','pipe','inherit']});
+  let browser;
+  try {
+    await new Promise((resolve,reject)=>{server.stdout.on('data',d=>{if(d.toString().includes('preview on port'))resolve();});server.on('error',reject);server.on('exit',c=>reject(Error('server exit '+c)));});
+    browser=await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
+    for(let run=1;run<=trials;run++){
+      const skew=skews[(run-1)%skews.length];
+      const page=await browser.newPage({acceptDownloads:true});
+      await page.goto('http://127.0.0.1:3103');
+      await page.setInputFiles('#fileVideo',video);
+      await page.waitForFunction(d=>document.querySelector('#mainVideo').duration > d-2,duration,{timeout:30000});
+      for (const [idx,file] of [[1,music1],[2,music2]]) {
+        await page.setInputFiles('#fileAudio',file);
+        await page.waitForFunction(n=>document.querySelector('#statusText').textContent.includes(`Music Track ${n} added`),idx,{timeout:30000});
+      }
+      await page.locator('#tab-export').click();
+      await page.locator('#exportResolution').selectOption('1080');
+      await page.locator('#exportFormat').selectOption('mp4');
+      await page.evaluate(rate=>{
+        window.waitingMessages=0;
+        const observer=new MutationObserver(()=>{if(document.querySelector('#statusText').textContent.includes('Waiting for the sound'))window.waitingMessages++;});
+        observer.observe(document.querySelector('#statusText'),{childList:true,characterData:true,subtree:true});
+        if(rate) { const real=performance.now.bind(performance), start=real(); Object.defineProperty(performance,'now',{value:()=>start+(real()-start)*(1+rate)}); }
+      },skew);
+      await page.locator('#btnDoExport').click();
+      await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:(duration+90)*1000});
+      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag}));
+      console.log(`trial ${run} skew=${skew} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
+      assert.match(result.status,/^Export complete/,`trial ${run} must complete`);
+      assert.equal(result.diag?.engine,'direct','must exercise direct MP4 export');
+      assert.equal(result.waits,0,'a healthy audio clock must not falsely wait');
+      const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
+      const file=path.join(dir,`run${run}.mp4`);await(await pending).saveAs(file);
+      const info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,duration','-of','json',file],{encoding:'utf8'}));
+      const v=Number(info.streams.find(s=>s.codec_type==='video')?.duration), a=Number(info.streams.find(s=>s.codec_type==='audio')?.duration);
+      console.log(`trial ${run}: video duration ${v}, audio duration ${a}`);
+      assert.ok(Number.isFinite(v) && Number.isFinite(a) && Math.abs(v-a)<0.3,`trial ${run}: video and audio must finish together (video ${v}, audio ${a})`);
+      const raw=execFileSync('ffmpeg',['-v','error','-i',file,'-map','0:a:0','-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:80*1024*1024});
+      const pcm=new Float32Array(raw.buffer,raw.byteOffset,Math.floor(raw.length/4));
+      assert.ok(pcm.length/48000 > duration-3,`trial ${run}: output audio is too short`);
+      for(const hz of [440,660,880]){
+        const levels=[];for(let pos=48000;pos+24000<Math.min(pcm.length-48000,(duration-1)*48000);pos+=24000)levels.push(frequencyPower(pcm,pos,24000,hz));
+        const sorted=[...levels].sort((a,b)=>a-b), median=sorted[Math.floor(sorted.length/2)], min=sorted[0];
+        console.log(`trial ${run} ${hz}Hz: min ${min.toFixed(2)}dB median ${median.toFixed(2)}dB`);
+        assert.ok(median>-55 && min>median-12,`trial ${run}: ${hz}Hz track fluctuates or drops out (min ${min}, median ${median})`);
+      }
+      await page.close();
+    }
+  } finally {if(browser)await browser.close();server.kill();}
+})().catch(e=>{console.error(e);process.exitCode=1;});
