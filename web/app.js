@@ -3424,10 +3424,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         const verdictDur = Number.isFinite(measuredLength) ? measuredLength : exportDuration;
         const shapeVerdict = VoiceCutCore.exportShapeVerdict(measuredSize ? measuredSize.width : 0, measuredSize ? measuredSize.height : 0, verdictDur);
         const verdictWords = shapeVerdict.words ? ' ' + shapeVerdict.words : '';
+        const recorderWarning = VoiceCutCore.webmFallbackWarning(mime);
         const measuredInfo = { width: measuredSize ? measuredSize.width : 0, height: measuredSize ? measuredSize.height : 0, orientation: shapeVerdict.orientation, shorts: shapeVerdict.shorts };
         try { console.log('[VoiceCut export measured] ' + JSON.stringify(measuredInfo)); if (window.VoiceCutDebug && window.VoiceCutDebug.lastExport) window.VoiceCutDebug.lastExport.measured = measuredInfo; } catch (e) {}
-        $('#exportStatus').textContent = 'Export complete.' + lengthWords + formatWords + verdictWords + ' Preview, then download.';
-        announce('Export complete.' + lengthWords + formatWords + verdictWords + ' Preview, then download.', true);
+        $('#exportStatus').textContent = 'Export complete.' + lengthWords + formatWords + verdictWords + recorderWarning + ' Preview, then download.';
+        announce('Export complete.' + lengthWords + formatWords + verdictWords + recorderWarning + ' Preview, then download.', true);
         notifyComplete('Export complete','Your video export is ready. Preview, then download.');
       };
       await seekTo(ranges[0].start);

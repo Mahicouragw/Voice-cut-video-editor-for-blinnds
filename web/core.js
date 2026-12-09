@@ -82,6 +82,10 @@
     if (expected <= 5) return measured < expected - 2;
     return measured < expected * 0.5;
   }
+  function webmFallbackWarning(mime) {
+    if (!/^video\/webm(?:;|$)/i.test(String(mime || '')) || /(?:^|[;,=])\s*vp9(?:\s*[,;]|$)/i.test(String(mime || ''))) return '';
+    return ' This browser uses a different WebM recorder. The picture may stop early; preview the whole video before downloading.';
+  }
   function extension(mime) { return mime.startsWith('video/mp4') ? 'mp4' : 'webm'; }
   function expired(createdAt, now = Date.now()) { return now - createdAt >= TTL_MS; }
   // Crop rectangle in source pixels. Presets are centered; custom uses percentages 0-100.
@@ -666,7 +670,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

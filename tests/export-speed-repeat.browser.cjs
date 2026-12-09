@@ -70,5 +70,22 @@ function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-se
    finally{await page.close();}
   }
   assert.deepEqual(failures,[],`${failures.length} speed exports failed: ${failures.join('; ')}`);
+  // When VP9 is unavailable the compatibility recorder may still lose video.
+  // Check that the completion message and screen-reader announcement warn
+  // users rather than silently implying that this fallback is verified.
+  if(mode==='default') {
+   const page=await browser.newPage();
+   try {
+    await page.goto('http://127.0.0.1:3104');await page.setInputFiles('#fileVideo',source);
+    await page.waitForFunction(()=>document.querySelector('#mainVideo').duration>2,{}, {timeout:30000});
+    await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption('webm');
+    await page.evaluate(()=>{const native=MediaRecorder.isTypeSupported.bind(MediaRecorder);MediaRecorder.isTypeSupported=mime=>!mime.includes('vp9')&&native(mime);});
+    await page.locator('#btnDoExport').click();
+    await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:60000});
+    const messages=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,announced:document.querySelector('#statusText').textContent}));
+    assert.match(messages.status,/picture may stop early.*preview the whole video/i);
+    assert.match(messages.announced,/picture may stop early.*preview the whole video/i);
+   } finally { await page.close(); }
+  }
  }finally{if(browser)await browser.close();server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
