@@ -110,7 +110,8 @@ test('chooseCutPoint stays at nominal when nothing is quieter',()=>{
 });
 test('export prefers plain containers and detects cut-short phone recordings',()=>{
   assert.deepEqual(mimeOptions('mp4'),['video/mp4','video/mp4;codecs=avc1,opus','video/mp4;codecs=avc1.42E01E,mp4a.40.2']);
-  assert.equal(mimeOptions('webm')[0],'video/webm');
+  assert.deepEqual(mimeOptions('webm'),['video/webm;codecs=vp9,opus','video/webm','video/webm;codecs=vp8,opus']);
+  assert.equal(mimeFor('webm',s=>s==='video/webm'),'video/webm');
   assert.equal(mimeFor('mp4',()=>true),'video/mp4');
   assert.equal(exportLooksShort(3,420),true);
   assert.equal(exportLooksShort(419,420),false);

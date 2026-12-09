@@ -64,7 +64,10 @@
   // container choice records reliably.
   function mimeOptions(format) {
     if (format === 'mp4') return ['video/mp4', 'video/mp4;codecs=avc1,opus', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'];
-    return ['video/webm', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus'];
+    // Chrome's default WebM encoder (often VP8) can stop writing video
+    // frames while audio continues. Prefer VP9 where available; retain the
+    // other choices for browsers that cannot record VP9.
+    return ['video/webm;codecs=vp9,opus', 'video/webm', 'video/webm;codecs=vp8,opus'];
   }
   function mimeFor(format, supports) {
     const mime = mimeOptions(format).find(supports);

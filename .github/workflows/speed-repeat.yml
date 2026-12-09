@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [default, no-slice, vp8, vp9, no-slice-vp8, no-slice-vp9]
+        run: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,8 +22,6 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
       - run: npx playwright install --with-deps chromium
       - name: Repeat 2x WebM exports with and without main-thread load
-        env:
-          SPEED_REPEAT_MODE: ${{ matrix.mode }}
         run: |
           set -o pipefail
           node tests/export-speed-repeat.browser.cjs 2>&1 | tee /tmp/speed-repeat.log
@@ -38,6 +36,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: speed-repeat-recordings-${{ matrix.mode }}
+          name: speed-repeat-recordings-${{ matrix.run }}
           path: artifacts/speed-repeat/
           retention-days: 7
