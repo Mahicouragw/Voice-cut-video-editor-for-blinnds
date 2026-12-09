@@ -54,6 +54,10 @@ function frequencyPower(pcm, start, length, hz) {
       assert.equal(result.waits,0,'a healthy audio clock must not falsely wait');
       const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
       const file=path.join(dir,`run${run}.mp4`);await(await pending).saveAs(file);
+      const info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,duration','-of','json',file],{encoding:'utf8'}));
+      const v=Number(info.streams.find(s=>s.codec_type==='video')?.duration), a=Number(info.streams.find(s=>s.codec_type==='audio')?.duration);
+      console.log(`trial ${run}: video duration ${v}, audio duration ${a}`);
+      assert.ok(Number.isFinite(v) && Number.isFinite(a) && Math.abs(v-a)<0.3,`trial ${run}: video and audio must finish together (video ${v}, audio ${a})`);
       const raw=execFileSync('ffmpeg',['-v','error','-i',file,'-map','0:a:0','-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:80*1024*1024});
       const pcm=new Float32Array(raw.buffer,raw.byteOffset,Math.floor(raw.length/4));
       assert.ok(pcm.length/48000 > duration-3,`trial ${run}: output audio is too short`);
