@@ -28,3 +28,10 @@ jobs:
             log_output="$(tail -n 80 /tmp/speed-repeat.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
             echo "::error title=Repeated speed export output::${log_output}"
           fi
+      - name: Save recordings for investigation
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: speed-repeat-recordings
+          path: artifacts/speed-repeat/
+          retention-days: 7

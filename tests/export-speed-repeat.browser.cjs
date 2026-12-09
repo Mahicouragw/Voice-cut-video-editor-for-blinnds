@@ -40,7 +40,14 @@ function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-se
     const v=packets(file,'v:0'),a=packets(file,'a:0');
     const lastV=Number(v.at(-1)?.pts_time),lastA=Number(a.at(-1)?.pts_time);
     const firstV=Number(v[0]?.pts_time), firstA=Number(a[0]?.pts_time);
-    const good=Number.isFinite(lastV)&&lastV>1.6&&lastV<3.4&&v.length>15&&Number.isFinite(lastA)&&lastA>1.6&&lastA<3.4;
+    // The expected output is 2.5 seconds (one second of the source runs
+    // at double speed). The last packet is normally a frame or audio packet
+    // before the end. Do not let a nearly half-second-short picture pass.
+    const expected=2.5, tolerance=0.3;
+    const good=Number.isFinite(lastV)&&Number.isFinite(lastA)&&
+      lastV>=expected-tolerance&&lastV<=expected+tolerance&&
+      lastA>=expected-tolerance&&lastA<=expected+tolerance&&
+      Math.abs(lastV-lastA)<=tolerance&&v.length>15;
     console.log(`trial ${n} load=${n%2===1} bytes=${fs.statSync(file).size} v=${firstV}..${lastV}/${v.length} a=${firstA}..${lastA}/${a.length} preview=${data.previewDuration} status=${data.status}`);
     if(!good){failures.push(`trial ${n} v=${lastV} a=${lastA}`);console.log('TRACE',JSON.stringify(data.trace.filter((x,i)=>x.length>5||i%15===0||i===data.trace.length-1)));console.log('CHUNKS',JSON.stringify(data.chunks));}
    }catch(e){failures.push(`trial ${n}: ${e.message}`);console.log('FAIL',e.stack);}
