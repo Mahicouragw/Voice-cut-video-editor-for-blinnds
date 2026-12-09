@@ -59,7 +59,7 @@
     }
     return merged;
   }
-  // Plain containers first: explicit avc1 codec strings make Chrome (phone
+  // For MP4, plain containers first: explicit avc1 codec strings make Chrome (phone
   // Chrome especially) write cut-short MP4 files, while the default
   // container choice records reliably.
   function mimeOptions(format) {

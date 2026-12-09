@@ -82,7 +82,8 @@ function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-se
     await page.evaluate(()=>{const native=MediaRecorder.isTypeSupported.bind(MediaRecorder);MediaRecorder.isTypeSupported=mime=>!mime.includes('vp9')&&native(mime);});
     await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:60000});
-    const messages=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,announced:document.querySelector('#statusText').textContent}));
+    await page.waitForFunction(()=>document.querySelector('#aria-live-assertive').textContent.includes('picture may stop early'),{}, {timeout:5000});
+    const messages=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,announced:document.querySelector('#aria-live-assertive').textContent}));
     assert.match(messages.status,/picture may stop early.*preview the whole video/i);
     assert.match(messages.announced,/picture may stop early.*preview the whole video/i);
    } finally { await page.close(); }
