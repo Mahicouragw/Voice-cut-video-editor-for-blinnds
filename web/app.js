@@ -2675,22 +2675,20 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       ctx.save(); ctx.translate(cw / 2, ch / 2); ctx.rotate(rotation * Math.PI / 180);
       ctx.drawImage(video, rect.x, rect.y, rect.w, rect.h, -w / 2, -h / 2, w, h); ctx.restore(); ctx.filter = 'none';
     };
-    // Export clock: both tracks stamp from this, and it pauses across seeks,
-    // so a slow seek can never stretch the audio or captions. The clock uses
-    // visible time (exportVisibleNow) so it does not advance while the page is
-    // hidden in another app. Otherwise the clock keeps running on performance.now()
-    // while audio blocks arrive slowly (throttled page), the deficit grows, the
-    // export holds, resumes, holds again — a rapid cycle that stutters the
-    // exported audio and repeats "Waiting for the sound" on TalkBack.
-    let clockUs = 0, clockWall = 0, clockRate = 1, clockRunning = false;
+    // Stamp pictures from the same render clock used by the captured sound.
+    // The device audio and system clocks can drift independently, so using
+    // performance.now() here stretches video relative to audio on long jobs.
+    // Pauses and seeks still stop the export clock; watchdog deadlines below
+    // continue to use visible wall time rather than counting hidden time.
+    let clockUs = 0, clockAudio = 0, clockRate = 1, clockRunning = false;
     const clockTick = () => {
       if (!clockRunning) return;
-      const now = exportVisibleNow();
-      clockUs += Math.max(0, (now - clockWall) * 1000 * clockRate);
-      clockWall = now;
+      const now = audioContext.currentTime;
+      clockUs += Math.max(0, (now - clockAudio) * 1000000 * clockRate);
+      clockAudio = now;
     };
     const clockNowUs = () => { clockTick(); return Math.round(clockUs); };
-    const clockStart = (rate) => { clockRate = rate; clockWall = exportVisibleNow(); clockRunning = true; };
+    const clockStart = (rate) => { clockRate = rate; clockAudio = audioContext.currentTime; clockRunning = true; };
     const clockPause = () => { clockTick(); clockRunning = false; };
     const mux = new window.VoiceCutMuxer.WCMuxer({ fragmentUs: 1000000 });
     const fileParts = [];
@@ -2826,7 +2824,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // captured during that jump has no place on the kept timeline, so it is
       // discarded instead of stretching the file.
       let cuttingAway = false;
-      let lastBlockWall = 0, lastDeliveredAudioFrame = null;
+      let lastBlockWall = 0, lastDeliveredAudioFrame = null, lastDeliveryVisible = null;
       const audioContentSec = () => nextBlockKept / (audioSampleRate || 48000);
       diag.sampleRate = audioSampleRate; diag.channels = audioChannels;
       const flushHeldBlock = (fadeOut) => {
@@ -2905,6 +2903,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         }
         const blockEnd = data.startFrame + data.frames;
         lastDeliveredAudioFrame = blockEnd;
+        lastDeliveryVisible = exportVisibleNow();
         audioHolds = audioHolds.filter(h => h.end == null || h.end > blockEnd);
       };
       // pumpStartWall holds visible-clock time (see exportVisibleNow): the
@@ -2949,6 +2948,14 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const audioBacklogSec = () => VoiceCutCore.audioRenderBacklogSec(audioFrameNow(), lastDeliveredAudioFrame, audioSampleRate);
       const audioCatchUp = () => {
         if (audioContext.state !== 'running') return 'hold';
+        // If the render clock itself stops despite a 'running' state, a
+        // backlog comparison alone cannot see it. Do not silently save the
+        // video that advanced without sound while the graph was stuck.
+        if (!holdingForAudio && lastDeliveryVisible !== null &&
+            exportVisibleNow() - lastDeliveryVisible > 1000 &&
+            audioFrameNow() <= lastDeliveredAudioFrame + BLOCK) {
+          throw new Error('Sound capture stopped during export. Please try again.');
+        }
         if (holdingForAudio && openAudioHold && !(lastDeliveredAudioFrame > openAudioHold.start)) return 'hold';
         return VoiceCutCore.audioCatchUpAction(audioBacklogSec(), holdingForAudio, 0.3, 0.12);
       };

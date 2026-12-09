@@ -605,15 +605,11 @@ test('export checks delivery lag on the audio render clock, and waits for post-h
   assert.match(page, /audioContext\.state !== 'running'/);
 });
 
-test('export clock uses visible time so it does not advance while hidden', () => {
-  // The export clock must use exportVisibleNow() instead of performance.now()
-  // directly. Otherwise the clock keeps running while the page is hidden in
-  // another app, the audio deficit grows, and the export enters a rapid
-  // hold/resume cycle that stutters the exported sound and repeats
-  // "Waiting for the sound" on TalkBack.
-  assert.match(page, /const now = exportVisibleNow\(\);/);
-  assert.match(page, /clockWall = exportVisibleNow\(\);/);
-  assert.match(page, /The clock uses\n    \/\/ visible time \(exportVisibleNow\)/);
+test('export stamps video on the audio render clock while deadlines use visible time', () => {
+  assert.match(page, /const now = audioContext\.currentTime;/);
+  assert.match(page, /clockAudio = audioContext\.currentTime/);
+  assert.match(page, /exportVisibleNow\(\) - armedVisible < budgetMs/);
+  assert.match(page, /Sound capture stopped during export/);
 });
 
 test('export hold announcement is throttled so TalkBack is not stuck in a loop', () => {
