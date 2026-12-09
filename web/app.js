@@ -3355,7 +3355,26 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         ctx.save(); ctx.translate(cw/2,ch/2); ctx.rotate(rotation*Math.PI/180);
         ctx.drawImage(video,rect.x,rect.y,rect.w,rect.h,-w/2,-h/2,w,h); ctx.restore(); ctx.filter='none';
       };
-      const canvasStream = exportCanvas.captureStream(Number(project.fps));
+      // Request each frame after drawing its picture and captions. An automatic
+      // canvas capture can stop delivering video under main-thread pressure
+      // while the MediaRecorder continues writing audio. Use explicit capture
+      // where supported, and retain the timed stream for older browsers.
+      let canvasStream = exportCanvas.captureStream(0);
+      let canvasTrack = canvasStream.getVideoTracks()[0];
+      const manualCanvasCapture = !!canvasTrack && typeof canvasTrack.requestFrame === 'function';
+      if (!manualCanvasCapture) {
+        canvasStream.getTracks().forEach(track => track.stop());
+        canvasStream = exportCanvas.captureStream(Number(project.fps));
+        canvasTrack = canvasStream.getVideoTracks()[0];
+      }
+      let lastCanvasFrameAt = -Infinity;
+      const captureCanvasFrame = (force = false) => {
+        if (!manualCanvasCapture) return;
+        const now = performance.now();
+        if (!force && now - lastCanvasFrameAt < 1000 / (Number(project.fps) || 30)) return;
+        canvasTrack.requestFrame();
+        lastCanvasFrameAt = now;
+      };
       const stream = new MediaStream([...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
       let raf, timeout, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
       let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
@@ -3438,6 +3457,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
       syncAudioPlayback(true);
       recorder.start(250);
+      captureCanvasFrame(true);
       await video.play();
       const armExportWatchdog = () => {
         const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
@@ -3471,6 +3491,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             if (performance.now() < freezeHoldUntil) {
               drawFrame();
               if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,frozenTime),exportCanvas.width,exportCanvas.height);
+              captureCanvasFrame();
               reportProgress(completed+holdsDone+Math.min(currentHold,(performance.now()-holdStart)/1000));
               scheduleFrame();
               return;
@@ -3520,6 +3541,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           }
           drawFrame();
           if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
+          captureCanvasFrame();
           syncAudioPlayback(true);
           reportProgress(completed+holdsDone+VoiceCutCore.keptPositionAt([ranges[rangeIndex]],video.currentTime,VoiceCutCore.speedRangesOf(project)));
           scheduleFrame();
