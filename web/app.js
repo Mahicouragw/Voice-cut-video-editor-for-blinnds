@@ -2826,7 +2826,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // captured during that jump has no place on the kept timeline, so it is
       // discarded instead of stretching the file.
       let cuttingAway = false;
-      let lastBlockWall = 0;
+      let lastBlockWall = 0, lastDeliveredAudioFrame = null;
       const audioContentSec = () => nextBlockKept / (audioSampleRate || 48000);
       diag.sampleRate = audioSampleRate; diag.channels = audioChannels;
       const flushHeldBlock = (fadeOut) => {
@@ -2887,7 +2887,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       };
       tap.node.port.onmessage = (event) => {
         const data = event && event.data;
-        if (!data || !data.planes) return;
+        if (!data || !data.planes || !pumpStarted || audioDone || !isExporting || exportCancelled) return;
         // The audio thread continues to render silence while playback is
         // paused. Exclude exactly that interval, even when messages arrive
         // after resume, and accept already-queued pre-pause samples normally.
@@ -2904,6 +2904,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           receiveAudio(data.planes.map(p => p.subarray(slice.offset, slice.offset + slice.frames)), slice.frames);
         }
         const blockEnd = data.startFrame + data.frames;
+        lastDeliveredAudioFrame = blockEnd;
         audioHolds = audioHolds.filter(h => h.end == null || h.end > blockEnd);
       };
       // pumpStartWall holds visible-clock time (see exportVisibleNow): the
@@ -2939,25 +2940,22 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         }
         carry = []; carryFrames = 0;
       };
-      // The picture is never allowed to run further than the sound already in
-      // hand. A hidden page slows JavaScript down; instead of inventing silence
-      // for the missing time the picture waits, and if the sound never returns
-      // the export fails loudly rather than saving a file with holes in it.
-      // When the clock is paused (holding for audio), use the frozen clockUs
-      // instead of 0. Using 0 made audioDeficitSec go negative, which
-      // audioCatchUpAction clamps to 0, which is <= the 0.12s resume threshold,
-      // so the export immediately resumed — then the clock advanced a fraction,
-      // the deficit grew past 0.3s, and it held again. That hold/resume cycle
-      // every frame is what made the exported sound stutter (talk-stop-talk in
-      // milliseconds) and inserted silence after coming back from the home
-      // screen. With the frozen clock value, the real deficit is preserved and
-      // the export only resumes once audio has actually caught up.
-      const audioDeficitSec = () => (clockRunning ? clockNowUs() / 1000000 : clockUs / 1000000) - audioContentSec();
-      const audioCatchUp = () => VoiceCutCore.audioCatchUpAction(audioDeficitSec(), holdingForAudio, 0.3, 0.12);
+      // Compare delivery against the audio thread's own render position, not
+      // wall time. Separate hardware and system clocks drift over long videos;
+      // the old cumulative wall-minus-samples calculation could enter a hold
+      // even though all blocks were arriving normally. A true delivery backlog
+      // still pauses video; an inactive audio graph must not auto-resume until
+      // it has actually delivered a post-hold block.
+      const audioBacklogSec = () => VoiceCutCore.audioRenderBacklogSec(audioFrameNow(), lastDeliveredAudioFrame, audioSampleRate);
+      const audioCatchUp = () => {
+        if (audioContext.state !== 'running') return 'hold';
+        if (holdingForAudio && openAudioHold && !(lastDeliveredAudioFrame > openAudioHold.start)) return 'hold';
+        return VoiceCutCore.audioCatchUpAction(audioBacklogSec(), holdingForAudio, 0.3, 0.12);
+      };
       const audioDiagnostics = () => {
         diag.expectedSec = Math.round((clockNowUs() / 1000000) * 1000) / 1000;
         diag.capturedSec = Math.round(audioContentSec() * 1000) / 1000;
-        diag.missingSec = Math.round(VoiceCutCore.audioCaptureDeficitSec(diag.expectedSec, diag.capturedSec) * 1000) / 1000;
+        diag.missingSec = Math.round(audioBacklogSec() * 1000) / 1000;
         diag.audioBlocks = audioBlocksEncoded;
         diag.capturedFrames = capturedFrames;
         diag.audioHoldSec = Math.round(audioHoldMs / 100) / 10;

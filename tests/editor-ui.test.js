@@ -599,16 +599,10 @@ test('audio capture deficit is measured and held sound is not padded with silenc
   assert.equal(core.audioCatchUpAction(0, true), 'resume');
 });
 
-test('export audio deficit uses frozen clock when paused, not zero', () => {
-  // When holding for audio (clock paused), audioDeficitSec must use the
-  // frozen clockUs value instead of 0. Using 0 made the deficit appear as
-  // 0 (clamped from negative), which is <= the 0.12s resume threshold,
-  // causing immediate resume — then hold — then resume — rapid cycling
-  // every frame. That stuttered the exported sound (talk-stop-talk in
-  // milliseconds) and inserted silence after coming back from the home
-  // screen. With the frozen clock value, the real deficit is preserved and
-  // the export only resumes once audio has actually caught up.
-  assert.match(page, /clockRunning \? clockNowUs\(\) \/ 1000000 : clockUs \/ 1000000/);
+test('export checks delivery lag on the audio render clock, and waits for post-hold audio', () => {
+  assert.match(page, /VoiceCutCore\.audioRenderBacklogSec\(audioFrameNow\(\), lastDeliveredAudioFrame, audioSampleRate\)/);
+  assert.match(page, /lastDeliveredAudioFrame > openAudioHold\.start/);
+  assert.match(page, /audioContext\.state !== 'running'/);
 });
 
 test('export clock uses visible time so it does not advance while hidden', () => {
