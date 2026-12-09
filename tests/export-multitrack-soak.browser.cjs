@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const duration = Number(process.env.SOAK_DURATION || 127);
 const trials = Number(process.env.SOAK_TRIALS || 3);
-const skew = Number(process.env.SOAK_SKEW || 0);
+const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
 const dir = path.resolve('artifacts/multitrack-soak');
 fs.mkdirSync(dir,{recursive:true});
 const ff = args => execFileSync('ffmpeg',['-v','error',...args]);
@@ -27,6 +27,7 @@ function frequencyPower(pcm, start, length, hz) {
     await new Promise((resolve,reject)=>{server.stdout.on('data',d=>{if(d.toString().includes('preview on port'))resolve();});server.on('error',reject);server.on('exit',c=>reject(Error('server exit '+c)));});
     browser=await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
     for(let run=1;run<=trials;run++){
+      const skew=skews[(run-1)%skews.length];
       const page=await browser.newPage({acceptDownloads:true});
       await page.goto('http://127.0.0.1:3103');
       await page.setInputFiles('#fileVideo',video);
@@ -47,7 +48,7 @@ function frequencyPower(pcm, start, length, hz) {
       await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:(duration+90)*1000});
       const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag}));
-      console.log(`trial ${run} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
+      console.log(`trial ${run} skew=${skew} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
       assert.match(result.status,/^Export complete/,`trial ${run} must complete`);
       assert.equal(result.diag?.engine,'direct','must exercise direct MP4 export');
       assert.equal(result.waits,0,'a healthy audio clock must not falsely wait');
