@@ -8,6 +8,18 @@ on:
         type: boolean
         default: false
         description: Build signed AAB using your four Android signing secrets
+      release_candidate:
+        type: boolean
+        default: false
+        description: Build an APK candidate with the existing public VoiceCut signing identity
+      release_name:
+        type: string
+        default: '2.43.7'
+        description: APK version name, matching the future v-tag
+      release_code:
+        type: string
+        default: '30'
+        description: APK version code, greater than all previously installed builds
 permissions:
   contents: read
 jobs:
@@ -58,6 +70,78 @@ jobs:
           path: flutter_app/build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 7
+      - name: Build a release APK candidate
+        if: github.event_name == 'pull_request' || inputs.release_candidate
+        env:
+          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.7' || inputs.release_name }}
+          VERSION_CODE: ${{ github.event_name == 'pull_request' && '30' || inputs.release_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid version name'; exit 1; }
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] && [ "$VERSION_CODE" -gt 29 ] || { echo 'Version code must be an integer greater than 29'; exit 1; }
+          cd flutter_app
+          flutter build apk --release --build-name="$VERSION_NAME" --build-number="$VERSION_CODE"
+          cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/voicecut-studio-for-blinds-latest.apk"
+      - name: Verify APK candidate metadata and signing identity
+        if: github.event_name == 'pull_request' || inputs.release_candidate
+        env:
+          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.7' || inputs.release_name }}
+          VERSION_CODE: ${{ github.event_name == 'pull_request' && '30' || inputs.release_code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          apk="$RUNNER_TEMP/voicecut-studio-for-blinds-latest.apk"
+          badging=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
+          [[ "$badging" == *"name='com.mahicouragw.voicecut_studio'"* && "$badging" == *"versionCode='$VERSION_CODE'"* && "$badging" == *"versionName='$VERSION_NAME'"* ]] || { echo "Unexpected APK metadata: $badging"; exit 1; }
+          output=$("$tools/apksigner" verify --print-certs "$apk")
+          cert=$(printf '%s\n' "$output" | grep -i 'certificate SHA-256 digest:' | sed -n '1s/.*digest: //p')
+          [[ "$cert" == 6d5393de27645b8abbf4c4a62f101b63783944da61f3d975f03c32dd86ef1e50 ]] || { echo 'APK does not match the existing release signing identity'; exit 1; }
+          echo "Verified candidate: $badging"
+      - name: Upload APK candidate for testing (not automatically published)
+        if: github.event_name == 'pull_request' || inputs.release_candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: voicecut-update-apk-candidate
+          path: ${{ runner.temp }}/voicecut-studio-for-blinds-latest.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Fetch the previous release for in-place update testing
+        if: github.event_name == 'pull_request' || inputs.release_candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/voicecut-old"
+          gh release download v2.43.4 --repo "$GITHUB_REPOSITORY" --pattern voicecut-studio-2.43.4-release.apk --dir "$RUNNER_TEMP/voicecut-old"
+      - name: Enable Android emulator acceleration
+        if: github.event_name == 'pull_request' || inputs.release_candidate
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install, upgrade, and launch on Android emulator
+        if: github.event_name == 'pull_request' || inputs.release_candidate
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          VERSION_NAME: ${{ github.event_name == 'pull_request' && '2.43.7' || inputs.release_name }}
+          VERSION_CODE: ${{ github.event_name == 'pull_request' && '30' || inputs.release_code }}
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set -euo pipefail
+            adb install "$RUNNER_TEMP/voicecut-old/voicecut-studio-2.43.4-release.apk"
+            adb shell am start -W -n com.mahicouragw.voicecut_studio/.MainActivity | grep 'Status: ok'
+            adb shell am force-stop com.mahicouragw.voicecut_studio
+            adb install -r "$RUNNER_TEMP/voicecut-studio-for-blinds-latest.apk"
+            adb shell dumpsys package com.mahicouragw.voicecut_studio | grep "versionCode=$VERSION_CODE "
+            adb shell dumpsys package com.mahicouragw.voicecut_studio | grep "versionName=$VERSION_NAME"
+            adb shell am start -W -n com.mahicouragw.voicecut_studio/.MainActivity | grep 'Status: ok'
+            adb shell pidof com.mahicouragw.voicecut_studio
       - name: Build signed Play Store bundle only when requested
         if: github.event_name == 'workflow_dispatch' && inputs.signed_release
         env:

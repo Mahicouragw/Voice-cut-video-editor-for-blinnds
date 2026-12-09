@@ -3,11 +3,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: pages-${{ github.ref }}
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
   cancel-in-progress: true
 jobs:
   test-build:
@@ -15,6 +17,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && 'main' || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -54,12 +58,25 @@ jobs:
             log_output="$(tail -n 80 /tmp/voicecut-browser-tests.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
             echo "::error title=Chromium integration test output::${log_output}"
           fi
+      - name: Check separate music during an export audio hold
+        run: node tests/export-hold.browser.cjs
       - run: npm run build
+      - name: Prepare update information from the latest verified APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          output=dist/version.json
+          if [ "$EVENT_NAME" = pull_request ]; then output="$RUNNER_TEMP/update-manifest.json"; fi
+          PATH="$tools:$PATH" node scripts/latest-update-manifest.js "$output"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'release' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
     needs: test-build
     runs-on: ubuntu-latest
     timeout-minutes: 15

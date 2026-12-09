@@ -230,11 +230,28 @@
       card.append(input, save); input.focus(); input.select();
     }));
   }
-  async function renderLibrary() {
-    const list = await VoiceCutStorage.list().catch(() => []);
+  let librarySearch = {name:'', date:''}, libraryRenderId = 0;
+  async function renderLibrary(announceResults = false) {
+    const requestId = ++libraryRenderId;
+    let list;
+    try { list = await VoiceCutStorage.list(); }
+    catch (error) {
+      if (requestId !== libraryRenderId) return;
+      $('#libraryEmpty').style.display = 'none';
+      $('#libraryList').replaceChildren();
+      $('#librarySearchResult').textContent = 'Could not load saved projects. Try again.';
+      announce('Could not load saved projects. Try again.', true);
+      return;
+    }
+    if (requestId !== libraryRenderId) return;
+    const found = VoiceCutCore.searchLibraryProjects(list, librarySearch.name, librarySearch.date);
+    const filtering = Boolean(librarySearch.name.trim() || librarySearch.date);
     $('#libraryEmpty').style.display = list.length ? 'none' : '';
-    $('#libraryList').innerHTML = list.map(projectCardHTML).join('');
+    $('#libraryList').innerHTML = found.map(projectCardHTML).join('');
     wireProjectCards($('#libraryList'));
+    const result = filtering ? (found.length ? `${found.length} matching project${found.length === 1 ? '' : 's'}.` : 'No matching projects. Try another name or date.') : `${list.length} saved project${list.length === 1 ? '' : 's'}.`;
+    $('#librarySearchResult').textContent = result;
+    if (announceResults) announce(result);
   }
   async function renderHomeRecent() {
     const list = (await VoiceCutStorage.list().catch(() => [])).slice(0,3);
@@ -1647,6 +1664,9 @@
         if (!audioEl.paused) {
           // 12ms micro-ramp before pause prevents mid-waveform pop/click
           node.gain.gain.setTargetAtTime(0, audioContext.currentTime, 0.004);
+          // The pause ramp overrides the cached export target. Invalidate it
+          // so playback at the same volume restores the gain on the next tick.
+          node.lastExportGain = undefined;
           setTimeout(() => { try { if (!shouldClipPlayNow(clip)) audioEl.pause(); } catch {} }, 14);
         }
       }
@@ -2339,7 +2359,7 @@
 class VoiceCutExportTap extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.size = 1024; this.buf = null; this.fill = 0;
+    this.size = 1024; this.buf = null; this.fill = 0; this.startFrame = 0;
   }
   process(inputs) {
     const input = inputs[0];
@@ -2351,11 +2371,12 @@ class VoiceCutExportTap extends AudioWorkletProcessor {
       this.fill = 0;
     }
     for (let i = 0; i < frames; i++) {
+      if (this.fill === 0) this.startFrame = currentFrame + i;
       for (let c = 0; c < channels; c++) this.buf[c][this.fill] = input[c][i];
       this.fill++;
       if (this.fill === this.size) {
         const planes = this.buf;
-        this.port.postMessage({ planes: planes, frames: this.size }, planes.map(function (p) { return p.buffer; }));
+        this.port.postMessage({ planes: planes, frames: this.size, startFrame: this.startFrame }, planes.map(function (p) { return p.buffer; }));
         this.buf = [];
         for (let c = 0; c < channels; c++) this.buf.push(new Float32Array(this.size));
         this.fill = 0;
@@ -2795,10 +2816,15 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       let pumpStarted = false, clockStarted = false, pumpStartWall = 0;
       let audioBlocksEncoded = 0, capturedFrames = 0;
       let holdingForAudio = false, holdStartedAt = 0, holdStartedVisible = 0, lastHoldResumeTry = 0, lastHoldAnnounce = 0, audioHoldMs = 0, audioHoldCount = 0;
+      // Paused media cannot provide the missing sound: the worklet still
+      // renders blocks, but those blocks must not count as catch-up or be
+      // encoded. Tag blocks on the audio thread so delayed pre-pause blocks
+      // can still catch up. An open interval has no end until playback resumes.
+      let audioHolds = [], openAudioHold = null;
+      const audioFrameNow = () => Math.floor(audioContext.currentTime * audioSampleRate);
       // True only while the picture is jumping across a deleted range. Sound
       // captured during that jump has no place on the kept timeline, so it is
-      // discarded instead of stretching the file (a hold, by contrast, keeps
-      // every block so it can catch up).
+      // discarded instead of stretching the file.
       let cuttingAway = false;
       let lastBlockWall = 0;
       const audioContentSec = () => nextBlockKept / (audioSampleRate || 48000);
@@ -2862,7 +2888,23 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       tap.node.port.onmessage = (event) => {
         const data = event && event.data;
         if (!data || !data.planes) return;
-        receiveAudio(data.planes, data.frames);
+        // The audio thread continues to render silence while playback is
+        // paused. Exclude exactly that interval, even when messages arrive
+        // after resume, and accept already-queued pre-pause samples normally.
+        if (!Number.isSafeInteger(data.startFrame)) {
+          if (!exportCancelled && !finished) {
+            exportCancelled = true; exportCleanup?.();
+            $('#exportStatus').textContent = 'Export failed: the captured audio timing was unavailable. Please try again.';
+            announce($('#exportStatus').textContent, true);
+          }
+          return;
+        }
+        const slices = VoiceCutCore.audioSlicesOutsideHolds(data.startFrame, data.frames, audioHolds);
+        for (const slice of slices) {
+          receiveAudio(data.planes.map(p => p.subarray(slice.offset, slice.offset + slice.frames)), slice.frames);
+        }
+        const blockEnd = data.startFrame + data.frames;
+        audioHolds = audioHolds.filter(h => h.end == null || h.end > blockEnd);
       };
       // pumpStartWall holds visible-clock time (see exportVisibleNow): the
       // 12-second no-sound deadline below must not count time the page spent
@@ -2975,7 +3017,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               if (action === 'hold') {
                 if (!holdingForAudio) {
                   holdingForAudio = true; holdStartedAt = performance.now(); holdStartedVisible = exportVisibleNow(); lastHoldResumeTry = holdStartedVisible; lastHoldAnnounce = exportVisibleNow(); audioHoldCount++;
-                  clockPause(); video.pause();
+                  clockPause();
+                  openAudioHold = { start: audioFrameNow(), end: null };
+                  audioHolds.push(openAudioHold);
+                  video.pause();
                   // Announce once when entering hold, then throttle repeats to
                   // at most every 8 seconds so TalkBack is not stuck in a
                   // "waiting for the sound" loop while audio catches up.
@@ -3003,9 +3048,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               if (holdingForAudio) {
                 holdingForAudio = false;
                 audioHoldMs += exportVisibleNow() - holdStartedVisible;
-                clockStart(project.playbackSpeed);
                 lastCt = null;
                 await video.play();
+                syncAudioPlayback(true);
+                openAudioHold.end = Math.max(openAudioHold.start, audioFrameNow());
+                openAudioHold = null;
+                clockStart(project.playbackSpeed);
               }
             }
           }
@@ -3091,7 +3139,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           reportProgress(clockNowUs() / 1000000);
           scheduleFrame();
         } catch (e) {
-          if (!exportCancelled) { exportCancelled = true; exportCleanup?.(); announce('Export failed: ' + e.message, true); }
+          if (!exportCancelled) { exportCancelled = true; exportCleanup?.(); $('#exportStatus').textContent = 'Export failed: ' + e.message; announce($('#exportStatus').textContent, true); }
         }
       }
       function emitVideo(force) {
@@ -6004,6 +6052,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   // Event Listeners
   function initEvents() {
     addTimeSteppers();
+    $('#librarySearchForm').addEventListener('submit', event => {
+      event.preventDefault();
+      librarySearch = {name:$('#librarySearchName').value, date:$('#librarySearchDate').value};
+      renderLibrary(true);
+    });
+    $('#libraryClearSearch').addEventListener('click', () => {
+      $('#librarySearchName').value = ''; $('#librarySearchDate').value = '';
+      librarySearch = {name:'', date:''};
+      renderLibrary(true);
+    });
     // Home buttons
     $('#btnReloadApp').addEventListener('click', reloadApplication);
     $('#homeUploadVideo').addEventListener('click', ()=>$('#fileVideo').click());

@@ -2,6 +2,48 @@
 (function(root) {
   'use strict';
   const TTL_MS = 15 * 60 * 1000;
+  // Project names stay on this device. Matching supports a small number of
+  // spelling mistakes without sending project names to a remote service.
+  function normalizeLibraryName(value) {
+    return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toLocaleLowerCase();
+  }
+  function libraryWordDistance(a, b, limit) {
+    const aa = Array.from(a), bb = Array.from(b);
+    if (aa.length > 100 || bb.length > 100 || Math.abs(aa.length - bb.length) > limit) return limit + 1;
+    const rows = Array.from({length: aa.length + 1}, () => new Uint16Array(bb.length + 1));
+    for (let i = 0; i <= aa.length; i++) rows[i][0] = i;
+    for (let j = 0; j <= bb.length; j++) rows[0][j] = j;
+    for (let i = 1; i <= aa.length; i++) for (let j = 1; j <= bb.length; j++) {
+      let best = Math.min(rows[i-1][j] + 1, rows[i][j-1] + 1, rows[i-1][j-1] + (aa[i-1] === bb[j-1] ? 0 : 1));
+      if (i > 1 && j > 1 && aa[i-1] === bb[j-2] && aa[i-2] === bb[j-1]) best = Math.min(best, rows[i-2][j-2] + 1);
+      rows[i][j] = best;
+    }
+    return rows[aa.length][bb.length];
+  }
+  function libraryLocalDate(value) {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+  function searchLibraryProjects(projects, query, modifiedDate) {
+    const text = normalizeLibraryName(query).trim();
+    const terms = text.match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+    const date = String(modifiedDate || '');
+    return (Array.isArray(projects) ? projects : []).filter(project => {
+      if (date && libraryLocalDate(project.modified) !== date) return false;
+      if (!text) return true;
+      const name = normalizeLibraryName(project.name);
+      if (name.includes(text)) return true;
+      if (!terms.length) return false;
+      const words = name.match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+      return terms.every(term => words.some(word => {
+        if (word.includes(term)) return true;
+        const len = Array.from(term).length;
+        const tolerance = len >= 6 ? 2 : len >= 3 ? 1 : 0;
+        return tolerance > 0 && libraryWordDistance(term, word, tolerance) <= tolerance;
+      }));
+    });
+  }
   function ranges(project) {
     const start = Number(project.trimStart), end = Number(project.trimEnd || project.duration);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > project.duration + 0.01) throw new Error('Choose a valid start and end within the video.');
@@ -507,6 +549,26 @@
     if (holding) return deficit <= resume ? 'resume' : 'hold';
     return deficit > hold ? 'hold' : 'ok';
   }
+  // Retain only portions of an audio-thread block outside paused-export
+  // intervals. Frame coordinates are AudioContext frames, not wall time, so
+  // queued messages posted before a pause remain distinguishable from sound
+  // rendered while the media elements were paused. Never synthesize samples.
+  function audioSlicesOutsideHolds(startFrame, frameCount, holds) {
+    if (!Number.isSafeInteger(startFrame) || startFrame < 0 || !Number.isSafeInteger(frameCount) || frameCount < 0) throw new Error('Invalid captured audio frame range');
+    let slices = [[startFrame, startFrame + frameCount]];
+    for (const hold of holds) {
+      const from = hold.start, to = hold.end == null ? Infinity : hold.end;
+      if (!Number.isSafeInteger(from) || from < 0 || !(to === Infinity || (Number.isSafeInteger(to) && to >= from))) throw new Error('Invalid audio hold range');
+      slices = slices.flatMap(([a, b]) => {
+        if (b <= from || a >= to) return [[a, b]];
+        const kept = [];
+        if (a < from) kept.push([a, from]);
+        if (b > to) kept.push([to, b]);
+        return kept;
+      });
+    }
+    return slices.filter(([a, b]) => b > a).map(([a, b]) => ({ offset: a - startFrame, frames: b - a }));
+  }
   // 2.39: track numbers survive deletes. Smallest positive int not in
   // use, so removing Track 1 of {1,2} frees 1 instead of duplicating 2.
   function nextTrackIndex(used) {
@@ -591,7 +653,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

@@ -78,6 +78,23 @@ const path = require('node:path');
   await page.locator('#libraryList input[aria-label="New project name"]').fill('E2E Renamed');
   await page.locator('#libraryList .library-card button').filter({hasText:'Save name'}).click();
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Project renamed to E2E Renamed'));
+  // Search is submitted explicitly, tolerates spelling mistakes, supports a
+  // local modified-date filter, and does not move focus while results change.
+  await page.locator('#librarySearchName').fill('renmaed');
+  await page.locator('#librarySearchName').press('Enter');
+  await page.waitForFunction(()=>document.querySelector('#librarySearchResult').textContent === '1 matching project.');
+  assert.equal(await page.locator('#libraryList .library-card').count(),1);
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'librarySearchName');
+  const today=await page.evaluate(()=>{const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;});
+  await page.locator('#librarySearchDate').fill(today);
+  await page.locator('#librarySearchForm button[type=submit]').click();
+  await page.waitForFunction(()=>document.querySelector('#librarySearchResult').textContent === '1 matching project.');
+  await page.locator('#librarySearchDate').fill('2000-01-01');
+  await page.locator('#librarySearchForm button[type=submit]').click();
+  await page.waitForFunction(()=>document.querySelector('#librarySearchResult').textContent.startsWith('No matching projects.'));
+  assert.equal(await page.locator('#libraryList .library-card').count(),0);
+  await page.locator('#libraryClearSearch').click();
+  await page.waitForFunction(()=>document.querySelector('#librarySearchResult').textContent === '1 saved project.');
   await page.locator('#libraryList [data-open-project]').click();
   await page.locator('#editorScreen:not(.hidden)').waitFor();
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Project opened: E2E Renamed'));
