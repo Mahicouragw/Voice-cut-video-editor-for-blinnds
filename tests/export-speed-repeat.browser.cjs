@@ -1,0 +1,51 @@
+// Repeat a real 2x-range WebM export, inspecting video and audio packet PTS.
+// Captures decoder and recorder timing to distinguish an early playhead from
+// truncated recorder output. Injects modest main-thread work on odd trials.
+const {chromium}=require('playwright');
+const {execFileSync,spawn}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path');
+const assert=require('node:assert/strict');
+const dir=path.resolve('artifacts/speed-repeat');fs.mkdirSync(dir,{recursive:true});
+const source=path.join(dir,'source.mp4');
+execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=320x180:r=24:d=3','-f','lavfi','-i','sine=frequency=440:duration=3','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-shortest','-y',source]);
+function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-select_streams',track,'-show_entries','packet=pts_time,duration_time','-of','json',file],{encoding:'utf8'});return JSON.parse(out).packets;}
+(async()=>{
+ const server=spawn(process.execPath,['scripts/serve.js'],{env:{...process.env,PORT:'3104'},stdio:['ignore','pipe','inherit']});let browser;
+ try{
+  await new Promise((resolve,reject)=>{server.stdout.on('data',d=>{if(d.toString().includes('preview on port'))resolve();});server.on('error',reject);server.on('exit',c=>reject(Error('server exited '+c)));});
+  browser=await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
+  const failures=[];
+  for(let n=1;n<=16;n++){
+   const page=await browser.newPage({acceptDownloads:true});
+   try{
+    await page.goto('http://127.0.0.1:3104');await page.setInputFiles('#fileVideo',source);
+    await page.waitForFunction(()=>document.querySelector('#mainVideo').duration>2,{}, {timeout:30000});
+    await page.locator('#speedRangeStart').fill('00:01');await page.locator('#speedRangeEnd').fill('00:02');await page.locator('#speedRangeRate').selectOption('2');await page.locator('#btnApplySpeedRange').click();
+    await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Speed 2x applied'),{}, {timeout:30000});
+    await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption('webm');
+    await page.evaluate(load=>{
+      const v=document.querySelector('#mainVideo');window.__trace=[];window.__chunks=[];
+      const add=()=>window.__trace.push([+performance.now().toFixed(1),+v.currentTime.toFixed(3),v.playbackRate,v.paused,v.ended]);
+      for(const ev of ['play','playing','pause','ended','ratechange','waiting','seeked'])v.addEventListener(ev,()=>{add();window.__trace.at(-1).push(ev);});
+      const tick=()=>{if(!document.querySelector('#btnCancelExport').disabled)add();requestAnimationFrame(tick);};requestAnimationFrame(tick);
+      const Native=window.MediaRecorder;window.MediaRecorder=class extends Native{constructor(...args){super(...args);this.addEventListener('dataavailable',e=>window.__chunks.push([+performance.now().toFixed(1),e.data.size,e.timecode]));}};
+      if(load)setInterval(()=>{const t=performance.now();while(performance.now()-t<25){}},130);
+    },n%2===1);
+    await page.locator('#btnDoExport').click();
+    await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent)||document.querySelector('#statusText').textContent.includes('Export failed'),{}, {timeout:60000});
+    const data=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,trace:window.__trace,chunks:window.__chunks,previewDuration:document.querySelector('#exportedVideo').duration}));
+    if(!data.status.startsWith('Export complete'))throw Error(`export failed: ${data.status}`);
+    const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
+    const file=path.join(dir,`speed-${n}.webm`);await(await pending).saveAs(file);
+    const v=packets(file,'v:0'),a=packets(file,'a:0');
+    const lastV=Number(v.at(-1)?.pts_time),lastA=Number(a.at(-1)?.pts_time);
+    const firstV=Number(v[0]?.pts_time), firstA=Number(a[0]?.pts_time);
+    const good=Number.isFinite(lastV)&&lastV>1.6&&lastV<3.4&&v.length>15&&Number.isFinite(lastA)&&lastA>1.6&&lastA<3.4;
+    console.log(`trial ${n} load=${n%2===1} bytes=${fs.statSync(file).size} v=${firstV}..${lastV}/${v.length} a=${firstA}..${lastA}/${a.length} preview=${data.previewDuration} status=${data.status}`);
+    if(!good){failures.push(`trial ${n} v=${lastV} a=${lastA}`);console.log('TRACE',JSON.stringify(data.trace.filter((x,i)=>x.length>5||i%15===0||i===data.trace.length-1)));console.log('CHUNKS',JSON.stringify(data.chunks));}
+   }catch(e){failures.push(`trial ${n}: ${e.message}`);console.log('FAIL',e.stack);}
+   finally{await page.close();}
+  }
+  assert.deepEqual(failures,[],`${failures.length} speed exports failed: ${failures.join('; ')}`);
+ }finally{if(browser)await browser.close();server.kill();}
+})().catch(e=>{console.error(e);process.exitCode=1;});
