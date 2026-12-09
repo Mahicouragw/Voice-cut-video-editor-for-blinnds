@@ -33,10 +33,10 @@ jobs:
           [[ "$badging" == *"name='com.mahicouragw.voicecut_studio'"* && "$badging" == *"versionCode='30'"* && "$badging" == *"versionName='2.43.7'"* ]]
           cert=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
           [[ "$cert" == 6d5393de27645b8abbf4c4a62f101b63783944da61f3d975f03c32dd86ef1e50 ]]
-          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.43.7")
-          jq -e '.draft == true and .target_commitish == "a7a0c6e9d355993007ab760448202b268192a8a5" and ([.assets[] | select(.name == "voicecut-studio-for-blinds-latest.apk")] | length == 0)' <<< "$release" >/dev/null
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/474559073")
+          jq -e '.draft == true and .tag_name == "v2.43.7" and .target_commitish == "a7a0c6e9d355993007ab760448202b268192a8a5" and ([.assets[] | select(.name == "voicecut-studio-for-blinds-latest.apk")] | length == 0)' <<< "$release" >/dev/null
           gh release upload v2.43.7 "$apk" --repo "$GITHUB_REPOSITORY"
           expected="sha256:$(sha256sum "$apk" | cut -d' ' -f1)"
-          actual=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.43.7" --jq '.assets[] | select(.name == "voicecut-studio-for-blinds-latest.apk") | .digest')
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/releases/474559073" --jq '.assets[] | select(.name == "voicecut-studio-for-blinds-latest.apk") | .digest')
           [[ "$actual" == "$expected" ]]
           echo 'Verified APK uploaded to draft; release remains unpublished.'
