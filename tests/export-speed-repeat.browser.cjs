@@ -7,7 +7,12 @@ const fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict');
 const dir=path.resolve('artifacts/speed-repeat');fs.mkdirSync(dir,{recursive:true});
 const source=path.join(dir,'source.mp4');
-execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=320x180:r=24:d=3','-f','lavfi','-i','sine=frequency=440:duration=3','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-shortest','-y',source]);
+execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=24:duration=3','-f','lavfi','-i','sine=frequency=440:duration=3','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-shortest','-y',source]);
+// A moving source is essential: a static blue frame cannot tell a frozen
+// picture from a correct export. Compare decoded frames near both ends too.
+function frameAt(file,time){
+ return execFileSync('ffmpeg',['-v','error','-ss',String(time),'-i',file,'-frames:v','1','-vf','scale=160:90','-f','rawvideo','-pix_fmt','rgb24','-'],{maxBuffer:1024*1024});
+}
 function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-select_streams',track,'-show_entries','packet=pts_time,duration_time','-of','json',file],{encoding:'utf8'});return JSON.parse(out).packets;}
 (async()=>{
  const server=spawn(process.execPath,['scripts/serve.js'],{env:{...process.env,PORT:'3104'},stdio:['ignore','pipe','inherit']});let browser;
@@ -40,6 +45,8 @@ function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-se
     const v=packets(file,'v:0'),a=packets(file,'a:0');
     const lastV=Number(v.at(-1)?.pts_time),lastA=Number(a.at(-1)?.pts_time);
     const firstV=Number(v[0]?.pts_time), firstA=Number(a[0]?.pts_time);
+    const earlyFrame=frameAt(file,0.3), lateFrame=frameAt(file,2.2);
+    const hasMotion=earlyFrame.length>0&&earlyFrame.length===lateFrame.length&&!earlyFrame.equals(lateFrame);
     // The expected output is 2.5 seconds (one second of the source runs
     // at double speed). The last packet is normally a frame or audio packet
     // before the end. Do not let a nearly half-second-short picture pass.
@@ -47,8 +54,8 @@ function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-se
     const good=Number.isFinite(lastV)&&Number.isFinite(lastA)&&
       lastV>=expected-tolerance&&lastV<=expected+tolerance&&
       lastA>=expected-tolerance&&lastA<=expected+tolerance&&
-      Math.abs(lastV-lastA)<=tolerance&&v.length>15;
-    console.log(`trial ${n} load=${n%2===1} bytes=${fs.statSync(file).size} v=${firstV}..${lastV}/${v.length} a=${firstA}..${lastA}/${a.length} preview=${data.previewDuration} status=${data.status}`);
+      Math.abs(lastV-lastA)<=tolerance&&v.length>15&&hasMotion;
+    console.log(`trial ${n} load=${n%2===1} bytes=${fs.statSync(file).size} v=${firstV}..${lastV}/${v.length} a=${firstA}..${lastA}/${a.length} motion=${hasMotion} preview=${data.previewDuration} status=${data.status}`);
     if(!good){failures.push(`trial ${n} v=${lastV} a=${lastA}`);console.log('TRACE',JSON.stringify(data.trace.filter((x,i)=>x.length>5||i%15===0||i===data.trace.length-1)));console.log('CHUNKS',JSON.stringify(data.chunks));}
    }catch(e){failures.push(`trial ${n}: ${e.message}`);console.log('FAIL',e.stack);}
    finally{await page.close();}
