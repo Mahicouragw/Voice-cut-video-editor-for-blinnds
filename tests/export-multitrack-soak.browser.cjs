@@ -49,7 +49,7 @@ function frequencyPower(pcm, start, length, hz) {
         observer.observe(document.querySelector('#statusText'),{childList:true,characterData:true,subtree:true});
         if(rate) { const real=performance.now.bind(performance), start=real(); Object.defineProperty(performance,'now',{value:()=>start+(real()-start)*(1+rate)}); }
         if(startup) {
-          window.progressReads=[];
+          window.progressReads=[]; window.stressTicks=0;
           const targets=[1,2,3,5];
           const timer=setInterval(()=>{
             if(document.querySelector('#btnCancelExport').disabled) return;
@@ -70,14 +70,14 @@ function frequencyPower(pcm, start, length, hz) {
               if(exportStarted) clearInterval(stress);
               return;
             }
-            exportStarted=true;
+            exportStarted=true; window.stressTicks++;
             const until=performance.now()+15;while(performance.now()<until){}
           },120);
         }
       },{rate:skew,startup});
       await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:(duration+90)*1000});
-      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag, reads:window.progressReads}));
+      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag, reads:window.progressReads, stressTicks:window.stressTicks}));
       console.log(`trial ${run} skew=${skew} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
       assert.match(result.status,/^Export complete/,`trial ${run} must complete`);
       if(format==='mp4') assert.equal(result.diag?.engine,'direct','must exercise direct MP4 export');
@@ -85,7 +85,9 @@ function frequencyPower(pcm, start, length, hz) {
       if(startup) {
         console.log('progress reads',JSON.stringify(result.reads));
         assert.deepEqual(result.reads.map(r=>r.target),[1,2,3,5],'must request early progress repeatedly');
+        assert.ok(result.reads.every(r=>r.pct<=r.target+1),'progress requests must happen close to their requested percentages');
         assert.ok(result.reads.every(r=>/^Export \d+ percent complete/.test(r.status)),'progress requests must be announced');
+        assert.ok(result.stressTicks>0,'must apply simulated main-thread load');
       }
       const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
       const file=path.join(dir,`run${run}.${format}`);await(await pending).saveAs(file);
