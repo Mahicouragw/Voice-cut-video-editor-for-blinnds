@@ -10,6 +10,7 @@ const duration = Number(process.env.SOAK_DURATION || 127);
 const trials = Number(process.env.SOAK_TRIALS || 3);
 const format = process.env.SOAK_FORMAT || 'mp4';
 const moving = process.env.SOAK_MOVING === '1';
+const startup = process.env.SOAK_STARTUP === '1';
 if (!['mp4','webm'].includes(format)) throw new Error('Unsupported soak format');
 const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
 const dir = path.resolve('artifacts/multitrack-soak');
@@ -42,19 +43,45 @@ function frequencyPower(pcm, start, length, hz) {
       await page.locator('#tab-export').click();
       await page.locator('#exportResolution').selectOption('1080');
       await page.locator('#exportFormat').selectOption(format);
-      await page.evaluate(rate=>{
+      await page.evaluate(({rate,startup})=>{
         window.waitingMessages=0;
         const observer=new MutationObserver(()=>{if(document.querySelector('#statusText').textContent.includes('Waiting for the sound'))window.waitingMessages++;});
         observer.observe(document.querySelector('#statusText'),{childList:true,characterData:true,subtree:true});
         if(rate) { const real=performance.now.bind(performance), start=real(); Object.defineProperty(performance,'now',{value:()=>start+(real()-start)*(1+rate)}); }
-      },skew);
+        if(startup) {
+          window.progressReads=[];
+          const targets=[1,2,3,5];
+          const timer=setInterval(()=>{
+            if(document.querySelector('#btnCancelExport').disabled) return;
+            const pct=Number(document.querySelector('#exportProgressBar').getAttribute('aria-valuenow'))||0;
+            while(targets.length && pct>=targets[0]) {
+              const target=targets.shift();
+              const button=document.querySelector('#btnReadExportProgress');
+              button.focus(); button.click();
+              window.progressReads.push({target,pct,status:document.querySelector('#statusText').textContent});
+            }
+            if(!targets.length) clearInterval(timer);
+          },20);
+          // Approximate main-thread contention while requesting progress; this
+          // exercises the UI but is not a replacement for physical TalkBack.
+          const stress=setInterval(()=>{
+            if(document.querySelector('#btnCancelExport').disabled) {clearInterval(stress);return;}
+            const until=performance.now()+15;while(performance.now()<until){}
+          },120);
+        }
+      },{rate:skew,startup});
       await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:(duration+90)*1000});
-      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag}));
+      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag, reads:window.progressReads}));
       console.log(`trial ${run} skew=${skew} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
       assert.match(result.status,/^Export complete/,`trial ${run} must complete`);
       if(format==='mp4') assert.equal(result.diag?.engine,'direct','must exercise direct MP4 export');
       assert.equal(result.waits,0,'a healthy audio clock must not falsely wait');
+      if(startup) {
+        console.log('progress reads',JSON.stringify(result.reads));
+        assert.deepEqual(result.reads.map(r=>r.target),[1,2,3,5],'must request early progress repeatedly');
+        assert.ok(result.reads.every(r=>/^Export \d+ percent complete/.test(r.status)),'progress requests must be announced');
+      }
       const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
       const file=path.join(dir,`run${run}.${format}`);await(await pending).saveAs(file);
       if(format==='mp4') {
@@ -83,6 +110,13 @@ function frequencyPower(pcm, start, length, hz) {
         const sorted=[...levels].sort((a,b)=>a-b), median=sorted[Math.floor(sorted.length/2)], min=sorted[0];
         console.log(`trial ${run} ${hz}Hz: min ${min.toFixed(2)}dB median ${median.toFixed(2)}dB`);
         assert.ok(median>-55 && min>median-12,`trial ${run}: ${hz}Hz track fluctuates or drops out (min ${min}, median ${median})`);
+        if(startup) {
+          const early=[];
+          for(let pos=4800;pos+4800<=Math.min(pcm.length,5*48000);pos+=4800) early.push(frequencyPower(pcm,pos,4800,hz));
+          const earlyMin=Math.min(...early), minIndex=early.indexOf(earlyMin);
+          console.log(`trial ${run} ${hz}Hz: first five seconds 100ms min ${earlyMin.toFixed(2)}dB at ${(0.1+minIndex*0.1).toFixed(1)}s, median ${median.toFixed(2)}dB`);
+          assert.ok(earlyMin>-55 && earlyMin>median-12,`trial ${run}: ${hz}Hz track drops out at ${(0.1+minIndex*0.1).toFixed(1)}s (min ${earlyMin}, median ${median})`);
+        }
       }
       await page.close();
     }
