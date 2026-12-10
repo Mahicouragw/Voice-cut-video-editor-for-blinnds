@@ -64,8 +64,13 @@ function frequencyPower(pcm, start, length, hz) {
           },20);
           // Approximate main-thread contention while requesting progress; this
           // exercises the UI but is not a replacement for physical TalkBack.
+          let exportStarted=false;
           const stress=setInterval(()=>{
-            if(document.querySelector('#btnCancelExport').disabled) {clearInterval(stress);return;}
+            if(document.querySelector('#btnCancelExport').disabled) {
+              if(exportStarted) clearInterval(stress);
+              return;
+            }
+            exportStarted=true;
             const until=performance.now()+15;while(performance.now()<until){}
           },120);
         }
