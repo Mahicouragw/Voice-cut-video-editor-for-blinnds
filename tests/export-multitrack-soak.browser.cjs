@@ -51,11 +51,17 @@ function frequencyPower(pcm, start, length, hz) {
           // a busy device. Return the same pending play promise to all calls.
           const realPlay=HTMLMediaElement.prototype.play;
           const delayed=new WeakSet(), pending=new WeakMap();
+          let decoderNumber=0;
           HTMLMediaElement.prototype.play=function(...args) {
             if(this.tagName!=='AUDIO' || delayed.has(this)) return realPlay.apply(this,args);
-            if(!pending.has(this)) pending.set(this,new Promise((resolve,reject)=>{
-              setTimeout(()=>{delayed.add(this);realPlay.apply(this,args).then(resolve,reject);},delayedMusicMs);
-            }));
+            if(!pending.has(this)) {
+              // Let the tracks start at different speeds: waiting only for the
+              // first one is insufficient when the second decoder is slower.
+              const delay=(decoderNumber++ % 2===0) ? Math.round(delayedMusicMs/4) : delayedMusicMs;
+              pending.set(this,new Promise((resolve,reject)=>{
+                setTimeout(()=>{delayed.add(this);realPlay.apply(this,args).then(resolve,reject);},delay);
+              }));
+            }
             return pending.get(this);
           };
         }
