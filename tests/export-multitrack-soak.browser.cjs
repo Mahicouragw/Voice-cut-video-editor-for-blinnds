@@ -11,6 +11,7 @@ const trials = Number(process.env.SOAK_TRIALS || 3);
 const format = process.env.SOAK_FORMAT || 'mp4';
 const moving = process.env.SOAK_MOVING === '1';
 const startup = process.env.SOAK_STARTUP === '1';
+const delayedMusicMs = Number(process.env.SOAK_DELAYED_MUSIC || 0);
 if (!['mp4','webm'].includes(format)) throw new Error('Unsupported soak format');
 const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
 const dir = path.resolve('artifacts/multitrack-soak');
@@ -43,8 +44,21 @@ function frequencyPower(pcm, start, length, hz) {
       await page.locator('#tab-export').click();
       await page.locator('#exportResolution').selectOption('1080');
       await page.locator('#exportFormat').selectOption(format);
-      await page.evaluate(({rate,startup})=>{
+      await page.evaluate(({rate,startup,delayedMusicMs})=>{
         window.waitingMessages=0;
+        if (delayedMusicMs) {
+          // Model an overlay audio decoder that needs extra time to start on
+          // a busy device. Return the same pending play promise to all calls.
+          const realPlay=HTMLMediaElement.prototype.play;
+          const delayed=new WeakSet(), pending=new WeakMap();
+          HTMLMediaElement.prototype.play=function(...args) {
+            if(this.tagName!=='AUDIO' || delayed.has(this)) return realPlay.apply(this,args);
+            if(!pending.has(this)) pending.set(this,new Promise((resolve,reject)=>{
+              setTimeout(()=>{delayed.add(this);realPlay.apply(this,args).then(resolve,reject);},delayedMusicMs);
+            }));
+            return pending.get(this);
+          };
+        }
         const observer=new MutationObserver(()=>{if(document.querySelector('#statusText').textContent.includes('Waiting for the sound'))window.waitingMessages++;});
         observer.observe(document.querySelector('#statusText'),{childList:true,characterData:true,subtree:true});
         if(rate) { const real=performance.now.bind(performance), start=real(); Object.defineProperty(performance,'now',{value:()=>start+(real()-start)*(1+rate)}); }
@@ -74,7 +88,7 @@ function frequencyPower(pcm, start, length, hz) {
             const until=performance.now()+15;while(performance.now()<until){}
           },120);
         }
-      },{rate:skew,startup});
+      },{rate:skew,startup,delayedMusicMs});
       await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:(duration+90)*1000});
       const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag, reads:window.progressReads, stressTicks:window.stressTicks}));
