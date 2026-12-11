@@ -76,7 +76,10 @@ jobs:
         with:
           path: dist
   deploy:
-    if: github.event_name == 'release' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
+    # Release events use tag refs, which the protected Pages environment
+    # rejects. The release-pages workflow deploys their verified artifact
+    # from a workflow_run on the default branch instead.
+    if: github.event_name != 'release' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: test-build
     runs-on: ubuntu-latest
     timeout-minutes: 15
