@@ -1,0 +1,41 @@
+name: Repeated speed export verification
+on:
+  pull_request:
+    paths: ['web/**', 'tests/export-speed-repeat.browser.cjs', '.github/workflows/speed-repeat.yml']
+permissions:
+  contents: read
+jobs:
+  speed-repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Repeat 2x WebM exports with and without main-thread load
+        run: |
+          set -o pipefail
+          node tests/export-speed-repeat.browser.cjs 2>&1 | tee /tmp/speed-repeat.log
+      - name: Report failure details
+        if: failure()
+        run: |
+          if [ -f /tmp/speed-repeat.log ]; then
+            log_output="$(tail -n 80 /tmp/speed-repeat.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+            echo "::error title=Repeated speed export output::${log_output}"
+          fi
+      - name: Save recordings for investigation
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: speed-repeat-recordings-${{ matrix.run }}
+          path: artifacts/speed-repeat/
+          retention-days: 7

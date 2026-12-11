@@ -23,7 +23,7 @@ function makeSyncHarness() {
     project:{playbackSpeed:1,trimStart:0,trimEnd:10,duration:10,originalAudio:{muted:true,volume:100,fadeIn:0,fadeOut:0},clips:[clip],ducking:{enabled:false,silenceWait:0},musicAutoFade:{}},
     video, audioNodes:new Map([['music',node]]), audioContext:{currentTime:1},
     VoiceCutCore:{speedAt:()=>1,autoMusicFadeGain:()=>1},
-    isExporting:true,previewCutHold:false,exportCutHold:false,
+    isExporting:true,previewCutHold:false,exportCutHold:false,exportAudioPrime:null,
     voiceCurve:null,duckExportHotSince:0,duckExportSpokeUntil:0,duckSmHotSince:0,duckSmSpokeUntil:0,duckSilenceStart:null,
     performance:{now:()=>1000}, keptPositionNow:()=>({pos:1,total:10}), clipWindowOffset:()=>1,
     keptClipAudioTime:()=>1, shouldClipPlayNow:()=>!video.paused,

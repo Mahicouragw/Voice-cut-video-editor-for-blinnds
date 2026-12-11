@@ -59,12 +59,15 @@
     }
     return merged;
   }
-  // Plain containers first: explicit avc1 codec strings make Chrome (phone
+  // For MP4, plain containers first: explicit avc1 codec strings make Chrome (phone
   // Chrome especially) write cut-short MP4 files, while the default
   // container choice records reliably.
   function mimeOptions(format) {
     if (format === 'mp4') return ['video/mp4', 'video/mp4;codecs=avc1,opus', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'];
-    return ['video/webm', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus'];
+    // Chrome's default WebM encoder (often VP8) can stop writing video
+    // frames while audio continues. Prefer VP9 where available; retain the
+    // other choices for browsers that cannot record VP9.
+    return ['video/webm;codecs=vp9,opus', 'video/webm', 'video/webm;codecs=vp8,opus'];
   }
   function mimeFor(format, supports) {
     const mime = mimeOptions(format).find(supports);
@@ -78,6 +81,10 @@
     if (!Number.isFinite(measured) || !Number.isFinite(expected) || expected <= 0) return false;
     if (expected <= 5) return measured < expected - 2;
     return measured < expected * 0.5;
+  }
+  function webmFallbackWarning(mime) {
+    if (!/^video\/webm(?:;|$)/i.test(String(mime || '')) || /(?:^|[;,=])\s*vp9(?:\s*[,;]|$)/i.test(String(mime || ''))) return '';
+    return ' This browser uses a different WebM recorder. The picture may stop early; preview the whole video before downloading.';
   }
   function extension(mime) { return mime.startsWith('video/mp4') ? 'mp4' : 'webm'; }
   function expired(createdAt, now = Date.now()) { return now - createdAt >= TTL_MS; }
@@ -663,7 +670,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

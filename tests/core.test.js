@@ -108,9 +108,10 @@ test('chooseCutPoint stays at nominal when nothing is quieter',()=>{
  assert.equal(chooseCutPoint(loud,sr,6,2),6);
  assert.equal(chooseCutPoint(new Float32Array(0),sr,6,2),6);
 });
-test('export prefers plain containers and detects cut-short phone recordings',()=>{
+test('export prefers VP9 WebM and detects cut-short phone recordings',()=>{
   assert.deepEqual(mimeOptions('mp4'),['video/mp4','video/mp4;codecs=avc1,opus','video/mp4;codecs=avc1.42E01E,mp4a.40.2']);
-  assert.equal(mimeOptions('webm')[0],'video/webm');
+  assert.deepEqual(mimeOptions('webm'),['video/webm;codecs=vp9,opus','video/webm','video/webm;codecs=vp8,opus']);
+  assert.equal(mimeFor('webm',s=>s==='video/webm'),'video/webm');
   assert.equal(mimeFor('mp4',()=>true),'video/mp4');
   assert.equal(exportLooksShort(3,420),true);
   assert.equal(exportLooksShort(419,420),false);
@@ -306,4 +307,12 @@ test('contiguous split segments coalesce in ranges() so playback/export never pa
   assert.equal(inBlock[0], 0);
   assert.equal(inBlock[10], 0);
   assert.equal(inBlock[9], 1);
+});
+
+test('unverified fallback WebM recordings warn users to preview',()=>{
+ const {webmFallbackWarning}=require('../web/core');
+ assert.match(webmFallbackWarning('video/webm'),/picture may stop early/i);
+ assert.match(webmFallbackWarning('video/webm;codecs=vp8,opus'),/preview the whole video/i);
+ assert.equal(webmFallbackWarning('video/webm;codecs=vp9,opus'),'');
+ assert.equal(webmFallbackWarning('video/mp4'),'');
 });

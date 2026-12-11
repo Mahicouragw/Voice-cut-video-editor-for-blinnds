@@ -8,12 +8,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const duration = Number(process.env.SOAK_DURATION || 127);
 const trials = Number(process.env.SOAK_TRIALS || 3);
+const format = process.env.SOAK_FORMAT || 'mp4';
+const moving = process.env.SOAK_MOVING === '1';
+const startup = process.env.SOAK_STARTUP === '1';
+const delayedMusicMs = Number(process.env.SOAK_DELAYED_MUSIC || 0);
+if (!['mp4','webm'].includes(format)) throw new Error('Unsupported soak format');
 const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
 const dir = path.resolve('artifacts/multitrack-soak');
 fs.mkdirSync(dir,{recursive:true});
 const ff = args => execFileSync('ffmpeg',['-v','error',...args]);
 const video = path.join(dir,'original.mp4'), music1=path.join(dir,'music1.m4a'), music2=path.join(dir,'music2.m4a');
-ff(['-f','lavfi','-i',`color=c=blue:s=320x180:r=24:d=${duration}`,'-f','lavfi','-i',`sine=frequency=440:duration=${duration}`,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',video]);
+ff(['-f','lavfi','-i',moving ? `testsrc2=size=320x180:rate=24:duration=${duration}` : `color=c=blue:s=320x180:r=24:d=${duration}`,'-f','lavfi','-i',`sine=frequency=440:duration=${duration}`,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',video]);
 for (const [file,freq] of [[music1,660],[music2,880]]) ff(['-f','lavfi','-i',`sine=frequency=${freq}:duration=${duration}`,'-c:a','aac','-b:a','128k','-y',file]);
 function frequencyPower(pcm, start, length, hz) {
   const w=2*Math.PI*hz/48000; let re=0,im=0;
@@ -38,26 +43,92 @@ function frequencyPower(pcm, start, length, hz) {
       }
       await page.locator('#tab-export').click();
       await page.locator('#exportResolution').selectOption('1080');
-      await page.locator('#exportFormat').selectOption('mp4');
-      await page.evaluate(rate=>{
+      await page.locator('#exportFormat').selectOption(format);
+      await page.evaluate(({rate,startup,delayedMusicMs})=>{
         window.waitingMessages=0;
+        if (delayedMusicMs) {
+          // Model an overlay audio decoder that needs extra time to start on
+          // a busy device. Return the same pending play promise to all calls.
+          const realPlay=HTMLMediaElement.prototype.play;
+          const delayed=new WeakSet(), pending=new WeakMap();
+          let decoderNumber=0;
+          HTMLMediaElement.prototype.play=function(...args) {
+            if(this.tagName!=='AUDIO' || delayed.has(this)) return realPlay.apply(this,args);
+            if(!pending.has(this)) {
+              // Let the tracks start at different speeds: waiting only for the
+              // first one is insufficient when the second decoder is slower.
+              const delay=(decoderNumber++ % 2===0) ? Math.round(delayedMusicMs/4) : delayedMusicMs;
+              pending.set(this,new Promise((resolve,reject)=>{
+                setTimeout(()=>{delayed.add(this);realPlay.apply(this,args).then(resolve,reject);},delay);
+              }));
+            }
+            return pending.get(this);
+          };
+        }
         const observer=new MutationObserver(()=>{if(document.querySelector('#statusText').textContent.includes('Waiting for the sound'))window.waitingMessages++;});
         observer.observe(document.querySelector('#statusText'),{childList:true,characterData:true,subtree:true});
         if(rate) { const real=performance.now.bind(performance), start=real(); Object.defineProperty(performance,'now',{value:()=>start+(real()-start)*(1+rate)}); }
-      },skew);
+        if(startup) {
+          window.progressReads=[]; window.stressTicks=0;
+          const targets=[1,2,3,5];
+          const timer=setInterval(()=>{
+            if(document.querySelector('#btnCancelExport').disabled) return;
+            const pct=Number(document.querySelector('#exportProgressBar').getAttribute('aria-valuenow'))||0;
+            while(targets.length && pct>=targets[0]) {
+              const target=targets.shift();
+              const button=document.querySelector('#btnReadExportProgress');
+              button.focus(); button.click();
+              window.progressReads.push({target,pct,status:document.querySelector('#statusText').textContent});
+            }
+            if(!targets.length) clearInterval(timer);
+          },20);
+          // Approximate main-thread contention while requesting progress; this
+          // exercises the UI but is not a replacement for physical TalkBack.
+          let exportStarted=false;
+          const stress=setInterval(()=>{
+            if(document.querySelector('#btnCancelExport').disabled) {
+              if(exportStarted) clearInterval(stress);
+              return;
+            }
+            exportStarted=true; window.stressTicks++;
+            const until=performance.now()+15;while(performance.now()<until){}
+          },120);
+        }
+      },{rate:skew,startup,delayedMusicMs});
       await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:(duration+90)*1000});
-      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag}));
+      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag, reads:window.progressReads, stressTicks:window.stressTicks}));
       console.log(`trial ${run} skew=${skew} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
       assert.match(result.status,/^Export complete/,`trial ${run} must complete`);
-      assert.equal(result.diag?.engine,'direct','must exercise direct MP4 export');
+      if(format==='mp4') assert.equal(result.diag?.engine,'direct','must exercise direct MP4 export');
       assert.equal(result.waits,0,'a healthy audio clock must not falsely wait');
+      if(startup) {
+        console.log('progress reads',JSON.stringify(result.reads));
+        assert.deepEqual(result.reads.map(r=>r.target),[1,2,3,5],'must request early progress repeatedly');
+        assert.ok(result.reads.every(r=>r.pct<=r.target+1),'progress requests must happen close to their requested percentages');
+        assert.ok(result.reads.every(r=>/^Export \d+ percent complete/.test(r.status)),'progress requests must be announced');
+        assert.ok(result.stressTicks>0,'must apply simulated main-thread load');
+      }
       const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
-      const file=path.join(dir,`run${run}.mp4`);await(await pending).saveAs(file);
-      const info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,duration','-of','json',file],{encoding:'utf8'}));
-      const v=Number(info.streams.find(s=>s.codec_type==='video')?.duration), a=Number(info.streams.find(s=>s.codec_type==='audio')?.duration);
-      console.log(`trial ${run}: video duration ${v}, audio duration ${a}`);
-      assert.ok(Number.isFinite(v) && Number.isFinite(a) && Math.abs(v-a)<0.3,`trial ${run}: video and audio must finish together (video ${v}, audio ${a})`);
+      const file=path.join(dir,`run${run}.${format}`);await(await pending).saveAs(file);
+      if(format==='mp4') {
+        const info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,duration','-of','json',file],{encoding:'utf8'}));
+        const v=Number(info.streams.find(s=>s.codec_type==='video')?.duration), a=Number(info.streams.find(s=>s.codec_type==='audio')?.duration);
+        console.log(`trial ${run}: video duration ${v}, audio duration ${a}`);
+        assert.ok(Number.isFinite(v) && Number.isFinite(a) && Math.abs(v-a)<0.3,`trial ${run}: video and audio must finish together (video ${v}, audio ${a})`);
+      } else {
+        const info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,codec_name','-of','json',file],{encoding:'utf8'}));
+        assert.equal(info.streams.find(s=>s.codec_type==='video')?.codec_name,'vp9','must test the preferred VP9 path');
+        const lastPts=track=>{const out=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams',track,'-show_entries','packet=pts_time','-of','json',file],{encoding:'utf8'}));return Number(out.packets.at(-1)?.pts_time);};
+        const v=lastPts('v:0'),a=lastPts('a:0');
+        console.log(`trial ${run}: last video PTS ${v}, last audio PTS ${a}`);
+        assert.ok(Number.isFinite(v)&&Number.isFinite(a)&&v>duration-1&&a>duration-1&&Math.abs(v-a)<0.5,`trial ${run}: video and audio must reach the end (video ${v}, audio ${a})`);
+        if(moving) {
+          const frame=t=>execFileSync('ffmpeg',['-v','error','-ss',String(t),'-i',file,'-frames:v','1','-vf','scale=160:90','-f','rawvideo','-pix_fmt','rgb24','-'],{maxBuffer:1024*1024});
+          const early=frame(0.5), late=frame(duration-1);
+          assert.ok(early.length && early.length===late.length && !early.equals(late),'video must keep moving through the end');
+        }
+      }
       const raw=execFileSync('ffmpeg',['-v','error','-i',file,'-map','0:a:0','-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:80*1024*1024});
       const pcm=new Float32Array(raw.buffer,raw.byteOffset,Math.floor(raw.length/4));
       assert.ok(pcm.length/48000 > duration-3,`trial ${run}: output audio is too short`);
@@ -66,6 +137,13 @@ function frequencyPower(pcm, start, length, hz) {
         const sorted=[...levels].sort((a,b)=>a-b), median=sorted[Math.floor(sorted.length/2)], min=sorted[0];
         console.log(`trial ${run} ${hz}Hz: min ${min.toFixed(2)}dB median ${median.toFixed(2)}dB`);
         assert.ok(median>-55 && min>median-12,`trial ${run}: ${hz}Hz track fluctuates or drops out (min ${min}, median ${median})`);
+        if(startup) {
+          const early=[];
+          for(let pos=4800;pos+4800<=Math.min(pcm.length,5*48000);pos+=4800) early.push(frequencyPower(pcm,pos,4800,hz));
+          const earlyMin=Math.min(...early), minIndex=early.indexOf(earlyMin);
+          console.log(`trial ${run} ${hz}Hz: first five seconds 100ms min ${earlyMin.toFixed(2)}dB at ${(0.1+minIndex*0.1).toFixed(1)}s, median ${median.toFixed(2)}dB`);
+          assert.ok(earlyMin>-55 && earlyMin>median-12,`trial ${run}: ${hz}Hz track drops out at ${(0.1+minIndex*0.1).toFixed(1)}s (min ${earlyMin}, median ${median})`);
+        }
       }
       await page.close();
     }
