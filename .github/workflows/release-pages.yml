@@ -1,0 +1,44 @@
+name: Deploy verified release update information
+on:
+  workflow_run:
+    workflows: ['Test and deploy website']
+    types: [completed]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: pages-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    # The preceding workflow must have passed on a published release. This
+    # workflow_run itself uses the default branch ref, which is permitted by
+    # the protected Pages environment; release tag refs are not permitted.
+    if: github.event.workflow_run.event == 'release' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download the verified release site
+        uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: release-artifact
+      - name: Unpack the site
+        run: |
+          mkdir -p release-site
+          tar --no-same-owner -xf release-artifact/artifact.tar -C release-site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: release-site
+      - uses: actions/deploy-pages@v4
+        id: deployment
