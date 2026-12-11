@@ -73,6 +73,8 @@ jobs:
             delay: '0'
           - format: mp4
             delay: '700'
+          - format: webm
+            delay: '700'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

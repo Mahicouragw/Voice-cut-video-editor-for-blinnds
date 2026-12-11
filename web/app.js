@@ -60,6 +60,7 @@
   // that jump instead of being paused and restarted (which recorded a hole of
   // silence at every cut).
   let exportCutHold = false;
+  let exportAudioPrime = null;
   // Export deadlines measure only the time the page could actually run.
   // Leaving the app freezes a hidden page's timers and animation frames (the
   // foreground service keeps the process alive, but Chromium still throttles
@@ -1524,6 +1525,7 @@
   }
   function syncAudioPlayback(forExport = false) {
     if (isExporting && !forExport) return;
+    if (forExport && exportAudioPrime) return;
     // Per-range speed: the video (and its own sound) follows the speed
     // range under the playhead in preview and in both export pumps, while
     // overlay clips keep the global rate. The global preview speed still
@@ -1671,6 +1673,78 @@
         }
       }
     });
+  }
+
+  // A phone may need hundreds of milliseconds to start an overlay decoder.
+  // Warm only clips audible at the opening while recording is still stopped,
+  // then rewind each one. Otherwise the first part of the file can contain
+  // the original sound but miss one or more music tracks. Keep the regular
+  // sync timer out of the way while warming; it would pause the audio because
+  // the video is intentionally paused. Never wait indefinitely or silently
+  // continue after a blocked decoder.
+  async function prepareOpeningExportAudio() {
+    const active = project.clips.filter(clip => {
+      if (clip.muted) return false;
+      const off = clipWindowOffset(clip, video.currentTime);
+      return off >= 0 && off < Math.max(0, clip.duration - clip.trimStart - clip.trimEnd);
+    });
+    if (!active.length) return;
+    const token = { cancelled: false, nodes: [], abort: null };
+    exportAudioPrime = token;
+    let timer;
+    const fail = () => {
+      const error = new Error('Music could not start. Check the audio files and try exporting again.');
+      error.voiceCutAudioStart = true;
+      return error;
+    };
+    const cancelled = new Promise((resolve, reject) => { token.abort = () => { token.cancelled = true; reject(fail()); }; });
+    const startVisible = exportVisibleNow();
+    const deadline = new Promise((resolve, reject) => {
+      const arm = () => { timer = setTimeout(() => {
+        if (exportVisibleNow() - startVisible < 12000) { arm(); return; }
+        reject(fail());
+      }, 12000); };
+      arm();
+    });
+    try {
+      const warm = active.map(async clip => {
+        const node = audioNodes.get(clip.id);
+        if (!node) throw fail();
+        const el = node.element, target = keptClipAudioTime(clip, video.currentTime);
+        token.nodes.push(node);
+        // Audio is connected to the export tap, not the speakers, at this
+        // point. Nothing captured before the pump starts is added to the file.
+        await el.play();
+        if (token.cancelled) return;
+        el.pause();
+        node.lastExportGain = undefined;
+        if (Math.abs(el.currentTime - target) > 0.005 || el.seeking) {
+          await new Promise((resolve, reject) => {
+            const done = () => { el.removeEventListener('seeked', done); resolve(); };
+            el.addEventListener('seeked', done, {once:true});
+            try { el.currentTime = target; if (!el.seeking) done(); }
+            catch (e) { el.removeEventListener('seeked', done); reject(e); }
+          });
+        }
+      });
+      await Promise.race([Promise.all(warm), deadline, cancelled]);
+      if (token.cancelled) throw fail();
+    } catch (e) {
+      token.cancelled = true;
+      for (const node of token.nodes) { try { node.element.pause(); } catch (err) {} }
+      if (e && e.voiceCutAudioStart) throw e;
+      throw fail();
+    } finally {
+      clearTimeout(timer);
+      if (exportAudioPrime === token) exportAudioPrime = null;
+    }
+  }
+  function cancelOpeningExportAudio() {
+    const token = exportAudioPrime;
+    if (!token) return;
+    exportAudioPrime = null;
+    for (const node of token.nodes) { try { node.element.pause(); } catch (e) {} }
+    token.abort?.();
   }
 
   // Overlay clips (music, voice-over, sound effects) live on the KEPT
@@ -2733,6 +2807,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     exportCleanup = () => {
       cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
       exportCutHold = false;
+      cancelOpeningExportAudio();
       clockRunning = false; audioDone = true;
       try { tap.node.port.onmessage = null; } catch (e) {}
       try { tap.node.disconnect(); } catch (e) {}
@@ -2811,7 +2886,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const exportRate = project.playbackSpeed || 1;
       let carry = [], carryFrames = 0, lastAudioTs = -1, audioBaseUs = -1, nextBlockKept = 0;
       let needPostCutFadeIn = false, heldAudioBlock = null;
-      let pumpStarted = false, clockStarted = false, pumpStartWall = 0;
+      let pumpStarted = false, clockStarted = false, pumpStartWall = 0, pumpStartFrame = 0;
       let audioBlocksEncoded = 0, capturedFrames = 0;
       let holdingForAudio = false, holdStartedAt = 0, holdStartedVisible = 0, lastHoldResumeTry = 0, lastHoldAnnounce = 0, audioHoldMs = 0, audioHoldCount = 0;
       // Paused media cannot provide the missing sound: the worklet still
@@ -2897,11 +2972,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           }
           return;
         }
+        const blockEnd = data.startFrame + data.frames;
+        // Worklet messages queued during audio warm-up are not part of the
+        // recording, even if the main thread delivers them after pump start.
+        if (blockEnd <= pumpStartFrame) return;
         const slices = VoiceCutCore.audioSlicesOutsideHolds(data.startFrame, data.frames, audioHolds);
         for (const slice of slices) {
-          receiveAudio(data.planes.map(p => p.subarray(slice.offset, slice.offset + slice.frames)), slice.frames);
+          const start = Math.max(slice.offset, pumpStartFrame - data.startFrame);
+          const end = slice.offset + slice.frames;
+          if (end > start) receiveAudio(data.planes.map(p => p.subarray(start, end)), end - start);
         }
-        const blockEnd = data.startFrame + data.frames;
         lastDeliveredAudioFrame = blockEnd;
         lastDeliveryVisible = exportVisibleNow();
         audioHolds = audioHolds.filter(h => h.end == null || h.end > blockEnd);
@@ -2910,7 +2990,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // 12-second no-sound deadline below must not count time the page spent
       // frozen in another app, or leaving right after pressing Export fails
       // the export before it ever had a chance to make sound.
-      const startAudioPump = () => { pumpStarted = true; pumpStartWall = exportVisibleNow(); diag.audioTrack = 'worklet'; };
+      const startAudioPump = () => { pumpStartFrame = audioFrameNow(); pumpStarted = true; pumpStartWall = exportVisibleNow(); diag.audioTrack = 'worklet'; };
       finishAudio = () => {
         audioDone = true;
         flushHeldBlock(false);
@@ -2973,6 +3053,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       await seekTo(ranges[0].start);
       lastCt = null;
       if (exportCancelled) { exportCleanup?.(); return; }
+      await prepareOpeningExportAudio();
+      if (exportCancelled || !isExporting) return;
       video.playbackRate = project.playbackSpeed;
       const armExportWatchdog = () => {
         const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
@@ -2989,6 +3071,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       };
       armExportWatchdog();
       await video.play();
+      syncAudioPlayback(true);
       // The clock starts with the first captured sound block, so the file never
       // opens with silence while the audio graph wakes up.
       startAudioPump();
@@ -3255,6 +3338,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             isExporting = false; lockExportControls(false);
             $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
             if (exportCancelled) { $('#exportStatus').textContent = 'Export cancelled. No partial file saved.'; return; }
+            if (e && e.voiceCutAudioStart) throw e;
             announce('Direct recording did not work. Trying another way.');
           }
         }
@@ -3376,6 +3460,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       exportCleanup = () => {
         cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
         exportCutHold = false;
+        cancelOpeningExportAudio();
         video.pause();
         for (const node of audioNodes.values()) node.element.pause();
         wireExportAudio(audioContext.destination);
@@ -3434,12 +3519,15 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       await seekTo(ranges[0].start);
       lastCt = null;
       if (exportCancelled) { exportCleanup?.(); return; }
+      await prepareOpeningExportAudio();
+      if (exportCancelled || !isExporting) return;
       video.playbackRate = project.playbackSpeed;
       drawFrame();
       if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
       syncAudioPlayback(true);
-      recorder.start(250);
       await video.play();
+      syncAudioPlayback(true);
+      recorder.start(250);
       const armExportWatchdog = () => {
         const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
         const armedVisible = exportVisibleNow();
