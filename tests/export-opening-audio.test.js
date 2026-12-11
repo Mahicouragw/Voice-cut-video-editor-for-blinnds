@@ -13,7 +13,7 @@ function harness(clips, nodes) {
     project:{clips}, video:{currentTime:0}, audioNodes:new Map(nodes), exportAudioPrime:null,
     clipWindowOffset:clip=>-clip.startTime,
     keptClipAudioTime:clip=>clip.trimStart,
-    exportVisibleNow:()=>Date.now(), setTimeout, clearTimeout,
+    exportVisibleNow:()=>Date.now(), setTimeout, clearTimeout, $:()=>({textContent:''}), announce:()=>{},
   };
   vm.createContext(sandbox);
   vm.runInContext(src.slice(start,end)+'\nthis.prepare=prepareOpeningExportAudio; this.cancel=cancelOpeningExportAudio;',sandbox);

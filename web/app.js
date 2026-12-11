@@ -1689,6 +1689,8 @@
       return off >= 0 && off < Math.max(0, clip.duration - clip.trimStart - clip.trimEnd);
     });
     if (!active.length) return;
+    $('#exportStatus').textContent = 'Exporting. Preparing music before recording starts.';
+    announce('Preparing music before recording starts.');
     const token = { cancelled: false, nodes: [], abort: null };
     exportAudioPrime = token;
     let timer;
@@ -3631,7 +3633,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     if (exportRecorder && exportRecorder.state !== 'inactive') exportRecorder.stop();
     else exportCleanup?.();
     video.pause();
-    announce('Export cancelled. Keep the tab visible when retrying.');
+    $('#exportStatus').textContent = 'Export cancelled. No partial file saved.';
+    announce('Export cancelled. No partial file saved.');
   }
 
   let aiProcessingCancelled = false;
