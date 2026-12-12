@@ -169,3 +169,23 @@ jobs:
             log_output="$(tail -n 60 /tmp/progress-gain.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
             echo "::error title=Progress and audio gains output::${log_output}"
           fi
+  offline-mixer-media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - name: Encode and inspect offline-mixer AAC output twice at both durations
+        run: |
+          set -o pipefail
+          node tests/offline-audio-media.cjs 2>&1 | tee /tmp/offline-mixer-media.log
+      - name: Report failure
+        if: failure()
+        run: |
+          if [ -f /tmp/offline-mixer-media.log ]; then
+            log_output="$(tail -n 60 /tmp/offline-mixer-media.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+            echo "::error title=Offline mixer media test output::${log_output}"
+          fi
