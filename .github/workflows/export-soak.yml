@@ -221,6 +221,14 @@ jobs:
         run: |
           set -o pipefail
           node tests/export-extension.browser.cjs 2>&1 | tee /tmp/extension-hold.log
+      - name: Repeat ducking and release in the extended tail
+        env:
+          EXTENSION_FORMAT: ${{ matrix.format }}
+          EXTENSION_TRIALS: '2'
+          EXTENSION_DUCK: '1'
+        run: |
+          set -o pipefail
+          node tests/export-extension.browser.cjs 2>&1 | tee /tmp/extension-duck.log
       - name: Repeat extension with cut, speed change and freeze frame
         env:
           EXTENSION_FORMAT: ${{ matrix.format }}
@@ -231,7 +239,7 @@ jobs:
       - name: Report failure
         if: failure()
         run: |
-          for log in /tmp/extension-basic.log /tmp/extension-hold.log /tmp/extension-edited.log; do
+          for log in /tmp/extension-basic.log /tmp/extension-hold.log /tmp/extension-duck.log /tmp/extension-edited.log; do
             if [ -f "$log" ]; then
               log_output="$(tail -n 60 "$log" | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
               echo "::error title=Audio extension media test::${log_output}"

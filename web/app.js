@@ -1606,7 +1606,11 @@
     // and a wall clock then dipped and lifted the music at the wrong places,
     // which was heard as the exported sound fluctuating. Media time keeps the
     // same dips at the same moments however slowly the pump runs.
-    const nowMs = forExport ? currentTime * 1000 : performance.now();
+    // During the added still-picture tail, video.currentTime no longer
+    // advances. Continue the ducking clock from the source endpoint using
+    // elapsed tail time, or music could remain ducked after a voice ends.
+    const duckTime = exportTail ? currentTime + Math.max(0, exportTail.position - exportTail.start) : currentTime;
+    const nowMs = forExport ? duckTime * 1000 : performance.now();
     let hotSince = forExport ? duckExportHotSince : duckSmHotSince;
     let spokeUntil = forExport ? duckExportSpokeUntil : duckSmSpokeUntil;
     if (rawVoice) {
@@ -1621,8 +1625,8 @@
     if (silenceWait > 0) {
       if (duckVoice) duckSilenceStart = null;
       else {
-        if (duckSilenceStart === null || currentTime < duckSilenceStart - 0.5) duckSilenceStart = currentTime;
-        if (currentTime - duckSilenceStart < silenceWait) duckVoice = true;
+        if (duckSilenceStart === null || duckTime < duckSilenceStart - 0.5) duckSilenceStart = duckTime;
+        if (duckTime - duckSilenceStart < silenceWait) duckVoice = true;
       }
     }
 
@@ -3253,7 +3257,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               tailPicture.getContext('2d').drawImage(exportCanvas, 0, 0);
               video.pause();
               tailStartUs = clockNowUs();
-              exportTail = {position: duration, playing: true};
+              exportTail = {position: duration, start: duration, playing: true};
               syncAudioPlayback(true);
               scheduleFrame(); return;
             }
@@ -3684,7 +3688,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               tailPicture.getContext('2d').drawImage(exportCanvas, 0, 0);
               video.pause();
               tailStartAudio = audioContext.currentTime;
-              exportTail = {position: duration, playing: true};
+              exportTail = {position: duration, start: duration, playing: true};
               syncAudioPlayback(true);
               scheduleFrame(); return;
             }

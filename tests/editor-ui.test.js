@@ -265,7 +265,7 @@ test('ducking detector is hysteresis plus a smoother that never uses wall clock 
   assert.match(page, /if \(nowMs - hotSince >= 150\) spokeUntil = nowMs \+ 400;/);
   // Export ducks on media time, so a busy phone or a reading screen reader
   // cannot shift the dips and make the exported sound fluctuate.
-  assert.match(page, /const nowMs = forExport \? currentTime \* 1000 : performance\.now\(\);/);
+  assert.match(page, /const nowMs = forExport \? duckTime \* 1000 : performance\.now\(\);/);
   assert.match(page, /if \(rawVoice\) \{\n      if \(!hotSince\) hotSince = nowMs;/);
 });
 

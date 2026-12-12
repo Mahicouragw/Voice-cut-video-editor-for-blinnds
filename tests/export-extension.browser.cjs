@@ -9,6 +9,7 @@ const path = require('node:path');
 const format=process.env.EXTENSION_FORMAT || 'mp4';
 const trials=Number(process.env.EXTENSION_TRIALS || 2);
 const forceHold=process.env.EXTENSION_HOLD === '1';
+const ducking=process.env.EXTENSION_DUCK === '1';
 const videoSeconds=Number(process.env.EXTENSION_VIDEO_SECONDS || 5);
 assert.ok(Number.isInteger(videoSeconds) && videoSeconds >= 5 && videoSeconds <= 180);
 const formatTime=seconds=>[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
@@ -69,6 +70,12 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
         await page.locator('#selStartTime').fill(start); await page.locator('#selStartTime').press('Tab');
         if(name==='music') await page.locator('#selFadeOut').selectOption('1');
         if(name==='effect') await page.locator('#selVolumeSlider').evaluate(el=>{el.value='50';el.dispatchEvent(new Event('input',{bubbles:true}));});
+      }
+      if(ducking) {
+        await page.locator('#tab-audio').click();
+        await page.locator('#subMusic').click();
+        await page.locator('#duckingToggle').check();
+        await page.locator('#duckingLevel').selectOption('70');
       }
       await page.locator('#tab-export').click();
       assert.equal(await page.locator('#extendVideoOption').isVisible(),true,'overflow must show the option');
@@ -131,7 +138,10 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
         assert.ok(power(pcm,videoSeconds+.3,660)>-35,'music must continue into tail');
         assert.ok(power(pcm,videoSeconds+.3,880)>-35,'voice must continue into tail');
         assert.ok(power(pcm,videoSeconds+.3,1100)>-40,'effect must continue into tail');
-        assert.ok(power(pcm,videoSeconds+1.4,660)<power(pcm,videoSeconds+.4,660)-3,'music fade must remain active in the tail');
+        if(ducking) {
+          const before=power(pcm,videoSeconds+.3,660),after=power(pcm,videoSeconds+1.5,660);
+          assert.ok(after>before+2,`music must recover after the voice ends, despite its fade: ${before} to ${after} dB`);
+        } else assert.ok(power(pcm,videoSeconds+1.4,660)<power(pcm,videoSeconds+.4,660)-3,'music fade must remain active in the tail');
         if(forceHold && format==='mp4') {
           const levels=[];for(let time=videoSeconds+.15;time<=videoSeconds+.7;time+=.1)levels.push(power(pcm,time,660));
           assert.ok(Math.min(...levels)>Math.max(...levels)-12,`tail audio fluctuates during resumed hold: ${levels}`);
