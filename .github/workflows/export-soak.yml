@@ -203,6 +203,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Decode project tracks and inspect repeated sample-clock AAC output
         run: node tests/offline-project-audio.browser.cjs
+      - name: Compare MP4 AAC edit-list mapping to decoded reference
+        run: node tests/offline-mp4-timeline.browser.cjs
   audio-extension:
     runs-on: ubuntu-latest
     timeout-minutes: 12

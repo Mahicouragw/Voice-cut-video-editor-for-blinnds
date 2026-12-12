@@ -29,8 +29,9 @@ for all containers and edit lists.
 ## Before integrating
 
 - Provide format-specific timestamp mapping and tests with delayed tracks,
-  encoder priming, nonzero edit lists, variable timestamps and both old and new
-  projects; verify MP4 and WebM inputs and outputs.
+  encoder priming, nonzero and complex edit lists, variable timestamps and
+  both old and new projects; verify MP4 and WebM inputs and outputs. Replace
+  the manually asserted alignment guard with per-source verified mappings.
 - Preserve speed edits, freezes, enhanced original audio, noise processing,
   ducking, normalization and any other project effects, or explicitly refuse
   export rather than render a different project. Compare preview and export.

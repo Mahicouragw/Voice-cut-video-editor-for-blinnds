@@ -1,0 +1,115 @@
+/* Experimental, strict MP4 audio edit-list reader. This only describes an
+ * audio track's media-time -> movie-time mapping. It is NOT a demuxer, does
+ * not validate sample tables/codecs/priming or verify decoder behavior, and
+ * must not be used to mark decodeAudioData as timeline-aligned. */
+(function (root) {
+  'use strict';
+  class UnsupportedTimeline extends Error {
+    constructor(message) { super(message); this.name = 'UnsupportedTimeline'; }
+  }
+  const fail = message => { throw new UnsupportedTimeline(message); };
+  function inspect(input) {
+    const b = input instanceof Uint8Array ? input : input instanceof ArrayBuffer ? new Uint8Array(input) : null;
+    if (!b) fail('MP4 bytes are required.');
+    const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const requireBytes = (p, n, end) => { if (!Number.isSafeInteger(p) || !Number.isSafeInteger(n) || p < 0 || n < 0 || p+n > end) fail('Truncated MP4 metadata.'); };
+    const u32 = (p,end) => { requireBytes(p,4,end); return view.getUint32(p); };
+    const i32 = (p,end) => { requireBytes(p,4,end); return view.getInt32(p); };
+    const u64 = (p,end) => { requireBytes(p,8,end); const n=view.getBigUint64(p); if(n>BigInt(Number.MAX_SAFE_INTEGER)) fail('MP4 time or size is too large.'); return Number(n); };
+    const i64 = (p,end) => { requireBytes(p,8,end); const n=view.getBigInt64(p); if(n>BigInt(Number.MAX_SAFE_INTEGER)||n<BigInt(Number.MIN_SAFE_INTEGER)) fail('MP4 time is too large.'); return Number(n); };
+    const type = p => String.fromCharCode(b[p],b[p+1],b[p+2],b[p+3]);
+    function boxes(start,end) {
+      const out=[];let p=start;
+      while(p<end) {
+        requireBytes(p,8,end);
+        let size=u32(p,end),header=8;
+        const name=type(p+4);
+        if(size===1){size=u64(p+8,end);header=16;}
+        else if(size===0)size=end-p;
+        if(size<header || size>end-p) fail('Invalid MP4 box size.');
+        out.push({type:name,start:p+header,end:p+size});
+        p+=size;
+      }
+      return out;
+    }
+    function one(list,name,required=true) {
+      const found=list.filter(x=>x.type===name);
+      if(found.length>1 || (required && found.length!==1)) fail('Missing or duplicate '+name+' box.');
+      return found[0];
+    }
+    function timescale(box, kind) {
+      requireBytes(box.start,1,box.end);
+      const version=b[box.start];
+      if(version!==0 && version!==1) fail('Unsupported '+kind+' version.');
+      const scale=u32(box.start+(version===1?20:12),box.end);
+      if(!scale) fail('Invalid '+kind+' timescale.');
+      return scale;
+    }
+    const top=boxes(0,b.length);
+    if(!top.length || top[0].type!=='ftyp' || top.some(x=>x.type==='moof')) fail('Only non-fragmented MP4 metadata is supported.');
+    const moov=one(top,'moov');
+    const movie=boxes(moov.start,moov.end);
+    if(movie.some(x=>x.type==='mvex')) fail('Fragmented MP4 is unsupported.');
+    const movieScale=timescale(one(movie,'mvhd'),'movie');
+    const tracks=[];
+    for(const trak of movie.filter(x=>x.type==='trak')) {
+      const children=boxes(trak.start,trak.end), mdia=one(children,'mdia');
+      const media=boxes(mdia.start,mdia.end), hdlr=one(media,'hdlr');
+      requireBytes(hdlr.start+8,4,hdlr.end);
+      if(type(hdlr.start+8)!=='soun') continue;
+      const mediaScale=timescale(one(media,'mdhd'),'media');
+      const edts=one(children,'edts');
+      const elst=one(boxes(edts.start,edts.end),'elst');
+      requireBytes(elst.start,8,elst.end);
+      const version=b[elst.start];
+      if(version!==0 && version!==1) fail('Unsupported edit-list version.');
+      const count=u32(elst.start+4,elst.end), width=version===1?20:12;
+      if(count<1 || count>2) fail('Only one media edit and an optional leading empty edit are supported.');
+      if(elst.start+8+count*width!==elst.end) fail('Invalid edit-list length.');
+      const edits=[];
+      for(let i=0;i<count;i++) {
+        const p=elst.start+8+i*width;
+        const duration=version===1?u64(p,elst.end):u32(p,elst.end);
+        const mediaTime=version===1?i64(p+8,elst.end):i32(p+4,elst.end);
+        const rp=p+(version===1?16:8);
+        requireBytes(rp,4,elst.end);
+        if(view.getInt16(rp)!==1 || view.getInt16(rp+2)!==0) fail('Non-unit edit rate is unsupported.');
+        if(duration<=0 || mediaTime < -1) fail('Invalid edit-list entry.');
+        edits.push({duration,mediaTime});
+      }
+      const empty=edits.length===2?edits[0]:null, content=edits[edits.length-1];
+      if((empty && empty.mediaTime!==-1) || content.mediaTime<0) fail('Only a leading empty edit followed by media is supported.');
+      tracks.push({movieScale,mediaScale,movieStart:empty?empty.duration:0,mediaStart:content.mediaTime,duration:content.duration});
+    }
+    if(tracks.length!==1) fail('Exactly one audio track with a supported edit list is required.');
+    return tracks[0];
+  }
+  // Translate the edit to sample boundaries on a shared sample grid. The
+  // media window is for raw timestamped PCM, not decodeAudioData output.
+  function sampleWindow(edit, rate) {
+    if(!edit || !Number.isSafeInteger(rate) || rate<1) fail('Invalid sample rate.');
+    for(const k of ['movieScale','mediaScale','movieStart','mediaStart','duration'])
+      if(!Number.isSafeInteger(edit[k]) || edit[k] < (k==='movieScale'||k==='mediaScale'||k==='duration'?1:0)) fail('Invalid edit mapping.');
+    const round=(n,d)=>{const v=(BigInt(n)*BigInt(rate)*2n+BigInt(d))/(2n*BigInt(d));if(v>BigInt(Number.MAX_SAFE_INTEGER)) fail('Sample position is too large.');return Number(v);};
+    if(!Number.isSafeInteger(edit.movieStart+edit.duration)) fail('Invalid edit duration.');
+    const movieStart=round(edit.movieStart,edit.movieScale);
+    const movieEnd=round(edit.movieStart+edit.duration,edit.movieScale);
+    const mediaStart=round(edit.mediaStart,edit.mediaScale);
+    if(movieEnd<=movieStart) fail('Invalid edit duration.');
+    return {movieStart,movieEnd,mediaStart};
+  }
+  // Intersect a *timestamped raw decoded* block with the media edit. Positions
+  // must already refer to the same sample grid as mediaStart. This does not
+  // compensate for decoders that trim or retimestamp PCM themselves.
+  function mapBlock(edit, rate, blockStart, frames) {
+    if(!Number.isSafeInteger(blockStart) || blockStart<0 || !Number.isSafeInteger(frames) || frames<0 || !Number.isSafeInteger(blockStart+frames)) fail('Invalid PCM block.');
+    const w=sampleWindow(edit,rate), mediaEnd=w.mediaStart+w.movieEnd-w.movieStart;
+    if(!Number.isSafeInteger(mediaEnd)) fail('Media duration is too large.');
+    const first=Math.max(blockStart,w.mediaStart), last=Math.min(blockStart+frames,mediaEnd);
+    if(first>=last) return null;
+    return {sourceOffset:first-blockStart, movieStart:w.movieStart+first-w.mediaStart, frames:last-first};
+  }
+  const api={inspect,sampleWindow,mapBlock,UnsupportedTimeline};
+  if(typeof module!=='undefined' && module.exports) module.exports=api;
+  else root.VoiceCutOfflineMp4Timeline=api;
+})(globalThis);
