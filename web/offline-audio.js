@@ -36,6 +36,13 @@
       const fadeIn = number(track.fadeIn ?? 0, 'fade in') * rate;
       const fadeOut = number(track.fadeOut ?? 0, 'fade out') * rate;
       const frames = track.channels[0].length - trimStart - trimEnd;
+      // Original-video audio may be split at cuts. Its fade still spans the
+      // whole kept timeline rather than restarting at each retained segment.
+      const fadeOffset = Math.round(number(track.fadeOffset ?? 0, 'fade offset') * rate);
+      const fadeLength = Math.round(number(track.fadeLength ?? frames / rate, 'fade length') * rate);
+      if (![fadeOffset, fadeLength].every(Number.isSafeInteger) || fadeOffset + frames > fadeLength) {
+        throw new Error('Invalid fade window.');
+      }
       // Optional precomputed gain automation is relative to the audible clip
       // start; values multiply (rather than replace) its configured gain.
       // A caller must still precompute the correct project ducking envelope.
@@ -55,7 +62,7 @@
       if (track.effectsPending || (track.playbackRate != null && track.playbackRate !== 1)) {
         throw new Error('Track effects or speed must be rendered before mixing.');
       }
-      return {channels: track.channels, start, trimStart, frames, gain, fadeIn, fadeOut, points, muted: track.muted === true};
+      return {channels: track.channels, start, trimStart, frames, gain, fadeIn, fadeOut, fadeOffset, fadeLength, points, muted: track.muted === true};
     });
     return {sampleRate: rate, length, tracks};
   }
@@ -71,8 +78,8 @@
       for (let frame = begin; frame < end; frame++) {
         const pos = frame - t.start;
         let fade = 1;
-        if (t.fadeIn > 0) fade = Math.min(fade, pos / t.fadeIn);
-        if (t.fadeOut > 0) fade = Math.min(fade, (t.frames - pos) / t.fadeOut);
+        if (t.fadeIn > 0) fade = Math.min(fade, (t.fadeOffset + pos) / t.fadeIn);
+        if (t.fadeOut > 0) fade = Math.min(fade, (t.fadeLength - t.fadeOffset - pos) / t.fadeOut);
         let automationGain = 1;
         if (t.points.length) {
           while (pointIndex + 1 < t.points.length && t.points[pointIndex + 1].frame <= pos) pointIndex++;

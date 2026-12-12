@@ -46,3 +46,12 @@ test('precomputed automation is sample-accurate and independent of block boundar
   near(renderBlock(p,3,4).left,[.25,.125,0,0]);
   assert.throws(()=>plan([track([1],{automation:[{time:1,value:1},{time:1,value:0}]})]),/ordered/);
 });
+
+test('a fade continues across two kept original-audio segments',()=>{
+  const original=Float32Array.from([1,1,1,1,9,9,9,9,1,1,1,1]);
+  const p=plan([
+    {channels:[original],sampleRate:4,start:0,trimStart:0,trimEnd:2,fadeIn:2,fadeOffset:0,fadeLength:2},
+    {channels:[original],sampleRate:4,start:1,trimStart:2,trimEnd:0,fadeIn:2,fadeOffset:1,fadeLength:2}
+  ],2);
+  near(renderBlock(p,0,8).left,[0,.125,.25,.375,.5,.625,.75,.875]);
+});
