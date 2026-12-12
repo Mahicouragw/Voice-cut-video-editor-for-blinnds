@@ -4631,7 +4631,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         // The bridge's existence is not proof that Android started the
         // service: the native handler returns false on a denied start.
         const pending=window.flutter_inappwebview.callHandler(name);
-        return Promise.resolve(pending).then(value=>value === true,()=>false);
+        return new Promise(resolve=>{
+          const timer=setTimeout(()=>resolve(false),5000);
+          Promise.resolve(pending).then(value=>{clearTimeout(timer);resolve(value===true);},()=>{clearTimeout(timer);resolve(false);});
+        });
       }
     }catch(e){console.warn('Export background service call failed:',e);}
     return Promise.resolve(false);

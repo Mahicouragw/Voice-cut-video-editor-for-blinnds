@@ -9,7 +9,7 @@ function harness(callHandler) {
   const end=app.indexOf('  // Lifecycle counts',start);
   assert.ok(start>=0&&end>start);
   const messages=[];
-  const context={window:callHandler?{flutter_inappwebview:{callHandler}}:{},isExporting:true,exportCancelled:false,announce:m=>messages.push(m),console};
+  const context={window:callHandler?{flutter_inappwebview:{callHandler}}:{},isExporting:true,exportCancelled:false,announce:m=>messages.push(m),console,setTimeout,clearTimeout};
   vm.createContext(context);
   vm.runInContext(app.slice(start,end)+'\nthis.start=startExportBackgroundJob; this.stop=stopExportBackgroundJob;',context);
   return {context,messages};
@@ -32,5 +32,13 @@ test('a late service failure does not warn about a finished export',async()=>{
 test('a browser without the bridge does not falsely report background availability',async()=>{
   const {context,messages}=harness();
   assert.equal(await context.start(),false);
+  assert.match(messages[0],/service is unavailable/);
+});
+
+test('an unresponsive bridge is reported after the acknowledgement deadline',async()=>{
+  const {context,messages}=harness(()=>new Promise(()=>{}));
+  let expire; context.setTimeout=fn=>{expire=fn;return 1;}; context.clearTimeout=()=>{};
+  const started=context.start(); expire();
+  assert.equal(await started,false);
   assert.match(messages[0],/service is unavailable/);
 });
