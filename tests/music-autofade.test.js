@@ -36,7 +36,7 @@ test('automatic music fade ignores a missing or nonsense duration', () => {
 test('automatic music fade is applied to music only, in preview and export', () => {
   // The scheduler that both preview and export run multiplies the music gain
   // by the shared envelope; nothing else is touched by it.
-  assert.match(page, /if \(clip\.type==='music'\) \{\s*const autoFade = project\.musicAutoFade \|\| \{\};\s*effectiveVolume \*= VoiceCutCore\.autoMusicFadeGain\(duration - t, autoFade\.enabled === true, autoFade\.duration\);/);
+  assert.match(page, /if \(clip\.type==='music'\) \{\s*const autoFade = project\.musicAutoFade \|\| \{\};[\s\S]*?effectiveVolume \*= VoiceCutCore\.autoMusicFadeGain\(musicEnd - musicPosition, autoFade\.enabled === true, autoFade\.duration\);/);
   assert.match(page, /musicAutoFade: \{ enabled: false, duration: 2 \}/);
 });
 

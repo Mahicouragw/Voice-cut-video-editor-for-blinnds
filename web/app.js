@@ -992,14 +992,29 @@
     }
   }
 
+  function projectAudioDurationPlan() {
+    try {
+      const ranges = VoiceCutCore.ranges(project);
+      const kept = VoiceCutCore.keptRangesDuration(ranges, VoiceCutCore.speedRangesOf(project));
+      // Enhanced original is aligned to source-video time, not the kept
+      // overlay timeline, and cannot extend past the source picture.
+      return VoiceCutCore.audioDurationPlan(kept, project.clips.filter(c => !c.isEnhancedOriginal), project.extendVideo === true);
+    } catch (e) { return null; }
+  }
   function updateExportSummary() {
+    const plan = projectAudioDurationPlan();
+    $('#extendVideoOption').classList.toggle('hidden', !plan?.hasOverflow);
+    $('#extendVideo').checked = !!plan?.hasOverflow && project.extendVideo === true;
     const summary = $('#exportSummary');
     const musicCount = project.clips.filter(c=>c.type==='music').length;
     const voiceCount = project.clips.filter(c=>c.type==='voiceover').length;
     const sfxCount = project.clips.filter(c=>c.type==='sfx').length;
     const totalDuration = VoiceCutCore.retainedDuration(project);
+    const freezeDuration = (project.freezes || []).reduce((sum, f) => sum + (Number.isFinite(f.hold) && f.hold > 0 ? f.hold : 0), 0);
+    const outputDuration = (plan ? plan.outputDuration : totalDuration) + freezeDuration;
     summary.innerHTML = `
       Video duration: ${formatTime(totalDuration)}<br>
+      Expected export duration: ${formatTime(outputDuration)}<br>
       Resolution: ${project.resolution}p<br>
       Shape: ${exportShapeLabel()}<br>
       Frame rate: ${project.fps} fps<br>
@@ -1008,7 +1023,7 @@
       Audio tracks: Original Audio (${project.originalAudio.volume}%) + ${musicCount} music + ${voiceCount} voice-over + ${sfxCount} sound effects<br>
       Ducking: ${project.ducking.enabled?'On at '+project.ducking.level+'%':'Off'}<br>
       Normalize audio: ${project.exportNormalize?'On':'Off'}<br>
-      Estimated file size: ${Math.round(totalDuration* (project.resolution==='1080'?2.5:1.5))} MB (approx)
+      Estimated file size: ${Math.round(outputDuration* (project.resolution==='1080'?2.5:1.5))} MB (approx)
     `;
   }
 
@@ -1522,6 +1537,9 @@
     } catch(e) { return false; }
   }
   let clipPlayBlocked = false;
+  // Only set while an enabled audio tail is being exported. Normal preview
+  // and all exports with the option off continue to use the video playhead.
+  let exportTail = null, exportMusicEnd = null;
   // Phones can block sounds that start by themselves (timeline clips during
   // preview or export). Say so plainly once, then retry on the next tap.
   function playClipElement(audioEl) {
@@ -1572,10 +1590,10 @@
       const off = clipWindowOffset(c, currentTime);
       return off >= 0 && off <= d;
     });
-    const originalSpeaking = !project.originalAudio.muted && (project.originalAudio.volume > 0) && (voiceCurve ? VoiceCutCore.voiceActiveAt(voiceCurve, currentTime) : liveVoiceActive());
+    const originalSpeaking = !exportTail && !project.originalAudio.muted && (project.originalAudio.volume > 0) && (voiceCurve ? VoiceCutCore.voiceActiveAt(voiceCurve, currentTime) : liveVoiceActive());
     // The enhanced original replaces the video sound for the whole timeline,
     // so ducking listens to its speech instead of treating it as always on.
-    const enhancedAudible = project.clips.some(c=>c.isEnhancedOriginal && !c.muted && currentTime>=c.startTime && currentTime<=c.startTime + (c.duration - c.trimStart - c.trimEnd));
+    const enhancedAudible = !exportTail && project.clips.some(c=>c.isEnhancedOriginal && !c.muted && currentTime>=c.startTime && currentTime<=c.startTime + (c.duration - c.trimStart - c.trimEnd));
     const enhancedSpeaking = enhancedAudible && (voiceCurve ? VoiceCutCore.voiceActiveAt(voiceCurve, currentTime) : liveVoiceClipActive());
     const rawVoice = voiceoverActive || originalSpeaking || enhancedSpeaking;
     // One wall-clock smoother for every voice signal (timeline, precomputed
@@ -1620,7 +1638,8 @@
       if (!node) { createAudioNodeForClip(clip); return; }
       const clipDur = Math.max(0, clip.duration - clip.trimStart - clip.trimEnd);
       const timeInClip = clipWindowOffset(clip, currentTime);
-      const shouldPlay = timeInClip >= 0 && timeInClip <= clipDur && !clip.muted && !video.paused;
+      const tailPlaying = exportTail && exportTail.playing && !clip.isEnhancedOriginal;
+      const shouldPlay = timeInClip >= 0 && timeInClip <= clipDur && !clip.muted && (!video.paused || tailPlaying);
       const audioEl = node.element;
 
       // Smart ducking: music dips under any voice and lifts where nobody speaks.
@@ -1634,7 +1653,9 @@
       // preview and export, so the saved file matches what was heard.
       if (clip.type==='music') {
         const autoFade = project.musicAutoFade || {};
-        effectiveVolume *= VoiceCutCore.autoMusicFadeGain(duration - t, autoFade.enabled === true, autoFade.duration);
+        const musicPosition = exportTail ? exportTail.position : t;
+        const musicEnd = forExport && exportMusicEnd != null ? exportMusicEnd : duration;
+        effectiveVolume *= VoiceCutCore.autoMusicFadeGain(musicEnd - musicPosition, autoFade.enabled === true, autoFade.duration);
       }
 
       // Fade
@@ -1765,6 +1786,7 @@
   // through after a trim. Unedited projects map 1:1 as before.
   function clipWindowOffset(clip, currentTime) {
     if (clip.isEnhancedOriginal) return currentTime - clip.startTime;
+    if (exportTail) return exportTail.position - clip.startTime;
     try {
       // The clip start and the playhead are both KEPT-timeline seconds, so
       // measure straight from the clip start. Feeding the kept start back in
@@ -1775,7 +1797,7 @@
   }
 
   function shouldClipPlayNow(clip) {
-    if (!video || video.paused || clip.muted) return false;
+    if (!video || (video.paused && !(exportTail && exportTail.playing && !clip.isEnhancedOriginal)) || clip.muted) return false;
     const dur = Math.max(0, clip.duration - clip.trimStart - clip.trimEnd);
     const off = clipWindowOffset(clip, video.currentTime);
     return off >= 0 && off <= dur;
@@ -2673,7 +2695,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     const ranges = VoiceCutCore.ranges(project);
     const duration = VoiceCutCore.keptRangesDuration(ranges, VoiceCutCore.speedRangesOf(project));
     const freezes = [...(project.freezes || [])].filter(f => Number.isFinite(f.at) && Number.isFinite(f.hold)).sort((a, b) => a.at - b.at);
-    const exportDuration = duration + freezes.reduce((sum, f) => sum + f.hold, 0);
+    const tailPlan = projectAudioDurationPlan();
+    const tailLength = tailPlan?.extension || 0;
+    const exportDuration = duration + tailLength + freezes.reduce((sum, f) => sum + f.hold, 0);
     if (!(video.videoWidth > 0 && video.videoHeight > 0) || video.readyState < 2) {
       try {
         video.load();
@@ -2692,6 +2716,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     video.pause();
     for (const node of audioNodes.values()) node.element.pause();
     isExporting = true; exportCancelled = false; lockExportControls(true);
+    exportTail = null; exportMusicEnd = tailLength > 0 ? duration + tailLength : null;
     resetExportVisibleClock();
     ensureExportNotifications();
     startExportBackgroundJob();
@@ -2795,6 +2820,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     let pendingVideo = null; // duration chaining: each output's length is the gap to the next stamp
     let raf = 0, timeout = 0, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
     let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
+    let tailStartUs = null, tailPicture = null;
     let lastEmitUs = -frameIntervalUs, requestKey = true, audioDone = false, finished = false;
     let doneResolve = null;
     const donePromise = new Promise((resolve) => { doneResolve = resolve; });
@@ -2820,6 +2846,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     exportCleanup = () => {
       cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
       exportCutHold = false;
+      exportTail = null; exportMusicEnd = null;
       cancelOpeningExportAudio();
       clockRunning = false; audioDone = true;
       try { tap.node.port.onmessage = null; } catch (e) {}
@@ -3122,6 +3149,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
                   openAudioHold = { start: audioFrameNow(), end: null };
                   audioHolds.push(openAudioHold);
                   video.pause();
+                  if (exportTail) {
+                    exportTail.playing = false;
+                    for (const node of audioNodes.values()) node.element.pause();
+                  }
                   // Announce once when entering hold, then throttle repeats to
                   // at most every 8 seconds so TalkBack is not stuck in a
                   // "waiting for the sound" loop while audio catches up.
@@ -3150,13 +3181,23 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
                 holdingForAudio = false;
                 audioHoldMs += exportVisibleNow() - holdStartedVisible;
                 lastCt = null;
-                await video.play();
+                if (exportTail) exportTail.playing = true;
+                else await video.play();
                 syncAudioPlayback(true);
                 openAudioHold.end = Math.max(openAudioHold.start, audioFrameNow());
                 openAudioHold = null;
                 clockStart(project.playbackSpeed);
               }
             }
+          }
+          if (tailStartUs !== null) {
+            const elapsed = Math.max(0, (clockNowUs() - tailStartUs) / 1000000);
+            exportTail.position = Math.min(duration + tailLength, duration + elapsed);
+            if (elapsed >= tailLength) { await finishExport(); return; }
+            syncAudioPlayback(true);
+            ctx.drawImage(tailPicture, 0, 0);
+            emitVideo(false); reportProgress(clockNowUs() / 1000000);
+            scheduleFrame(); return;
           }
           const range = ranges[rangeIndex];
           if (freezeHoldUntil) {
@@ -3201,7 +3242,21 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             if (video.currentTime < range.end - 0.6) throw new Error('Video playback stopped too early. Please try exporting again.');
             completed += range.end - range.start;
             rangeIndex++;
-            if (rangeIndex === ranges.length) { await finishExport(); return; }
+            if (rangeIndex === ranges.length) {
+              if (!tailLength) { await finishExport(); return; }
+              // Capture the last decoded picture at the endpoint, rather than
+              // reusing the previous animation-frame sample.
+              drawFrame();
+              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height);
+              tailPicture = document.createElement('canvas');
+              tailPicture.width = exportCanvas.width; tailPicture.height = exportCanvas.height;
+              tailPicture.getContext('2d').drawImage(exportCanvas, 0, 0);
+              video.pause();
+              tailStartUs = clockNowUs();
+              exportTail = {position: duration, playing: true};
+              syncAudioPlayback(true);
+              scheduleFrame(); return;
+            }
             clockPause();
             cuttingAway = true;
             // The cut fade and the dropped audio buffer exist to hide the
@@ -3371,7 +3426,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const mime = mimeCandidates[Math.min(exportAttempt, mimeCandidates.length - 1)];
       const duration = VoiceCutCore.keptRangesDuration(ranges, VoiceCutCore.speedRangesOf(project));
       const freezes = [...(project.freezes||[])].filter(f=>Number.isFinite(f.at)&&Number.isFinite(f.hold)).sort((a,b)=>a.at-b.at);
-      const exportDuration = duration + freezes.reduce((sum,f)=>sum+f.hold,0);
+      const tailPlan = projectAudioDurationPlan();
+      const tailLength = tailPlan?.extension || 0;
+      const exportDuration = duration + tailLength + freezes.reduce((sum,f)=>sum+f.hold,0);
       const rotation = ((Number(project.rotation)%360)+360)%360;
       const portrait = rotation===90||rotation===270;
       // Phone decoders can report no picture until the video is really ready:
@@ -3396,6 +3453,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       video.pause();
       for (const node of audioNodes.values()) node.element.pause();
       isExporting = true; exportCancelled = false; lockExportControls(true);
+      exportTail = null; exportMusicEnd = tailLength > 0 ? duration + tailLength : null;
       resetExportVisibleClock();
       ensureExportNotifications();
       startExportBackgroundJob();
@@ -3456,6 +3514,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const stream = new MediaStream([...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
       let raf, timeout, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
       let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
+      let tailStartAudio = null, tailPicture = null;
       // Same percent-only DOM writes as the direct path: frame-rate writes
       // churn the accessibility tree TalkBack is walking and starve the
       // recorder, which the exported picture shows as flicker.
@@ -3473,6 +3532,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       exportCleanup = () => {
         cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
         exportCutHold = false;
+        exportTail = null; exportMusicEnd = null;
         cancelOpeningExportAudio();
         video.pause();
         for (const node of audioNodes.values()) node.element.pause();
@@ -3568,6 +3628,15 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           // the user is in another app must not stop (and then fail) the
           // recording they come back to.
           if (lastChunkAt && exportVisibleNow() - lastChunkVisibleAt > 8000 && recorder.state !== 'inactive') { recorder.stop(); return; }
+          if (tailStartAudio !== null) {
+            const elapsed = Math.max(0, (audioContext.currentTime - tailStartAudio) * project.playbackSpeed);
+            exportTail.position = Math.min(duration + tailLength, duration + elapsed);
+            if (elapsed >= tailLength) { recorder.stop(); return; }
+            syncAudioPlayback(true);
+            ctx.drawImage(tailPicture, 0, 0);
+            reportProgress(duration + holdsDone + elapsed);
+            scheduleFrame(); return;
+          }
           const range = ranges[rangeIndex];
           if (freezeHoldUntil) {
             if (performance.now() < freezeHoldUntil) {
@@ -3604,7 +3673,21 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             if (video.currentTime < range.end - 0.6) throw new Error('Video playback stopped too early. Please try exporting again.');
             completed += VoiceCutCore.keptRangeLen(range, VoiceCutCore.speedRangesOf(project));
             rangeIndex++;
-            if (rangeIndex === ranges.length) { recorder.stop(); return; }
+            if (rangeIndex === ranges.length) {
+              if (!tailLength) { recorder.stop(); return; }
+              // Capture the last decoded picture at the endpoint, rather than
+              // reusing the previous animation-frame sample.
+              drawFrame();
+              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height);
+              tailPicture = document.createElement('canvas');
+              tailPicture.width = exportCanvas.width; tailPicture.height = exportCanvas.height;
+              tailPicture.getContext('2d').drawImage(exportCanvas, 0, 0);
+              video.pause();
+              tailStartAudio = audioContext.currentTime;
+              exportTail = {position: duration, playing: true};
+              syncAudioPlayback(true);
+              scheduleFrame(); return;
+            }
             recorder.pause(); video.pause();
             // Same cut hold as the direct path: the song keeps playing across
             // the deleted part, so the recording never restarts it.
@@ -6756,6 +6839,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#exportFps').addEventListener('change', (e)=>{ project.fps=parseInt(e.target.value); updateExportSummary(); });
     $('#exportFormat').addEventListener('change', (e)=>{ project.format=e.target.value; updateExportSummary(); });
     $('#exportShape').addEventListener('change', (e)=>{ project.exportShape=e.target.value; applyExportShapePreview(); updateExportSummary(); });
+    $('#extendVideo').addEventListener('change', (e)=>{ project.extendVideo = e.target.checked === true; pushHistory(); updateExportSummary(); });
     $('#exportNormalize').addEventListener('change', (e)=>{ project.exportNormalize = e.target.checked === true; updateExportSummary(); announce(project.exportNormalize ? 'Export audio normalization on. Your exported video will have consistent loudness.' : 'Export audio normalization off.'); });
     $('#btnDoExport').addEventListener('click', ()=>doExport(0));
     $('#btnExport').addEventListener('click', ()=>{ if(!hasProject()){ showView('none'); return; } openEditor(); showEditorPanel('export',true); doExport(); });

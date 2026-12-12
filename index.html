@@ -1463,6 +1463,11 @@
           <input id="exportNormalize" type="checkbox" aria-label="Normalize export audio to a consistent loudness">
         </div>
       </div>
+      <div id="extendVideoOption" class="mt-16 hidden">
+        <label for="extendVideo">Extend video to match audio duration</label>
+        <input id="extendVideo" type="checkbox" aria-describedby="extendVideoHelp">
+        <p id="extendVideoHelp">When on, the last video frame is held while longer audio finishes. When off, audio ends with the video.</p>
+      </div>
       <div id="exportSummary" class="mt-16" role="region" aria-live="polite" style="background:var(--bg3); padding:12px; border-radius:8px; font-family:ui-monospace, monospace; font-size:14px;">
         No video loaded.
       </div>
