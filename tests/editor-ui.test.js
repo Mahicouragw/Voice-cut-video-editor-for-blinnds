@@ -265,7 +265,7 @@ test('ducking detector is hysteresis plus a smoother that never uses wall clock 
   assert.match(page, /if \(nowMs - hotSince >= 150\) spokeUntil = nowMs \+ 400;/);
   // Export ducks on media time, so a busy phone or a reading screen reader
   // cannot shift the dips and make the exported sound fluctuate.
-  assert.match(page, /const nowMs = forExport \? currentTime \* 1000 : performance\.now\(\);/);
+  assert.match(page, /const nowMs = forExport \? duckTime \* 1000 : performance\.now\(\);/);
   assert.match(page, /if \(rawVoice\) \{\n      if \(!hotSince\) hotSince = nowMs;/);
 });
 
@@ -483,7 +483,8 @@ test('completion notifications are on by default and asked for when an export st
   assert.match(page, /userPrefs\(\)\.notifications!==false/);
   assert.match(page, /function ensureExportNotifications/);
   assert.match(page, /ensureExportNotifications\(\);/);
-  assert.match(page, /a notification tells you when it is finished/);
+  assert.match(page, /Background continuation depends on your device/);
+  assert.match(page, /Background export service is unavailable/);
 });
 
 test('an export keeps running when the app goes to the background', () => {
@@ -692,10 +693,9 @@ test('export duration is verified against the measured file length', () => {
   assert.equal(core.exportLooksShort(1, 5), true, 'a tiny expected length needs near-exact match');
 });
 
-test('a native foreground service keeps the export alive while another app is open', () => {
-  // A JavaScript timer is not a guarantee: Android may freeze a hidden
-  // WebView. The export therefore holds a mediaProcessing foreground service
-  // and a partial wake lock for as long as it runs.
+test('native export service and wake lock are requested when available', () => {
+  // This checks the requested mechanisms only. A service and wake lock do not
+  // prove that a particular Android device keeps a hidden WebView running.
   const manifest = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/AndroidManifest.xml'), 'utf8');
   const service = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/ExportService.kt'), 'utf8');
   const activity = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/MainActivity.kt'), 'utf8');

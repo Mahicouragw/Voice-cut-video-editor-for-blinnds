@@ -11,6 +11,9 @@ const trials = Number(process.env.SOAK_TRIALS || 3);
 const format = process.env.SOAK_FORMAT || 'mp4';
 const moving = process.env.SOAK_MOVING === '1';
 const startup = process.env.SOAK_STARTUP === '1';
+const navigate = process.env.SOAK_NAVIGATE === '1';
+const continuous = process.env.SOAK_PROGRESS_CONTINUOUS === '1';
+const levels = process.env.SOAK_LEVELS === '1';
 const delayedMusicMs = Number(process.env.SOAK_DELAYED_MUSIC || 0);
 if (!['mp4','webm'].includes(format)) throw new Error('Unsupported soak format');
 const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
@@ -41,10 +44,18 @@ function frequencyPower(pcm, start, length, hz) {
         await page.setInputFiles('#fileAudio',file);
         await page.waitForFunction(n=>document.querySelector('#statusText').textContent.includes(`Music Track ${n} added`),idx,{timeout:30000});
       }
+      if(levels) {
+        await page.locator('#tab-clips').click();
+        await page.locator('#origVolumeSlider').evaluate(el=>{el.value='80';el.dispatchEvent(new Event('input',{bubbles:true}));});
+        for(const [track,value] of [[1,30],[2,65]]) {
+          await page.locator(`#timelineContainer .clip[data-clip-id][aria-label^="Music Track ${track}."]`).click();
+          await page.locator('#selVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));},value);
+        }
+      }
       await page.locator('#tab-export').click();
       await page.locator('#exportResolution').selectOption('1080');
       await page.locator('#exportFormat').selectOption(format);
-      await page.evaluate(({rate,startup,delayedMusicMs})=>{
+      await page.evaluate(({rate,startup,delayedMusicMs,continuous})=>{
         window.waitingMessages=0;
         if (delayedMusicMs) {
           // Model an overlay audio decoder that needs extra time to start on
@@ -68,6 +79,16 @@ function frequencyPower(pcm, start, length, hz) {
         const observer=new MutationObserver(()=>{if(document.querySelector('#statusText').textContent.includes('Waiting for the sound'))window.waitingMessages++;});
         observer.observe(document.querySelector('#statusText'),{childList:true,characterData:true,subtree:true});
         if(rate) { const real=performance.now.bind(performance), start=real(); Object.defineProperty(performance,'now',{value:()=>start+(real()-start)*(1+rate)}); }
+        if(continuous) {
+          window.continuousReads=0;
+          let started=false;
+          const timer=setInterval(()=>{
+            if(document.querySelector('#btnCancelExport').disabled) {if(started) clearInterval(timer);return;}
+            started=true;
+            const button=document.querySelector('#btnReadExportProgress');
+            button.focus(); button.click(); window.continuousReads++;
+          },400);
+        }
         if(startup) {
           window.progressReads=[]; window.stressTicks=0;
           const targets=[1,2,3,5];
@@ -94,14 +115,26 @@ function frequencyPower(pcm, start, length, hz) {
             const until=performance.now()+15;while(performance.now()<until){}
           },120);
         }
-      },{rate:skew,startup,delayedMusicMs});
+      },{rate:skew,startup,delayedMusicMs,continuous});
       await page.locator('#btnDoExport').click();
+      if(navigate) {
+        await page.waitForFunction(()=>Number(document.querySelector('#exportProgressBar').getAttribute('aria-valuenow'))>=20,{}, {timeout:30000});
+        const before=await page.evaluate(()=>document.querySelector('#mainVideo').currentTime);
+        // Real in-app navigation, not a synthetic visibility event. Returning
+        // must leave the actual capture graph and all three tracks intact.
+        await page.evaluate(()=>{location.hash='#/home';});
+        await page.waitForFunction(()=>!document.querySelector('#homeScreen').classList.contains('hidden'),{}, {timeout:5000});
+        await page.waitForFunction(t=>!document.querySelector('#mainVideo').paused&&document.querySelector('#mainVideo').currentTime>t+0.5,before,{timeout:8000});
+        await page.evaluate(()=>{location.hash='#/editor';});
+        await page.waitForFunction(()=>!document.querySelector('#editorScreen').classList.contains('hidden'),{}, {timeout:5000});
+      }
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:(duration+90)*1000});
-      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag, reads:window.progressReads, stressTicks:window.stressTicks}));
+      const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag, reads:window.progressReads, stressTicks:window.stressTicks, continuousReads:window.continuousReads}));
       console.log(`trial ${run} skew=${skew} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
       assert.match(result.status,/^Export complete/,`trial ${run} must complete`);
       if(format==='mp4') assert.equal(result.diag?.engine,'direct','must exercise direct MP4 export');
       assert.equal(result.waits,0,'a healthy audio clock must not falsely wait');
+      if(continuous) assert.ok(result.continuousReads>=10,`must request progress repeatedly through export: ${result.continuousReads}`);
       if(startup) {
         console.log('progress reads',JSON.stringify(result.reads));
         assert.deepEqual(result.reads.map(r=>r.target),[1,2,3,5],'must request early progress repeatedly');
@@ -132,9 +165,11 @@ function frequencyPower(pcm, start, length, hz) {
       const raw=execFileSync('ffmpeg',['-v','error','-i',file,'-map','0:a:0','-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:80*1024*1024});
       const pcm=new Float32Array(raw.buffer,raw.byteOffset,Math.floor(raw.length/4));
       assert.ok(pcm.length/48000 > duration-3,`trial ${run}: output audio is too short`);
+      const trackMedians={};
       for(const hz of [440,660,880]){
         const levels=[];for(let pos=48000;pos+24000<Math.min(pcm.length-48000,(duration-1)*48000);pos+=24000)levels.push(frequencyPower(pcm,pos,24000,hz));
         const sorted=[...levels].sort((a,b)=>a-b), median=sorted[Math.floor(sorted.length/2)], min=sorted[0];
+        trackMedians[hz]=median;
         console.log(`trial ${run} ${hz}Hz: min ${min.toFixed(2)}dB median ${median.toFixed(2)}dB`);
         assert.ok(median>-55 && min>median-12,`trial ${run}: ${hz}Hz track fluctuates or drops out (min ${min}, median ${median})`);
         if(startup) {
@@ -143,6 +178,13 @@ function frequencyPower(pcm, start, length, hz) {
           const earlyMin=Math.min(...early), minIndex=early.indexOf(earlyMin);
           console.log(`trial ${run} ${hz}Hz: first five seconds 100ms min ${earlyMin.toFixed(2)}dB at ${(0.1+minIndex*0.1).toFixed(1)}s, median ${median.toFixed(2)}dB`);
           assert.ok(earlyMin>-55 && earlyMin>median-12,`trial ${run}: ${hz}Hz track drops out at ${(0.1+minIndex*0.1).toFixed(1)}s (min ${earlyMin}, median ${median})`);
+        }
+      }
+      if(levels) {
+        for(const [hz,gain] of [[660,0.30],[880,0.65]]) {
+          const actual=trackMedians[hz]-trackMedians[440], expected=20*Math.log10(gain/0.80);
+          console.log(`trial ${run}: ${hz}Hz relative level ${actual.toFixed(2)}dB, expected ${expected.toFixed(2)}dB`);
+          assert.ok(Math.abs(actual-expected)<2.5,`${hz}Hz gain must match its configured level: got ${actual}, expected ${expected}`);
         }
       }
       await page.close();

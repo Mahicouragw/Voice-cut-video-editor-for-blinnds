@@ -102,3 +102,191 @@ jobs:
             log_output="$(tail -n 60 /tmp/startup-soak.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
             echo "::error title=Startup progress audio output::${log_output}"
           fi
+  navigation-audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [mp4, webm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Export while navigating away and returning
+        env:
+          SOAK_FORMAT: ${{ matrix.format }}
+          SOAK_DURATION: '15'
+          SOAK_TRIALS: '3'
+          SOAK_STARTUP: '1'
+          SOAK_NAVIGATE: '1'
+        run: |
+          set -o pipefail
+          node tests/export-multitrack-soak.browser.cjs 2>&1 | tee /tmp/navigation-soak.log
+      - name: Report failure
+        if: failure()
+        run: |
+          if [ -f /tmp/navigation-soak.log ]; then
+            log_output="$(tail -n 60 /tmp/navigation-soak.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+            echo "::error title=Navigation audio output::${log_output}"
+          fi
+  progress-gains:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [mp4, webm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Repeat progress requests and measure each configured audio gain
+        env:
+          SOAK_FORMAT: ${{ matrix.format }}
+          SOAK_DURATION: '15'
+          SOAK_TRIALS: '3'
+          SOAK_STARTUP: '1'
+          SOAK_PROGRESS_CONTINUOUS: '1'
+          SOAK_LEVELS: '1'
+        run: |
+          set -o pipefail
+          node tests/export-multitrack-soak.browser.cjs 2>&1 | tee /tmp/progress-gain.log
+      - name: Report failure
+        if: failure()
+        run: |
+          if [ -f /tmp/progress-gain.log ]; then
+            log_output="$(tail -n 60 /tmp/progress-gain.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+            echo "::error title=Progress and audio gains output::${log_output}"
+          fi
+  offline-mixer-media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - name: Encode and inspect offline-mixer AAC output twice at both durations
+        run: |
+          set -o pipefail
+          node tests/offline-audio-media.cjs 2>&1 | tee /tmp/offline-mixer-media.log
+      - name: Report failure
+        if: failure()
+        run: |
+          if [ -f /tmp/offline-mixer-media.log ]; then
+            log_output="$(tail -n 60 /tmp/offline-mixer-media.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+            echo "::error title=Offline mixer media test output::${log_output}"
+          fi
+  offline-project-media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Decode project tracks and inspect repeated sample-clock AAC output
+        run: node tests/offline-project-audio.browser.cjs
+  audio-extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [mp4, webm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Repeat exports with extension off and on, mixed tracks, gains and fades
+        env:
+          EXTENSION_FORMAT: ${{ matrix.format }}
+          EXTENSION_TRIALS: '2'
+        run: |
+          set -o pipefail
+          node tests/export-extension.browser.cjs 2>&1 | tee /tmp/extension-basic.log
+      - name: Repeat a simulated sound-capture hold in the audio tail
+        if: matrix.format == 'mp4'
+        env:
+          EXTENSION_FORMAT: mp4
+          EXTENSION_TRIALS: '2'
+          EXTENSION_HOLD: '1'
+        run: |
+          set -o pipefail
+          node tests/export-extension.browser.cjs 2>&1 | tee /tmp/extension-hold.log
+      - name: Repeat ducking and release in the extended tail
+        env:
+          EXTENSION_FORMAT: ${{ matrix.format }}
+          EXTENSION_TRIALS: '2'
+          EXTENSION_DUCK: '1'
+        run: |
+          set -o pipefail
+          node tests/export-extension.browser.cjs 2>&1 | tee /tmp/extension-duck.log
+      - name: Repeat extension with cut, speed change and freeze frame
+        env:
+          EXTENSION_FORMAT: ${{ matrix.format }}
+          EXTENSION_TRIALS: '2'
+        run: |
+          set -o pipefail
+          node tests/export-extension-edited.browser.cjs 2>&1 | tee /tmp/extension-edited.log
+      - name: Report failure
+        if: failure()
+        run: |
+          for log in /tmp/extension-basic.log /tmp/extension-hold.log /tmp/extension-duck.log /tmp/extension-edited.log; do
+            if [ -f "$log" ]; then
+              log_output="$(tail -n 60 "$log" | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+              echo "::error title=Audio extension media test::${log_output}"
+            fi
+          done
+  audio-extension-long:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [mp4, webm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Encode 2 minute 30 second video with 2 minute 32 second audio end
+        env:
+          EXTENSION_FORMAT: ${{ matrix.format }}
+          EXTENSION_TRIALS: '1'
+          EXTENSION_VIDEO_SECONDS: '150'
+        run: |
+          set -o pipefail
+          node tests/export-extension.browser.cjs 2>&1 | tee /tmp/extension-long.log
+      - name: Report failure
+        if: failure()
+        run: |
+          if [ -f /tmp/extension-long.log ]; then
+            log_output="$(tail -n 60 /tmp/extension-long.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+            echo "::error title=Long audio extension media test::${log_output}"
+          fi
