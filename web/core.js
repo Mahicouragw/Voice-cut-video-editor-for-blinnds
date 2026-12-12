@@ -86,6 +86,28 @@
     if (!/^video\/webm(?:;|$)/i.test(String(mime || '')) || /(?:^|[;,=])\s*vp9(?:\s*[,;]|$)/i.test(String(mime || ''))) return '';
     return ' This browser uses a different WebM recorder. The picture may stop early; preview the whole video before downloading.';
   }
+  // Planning primitive only: positions supplied here are seconds on the
+  // same kept/output timeline as videoSeconds. Export engines must explicitly
+  // implement the held-picture and audio tail before exposing any toggle.
+  function audioDurationPlan(videoSeconds, clips, extend) {
+    const video = Number(videoSeconds);
+    if (!Number.isFinite(video) || video < 0) throw new Error('Video duration is unavailable.');
+    let lastAudioEnd = 0, invalidClips = 0;
+    for (const clip of Array.isArray(clips) ? clips : []) {
+      if (!clip) { invalidClips++; continue; }
+      const start = Number(clip.startTime), duration = Number(clip.duration);
+      const trimStart = Number(clip.trimStart ?? 0), trimEnd = Number(clip.trimEnd ?? 0);
+      if (![start, duration, trimStart, trimEnd].every(Number.isFinite) ||
+          start < 0 || duration < 0 || trimStart < 0 || trimEnd < 0 || trimStart + trimEnd > duration) {
+        invalidClips++; continue;
+      }
+      const length = duration - trimStart - trimEnd;
+      if (length > 0) lastAudioEnd = Math.max(lastAudioEnd, start + length);
+    }
+    const hasOverflow = lastAudioEnd > video;
+    const outputDuration = extend === true && hasOverflow ? lastAudioEnd : video;
+    return {videoDuration: video, lastAudioEnd, hasOverflow, outputDuration, extension: outputDuration - video, invalidClips};
+  }
   function extension(mime) { return mime.startsWith('video/mp4') ? 'mp4' : 'webm'; }
   function expired(createdAt, now = Date.now()) { return now - createdAt >= TTL_MS; }
   // Crop rectangle in source pixels. Presets are centered; custom uses percentages 0-100.
@@ -670,7 +692,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, audioDurationPlan, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);
