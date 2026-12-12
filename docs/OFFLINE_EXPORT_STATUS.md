@@ -1,51 +1,52 @@
-# Offline audio export: experimental foundation
+# Independent audio in MP4 export
 
-The editor **does not yet use** `web/offline-project-audio.js` or
-`web/offline-audio.js` to export. Current MP4 and WebM editor export still
-captures a live playback graph, so a passing offline test does not establish
-that TalkBack, audio focus, backgrounding, or screen lock is fixed.
+The direct MP4 exporter now attempts sample-clock audio mixing for a limited
+subset of projects. It decodes supported AAC-in-MP4/M4A tracks using WebCodecs,
+reads their MP4 edit lists, maps raw decoded samples to the container timeline,
+resamples when needed, and mixes configured track gain, mute, fades, positioning
+and music auto-fade. Encoding uses the resulting sample clock, not live project
+playback or the Android output audio device. This does not disable TalkBack or
+its announcements. The video picture still uses the existing playback-driven
+renderer, with a check that fails export rather than saving if its clock gets
+significantly out of sync.
 
-The experimental project adapter decodes mono/stereo input to a common sample
-rate and maps kept ranges, basic gains, trims, fades and music auto-fade onto
-sample-clock mixer blocks. It rejects several known unsupported operations
-instead of silently removing them. It is not a complete audit of every project
-setting and must not be wired to the editor as a fallback without one.
+## Scope and fallback
 
-## Blocking issue: container time versus decoded PCM time
+The independent path is currently restricted to direct MP4 output, one kept
+video range (trimming is supported), normal speed, no freezes, no ducking,
+normalization, enhanced audio or noise-reduction effects, and source audio in
+the supported non-fragmented AAC-in-MP4/M4A subset. It supports the optional
+held-picture audio extension for these projects. Unsupported source formats,
+containers, effects, multiple ranges, or limits fall back to the existing live
+recording path, which still has the reported audio-focus risks. The user is
+informed when the live path is used. No setting is intentionally discarded to
+force independent mixing. WebM output still uses live recording.
 
-`OfflineAudioContext.decodeAudioData` can discard a source track's container
-start offset. For example, an MP4 with audio beginning near one second can
-produce decoded PCM containing that audio at sample zero. Treating decoded
-PCM sample zero as the video timeline's zero would move speech nearly one
-second early. `tests/offline-project-audio.browser.cjs` reproduces this with
-an actual offset MP4 and checks that an unverified source is rejected. The
-adapter requires explicit `sourceTimelineAlignmentVerified: true` after a
-caller independently verifies **every** decoded source; it does not perform
-that verification itself. Correct handling must parse and map container edit
-lists, track start timestamps, encoder delay and padding for each supported
-format and browser decoder. The current MP4 demuxer is not a general solution
-for all containers and edit lists.
+Source bytes and decoded PCM are each capped at 192 MiB, but these are estimates
+and post-decode checks, **not** a hard peak-memory bound: decoding/resampling
+can allocate additional buffers before their sizes can be checked. Large
+projects therefore need a streaming implementation and device testing.
 
-## Before integrating
+The MP4 edit-list reader is intentionally narrow: one media edit with an
+optional leading empty edit and unit rate, exactly one audio track, and no
+fragmented MP4. Unsupported edits are rejected. The decoder checks sample
+bounds, AAC codec support, timestamp continuity, decoded-block coverage and
+format before using a source. The underlying general demuxer is not a full
+validator of arbitrary files; further container hardening is still needed.
+`decodeAudioData` itself is not treated as proof of timeline alignment.
 
-- Provide format-specific timestamp mapping and tests with delayed tracks,
-  encoder priming, nonzero and complex edit lists, variable timestamps and
-  both old and new projects; verify MP4 and WebM inputs and outputs. Replace
-  the manually asserted alignment guard with per-source verified mappings.
-- Preserve speed edits, freezes, enhanced original audio, noise processing,
-  ducking, normalization and any other project effects, or explicitly refuse
-  export rather than render a different project. Compare preview and export.
-- Implement bounded streaming decode and encode, video frame rendering, muxing,
-  progress, cancellation, lifecycle recovery and explicit failure handling.
-  Present size checks are conservative estimates before decoding and checks
-  after decoding, **not** a hard peak-memory bound for a malicious or
-  inaccurate-duration input. They cannot prevent the decoder allocating memory
-  before its output can be checked.
-- Repeatedly inspect encoded output; test actual Android devices with TalkBack,
-  audio focus interruptions, backgrounding and screen lock. A foreground
-  service and wake lock do not guarantee WebView execution while hidden.
+## Tests and remaining validation
 
-The browser regression currently decodes synthetic MP4/M4A sources offline,
-constructs a cut/multitrack project, renders it in two different block sizes,
-encodes AAC externally and measures duration, gain, fades and extension. It
-does not test the editor's export integration or physical Android.
+Browser tests export real encoded files through the editor. They repeat
+multitrack gain and fluctuation checks while programmatically suspending the
+output AudioContext and repeatedly requesting progress; test extension OFF and
+ON; and check a source MP4 with a delayed original audio track. Separate tests
+continue exercising the live-capture hold/recovery and failure paths. These are
+synthetic Chromium tests, not actual TalkBack or Android audio focus.
+
+Actual Android devices must still be tested repeatedly with TalkBack, different
+source formats and real user projects, including background and screen lock.
+A foreground service and wake lock do not guarantee WebView execution while
+hidden; currently the picture renderer is playback-driven, so background
+completion is not guaranteed. Do not represent the full reported issue as
+resolved solely on the strength of these tests.

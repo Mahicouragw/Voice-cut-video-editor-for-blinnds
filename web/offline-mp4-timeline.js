@@ -8,7 +8,7 @@
     constructor(message) { super(message); this.name = 'UnsupportedTimeline'; }
   }
   const fail = message => { throw new UnsupportedTimeline(message); };
-  function inspect(input) {
+  function inspect(input, options = {}) {
     const b = input instanceof Uint8Array ? input : input instanceof ArrayBuffer ? new Uint8Array(input) : null;
     if (!b) fail('MP4 bytes are required.');
     const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -58,6 +58,42 @@
       requireBytes(hdlr.start+8,4,hdlr.end);
       if(type(hdlr.start+8)!=='soun') continue;
       const mediaScale=timescale(one(media,'mdhd'),'media');
+      let sampleCount;
+      if (options.requireSampleTable) {
+        const minf=one(media,'minf'), stbl=one(boxes(minf.start,minf.end),'stbl');
+        const table=boxes(stbl.start,stbl.end);
+        if (table.some(x=>x.type==='ctts' || x.type==='stz2')) fail('Unsupported audio sample timing table.');
+        const stsd=one(table,'stsd'), stsz=one(table,'stsz'), stts=one(table,'stts'), stsc=one(table,'stsc');
+        const offsets=table.filter(x=>x.type==='stco' || x.type==='co64');
+        if(offsets.length!==1) fail('Missing or duplicate chunk offsets.');
+        requireBytes(stsd.start,16,stsd.end);
+        if(u32(stsd.start+4,stsd.end)!==1 || type(stsd.start+12)!=='mp4a') fail('Unsupported audio sample descriptions.');
+        const sampleEntrySize=u32(stsd.start+8,stsd.end);
+        if(sampleEntrySize<36 || stsd.start+8+sampleEntrySize!==stsd.end) fail('Invalid audio sample description.');
+        requireBytes(stsz.start,12,stsz.end);
+        const fixedSize=u32(stsz.start+4,stsz.end);sampleCount=u32(stsz.start+8,stsz.end);
+        if(!sampleCount || (!fixedSize && stsz.start+12+sampleCount*4!==stsz.end) || (fixedSize && stsz.start+12!==stsz.end)) fail('Invalid audio sample sizes.');
+        const entries=(box,width)=>{
+          requireBytes(box.start,8,box.end);const count=u32(box.start+4,box.end);
+          if(!count || box.start+8+count*width!==box.end) fail('Invalid audio sample table.');
+          return count;
+        };
+        const timingEntries=entries(stts,8);let timed=0;
+        for(let i=0;i<timingEntries;i++) {
+          const p=stts.start+8+i*8,n=u32(p,stts.end),delta=u32(p+4,stts.end);
+          if(!n || !delta) fail('Invalid audio sample timing.');timed+=n;
+        }
+        if(timed!==sampleCount) fail('Audio sample timing count does not match.');
+        const offsetBox=offsets[0], chunkCount=entries(offsetBox,offsetBox.type==='co64'?8:4);
+        const chunkEntries=entries(stsc,12);let described=0,previous=0;
+        for(let i=0;i<chunkEntries;i++) {
+          const p=stsc.start+8+i*12,first=u32(p,stsc.end),per=u32(p+4,stsc.end),desc=u32(p+8,stsc.end);
+          const next=i+1<chunkEntries?u32(p+12,stsc.end):chunkCount+1;
+          if((i===0 && first!==1) || first<=previous || first>chunkCount || next<=first || next>chunkCount+1 || !per || desc!==1) fail('Unsupported audio chunk mapping.');
+          described+=(next-first)*per;previous=first;
+        }
+        if(!Number.isSafeInteger(described) || described!==sampleCount) fail('Audio chunk count does not match.');
+      }
       const edts=one(children,'edts');
       const elst=one(boxes(edts.start,edts.end),'elst');
       requireBytes(elst.start,8,elst.end);
@@ -79,7 +115,9 @@
       }
       const empty=edits.length===2?edits[0]:null, content=edits[edits.length-1];
       if((empty && empty.mediaTime!==-1) || content.mediaTime<0) fail('Only a leading empty edit followed by media is supported.');
-      tracks.push({movieScale,mediaScale,movieStart:empty?empty.duration:0,mediaStart:content.mediaTime,duration:content.duration});
+      const result={movieScale,mediaScale,movieStart:empty?empty.duration:0,mediaStart:content.mediaTime,duration:content.duration};
+      if(options.requireSampleTable) result.sampleCount=sampleCount;
+      tracks.push(result);
     }
     if(tracks.length!==1) fail('Exactly one audio track with a supported edit list is required.');
     return tracks[0];

@@ -31,3 +31,16 @@ test('rejects truncated boxes, out-of-range blocks and unsafe edit values',()=>{
  assert.throws(()=>timeline.mapBlock({movieScale:1,mediaScale:1,movieStart:0,mediaStart:0,duration:1},48000,-1,10),/Invalid PCM/);
  assert.throws(()=>timeline.sampleWindow({movieScale:1,mediaScale:1,movieStart:Number.MAX_SAFE_INTEGER,mediaStart:0,duration:2},48000),/duration/);
 });
+test('strict decoder preflight verifies audio sample descriptions and table counts',()=>{
+ const full=(name,...body)=>box(name,Buffer.alloc(4),...body);
+ const ints=(...values)=>{const b=Buffer.alloc(values.length*4);values.forEach((v,i)=>b.writeUInt32BE(v,i*4));return b;};
+ function checked({descriptions=1,descriptionIndex=1,samples=2,timed=2,delta=1024,chunks=1,chunkEntries=2,withCtts=false}={}){
+   const entry=box('mp4a',Buffer.alloc(28));
+   const sampleTable=box('stbl',full('stsd',ints(descriptions),entry),full('stsz',ints(50,samples)),full('stts',ints(1,timed,delta)),full('stsc',ints(1,1,chunkEntries,descriptionIndex)),full('stco',ints(chunks,...Array(chunks).fill(40))),...(withCtts?[full('ctts',ints(1,2,0))]:[]));
+   return movie([box('trak',box('mdia',box('mdhd',header(48000)),handler('soun'),box('minf',sampleTable)),editList([[1000,1024]]))]);
+ }
+ assert.equal(timeline.inspect(checked(),{requireSampleTable:true}).sampleCount,2);
+ for(const opts of [{descriptions:2},{descriptionIndex:2},{samples:3},{timed:3},{delta:0},{chunkEntries:1},{withCtts:true}])
+   assert.throws(()=>timeline.inspect(checked(opts),{requireSampleTable:true}),{name:'UnsupportedTimeline'});
+ assert.throws(()=>timeline.inspect(movie([track([[10,0]])]),{requireSampleTable:true}),{name:'UnsupportedTimeline'});
+});

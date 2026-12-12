@@ -318,7 +318,7 @@ test('export cuts never stop the song that runs across them',()=>{
 test('export levels are pushed on a steady clock, not only on frames',()=>{
   const src = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
   assert.equal((src.match(/const audioTick = setInterval\(\(\) => \{ if \(isExporting && !exportCancelled\)/g)||[]).length,2,'both export paths keep ducking and fades fresh');
-  assert.equal((src.match(/clearInterval\(audioTick\)/g)||[]).length,2,'the level clock stops with the export');
+  assert.equal((src.match(/clearInterval\(audioTick\)/g)||[]).length,3,'both export paths and preparation cancellation stop the level clock');
 });
 
 test('2.38 home screen offers merge videos with ordered multi-pick',()=>{
@@ -607,8 +607,8 @@ test('export checks delivery lag on the audio render clock, and waits for post-h
 });
 
 test('export stamps video on the audio render clock while deadlines use visible time', () => {
-  assert.match(page, /const now = audioContext\.currentTime;/);
-  assert.match(page, /clockAudio = audioContext\.currentTime/);
+  assert.match(page, /const now = offlinePlan \? performance\.now\(\) \/ 1000 : audioContext\.currentTime;/);
+  assert.match(page, /clockAudio = offlinePlan \? performance\.now\(\) \/ 1000 : audioContext\.currentTime/);
   assert.match(page, /exportVisibleNow\(\) - armedVisible < budgetMs/);
   assert.match(page, /Sound capture stopped during export/);
 });
@@ -716,7 +716,7 @@ test('native export service and wake lock are requested when available', () => {
   assert.match(main, /exportServiceStop/);
   assert.match(main, /voicecut\/export/);
   assert.match(page, /startExportBackgroundJob\(\);/, 'every export path starts the service');
-  assert.equal((page.match(/stopExportBackgroundJob\(\);/g) || []).length, 2, 'both export paths release it');
+  assert.equal((page.match(/stopExportBackgroundJob\(\);/g) || []).length, 3, 'both export paths and preparation cancellation release it');
 });
 
 test('an export proves its own sound instead of saving a file with holes in it', () => {

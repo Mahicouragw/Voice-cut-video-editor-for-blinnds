@@ -1,7 +1,7 @@
 name: Repeated multitrack audio export
 on:
   pull_request:
-    paths: ['web/**', 'tests/export-multitrack-soak.browser.cjs', '.github/workflows/export-soak.yml']
+    paths: ['index.html', 'web/**', 'tests/export-*.browser.cjs', 'tests/offline-*.test.js', 'tests/offline-*.browser.cjs', '.github/workflows/export-soak.yml']
 permissions:
   contents: read
 jobs:
@@ -205,6 +205,59 @@ jobs:
         run: node tests/offline-project-audio.browser.cjs
       - name: Compare MP4 AAC edit-list mapping to decoded reference
         run: node tests/offline-mp4-timeline.browser.cjs
+  offline-editor-export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Repeat actual editor exports with output audio suspended
+        env:
+          SOAK_OFFLINE: '1'
+          SOAK_SUSPEND: '1'
+          SOAK_STARTUP: '1'
+          SOAK_LEVELS: '1'
+          SOAK_PROGRESS_CONTINUOUS: '1'
+          SOAK_DURATION: '15'
+          SOAK_TRIALS: '2'
+        run: node tests/export-multitrack-soak.browser.cjs
+      - name: Check source offset survives actual exports twice
+        run: node tests/export-offline-offset.browser.cjs
+      - name: Reject a stalled picture and test cancellation during preparation
+        run: node tests/export-offline-safety.browser.cjs
+      - name: Repeat extension off and on with output audio suspended
+        env:
+          EXTENSION_TRIALS: '2'
+          EXTENSION_EXPECT_OFFLINE: '1'
+          EXTENSION_SUSPEND_AUDIO: '1'
+        run: node tests/export-extension.browser.cjs
+  offline-editor-long:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Repeat 127-second independent audio exports with output suspended
+        env:
+          SOAK_OFFLINE: '1'
+          SOAK_SUSPEND: '1'
+          SOAK_LEVELS: '1'
+          SOAK_PROGRESS_CONTINUOUS: '1'
+          SOAK_DURATION: '127'
+          SOAK_TRIALS: '2'
+        run: node tests/export-multitrack-soak.browser.cjs
   audio-extension:
     runs-on: ubuntu-latest
     timeout-minutes: 12

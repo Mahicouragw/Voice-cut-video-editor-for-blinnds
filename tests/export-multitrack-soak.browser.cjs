@@ -14,6 +14,8 @@ const startup = process.env.SOAK_STARTUP === '1';
 const navigate = process.env.SOAK_NAVIGATE === '1';
 const continuous = process.env.SOAK_PROGRESS_CONTINUOUS === '1';
 const levels = process.env.SOAK_LEVELS === '1';
+const offline = process.env.SOAK_OFFLINE === '1';
+const suspend = process.env.SOAK_SUSPEND === '1';
 const delayedMusicMs = Number(process.env.SOAK_DELAYED_MUSIC || 0);
 if (!['mp4','webm'].includes(format)) throw new Error('Unsupported soak format');
 const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
@@ -37,7 +39,10 @@ function frequencyPower(pcm, start, length, hz) {
     for(let run=1;run<=trials;run++){
       const skew=skews[(run-1)%skews.length];
       const page=await browser.newPage({acceptDownloads:true});
+      if(suspend) await page.addInitScript(()=>{const Native=window.AudioContext;window.AudioContext=class extends Native {constructor(...args){super(...args);window.testAudioContext=this;}};});
       await page.goto('http://127.0.0.1:3103');
+      // Existing skew, hold and startup tests target the live recording path.
+      if(!offline) await page.evaluate(()=>{window.VoiceCutOfflineProjectAudio=null;});
       await page.setInputFiles('#fileVideo',video);
       await page.waitForFunction(d=>document.querySelector('#mainVideo').duration > d-2,duration,{timeout:30000});
       for (const [idx,file] of [[1,music1],[2,music2]]) {
@@ -117,6 +122,10 @@ function frequencyPower(pcm, start, length, hz) {
         }
       },{rate:skew,startup,delayedMusicMs,continuous});
       await page.locator('#btnDoExport').click();
+      if(suspend) {
+        await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#mainVideo').currentTime>1,{},{timeout:30000});
+        await page.evaluate(async()=>{await window.testAudioContext.suspend();window.testSuspended=window.testAudioContext.state==='suspended';});
+      }
       if(navigate) {
         await page.waitForFunction(()=>Number(document.querySelector('#exportProgressBar').getAttribute('aria-valuenow'))>=20,{}, {timeout:30000});
         const before=await page.evaluate(()=>document.querySelector('#mainVideo').currentTime);
@@ -133,6 +142,8 @@ function frequencyPower(pcm, start, length, hz) {
       console.log(`trial ${run} skew=${skew} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
       assert.match(result.status,/^Export complete/,`trial ${run} must complete`);
       if(format==='mp4') assert.equal(result.diag?.engine,'direct','must exercise direct MP4 export');
+      if(offline) assert.equal(result.diag?.audioTrack,'offline','must exercise integrated independent audio');
+      if(suspend) assert.equal(await page.evaluate(()=>window.testSuspended),true,'output audio context must be suspended');
       assert.equal(result.waits,0,'a healthy audio clock must not falsely wait');
       if(continuous) assert.ok(result.continuousReads>=10,`must request progress repeatedly through export: ${result.continuousReads}`);
       if(startup) {

@@ -10,6 +10,8 @@ const format=process.env.EXTENSION_FORMAT || 'mp4';
 const trials=Number(process.env.EXTENSION_TRIALS || 2);
 const forceHold=process.env.EXTENSION_HOLD === '1';
 const ducking=process.env.EXTENSION_DUCK === '1';
+const expectOffline=process.env.EXTENSION_EXPECT_OFFLINE === '1';
+const suspendContext=process.env.EXTENSION_SUSPEND_AUDIO === '1';
 const videoSeconds=Number(process.env.EXTENSION_VIDEO_SECONDS || 5);
 assert.ok(Number.isInteger(videoSeconds) && videoSeconds >= 5 && videoSeconds <= 180);
 const formatTime=seconds=>[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
@@ -39,6 +41,10 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
     browser=await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
     for(let run=1;run<=trials;run++) for(const extend of [false,true]) {
       const page=await browser.newPage({acceptDownloads:true});
+      if(suspendContext) await page.addInitScript(()=>{
+        const Original=window.AudioContext;
+        window.AudioContext=class extends Original {constructor(...args){super(...args);window.testAudioContext=this;}};
+      });
       await page.goto('http://127.0.0.1:3105');
       await page.setInputFiles('#fileVideo',vid);
       await page.waitForFunction(seconds=>document.querySelector('#mainVideo').duration>seconds-1,videoSeconds,{timeout:30000});
@@ -98,6 +104,8 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
         assert.equal(await page.locator('#extendVideo').isChecked(),extend,'saved or legacy project option must restore correctly');
       }
       if(forceHold && extend && format==='mp4') await page.evaluate(seconds=>{
+        // This regression specifically exercises the existing worklet hold path.
+        window.VoiceCutOfflineProjectAudio=null;
         const original=window.VoiceCutCore.audioCatchUpAction;
         let tailSeen=0,holdStarted=0,done=false;
         window.extensionHold={entered:false,resumed:false};
@@ -116,10 +124,16 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       },videoSeconds);
       await page.evaluate(()=>{window.extensionReads=0; const timer=setInterval(()=>{const cancel=document.querySelector('#btnCancelExport');if(!cancel.disabled){document.querySelector('#btnReadExportProgress').click();window.extensionReads++;}else if(window.extensionReads)clearInterval(timer);},400);});
       await page.locator('#btnDoExport').click();
+      if(suspendContext) {
+        await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#exportProgressBar').getAttribute('aria-valuenow')!=='0',{},{timeout:30000});
+        await page.evaluate(async()=>{await window.testAudioContext.suspend();window.testSuspended=window.testAudioContext.state==='suspended';});
+      }
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:(videoSeconds+90)*1000});
       const status=await page.locator('#exportStatus').innerText(); assert.match(status,/^Export complete/);
       assert.ok(await page.evaluate(()=>window.extensionReads)>=5,'progress requests must be possible while exporting');
       if(format==='mp4') assert.equal(await page.evaluate(()=>window.VoiceCutDebug?.lastExport?.diag?.engine),'direct');
+      if(expectOffline) assert.equal(await page.evaluate(()=>window.VoiceCutDebug?.lastExport?.diag?.audioTrack),'offline','must use the integrated independent audio mixer');
+      if(suspendContext) assert.equal(await page.evaluate(()=>window.testSuspended),true,'simulate a suspended output audio context');
       if(forceHold && extend && format==='mp4') {
         const hold=await page.evaluate(()=>({state:window.extensionHold,diag:window.VoiceCutDebug?.lastExport?.diag}));
         assert.ok(hold.state.entered && hold.state.resumed && hold.diag.audioHoldCount>=1,'must enter and resume a real export hold in the extended tail');
@@ -133,6 +147,10 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       const pcm=new Float32Array(raw.buffer,raw.byteOffset,raw.length/4);
       const base=power(pcm,videoSeconds-.7,440), music=power(pcm,videoSeconds-.7,660),voice=power(pcm,videoSeconds-.7,880),effect=power(pcm,videoSeconds-.7,1100);
       for(const [name,value] of [['original',base],['music',music],['voice',voice],['effect',effect]]) assert.ok(value>-40,`${name} missing: ${value}dB`);
+      if(suspendContext) {
+        const levels=[]; for(let t=.4;t<videoSeconds-.5;t+=.5) levels.push(power(pcm,t,440));
+        assert.ok(Math.max(...levels)-Math.min(...levels)<2,`original audio fluctuated while the output context was suspended: ${levels}`);
+      }
       assert.ok(Math.abs((effect-base)-20*Math.log10(.5))<2.5,`effect gain was not preserved: ${effect-base}dB`);
       if(extend) {
         assert.ok(power(pcm,videoSeconds+.3,660)>-35,'music must continue into tail');
