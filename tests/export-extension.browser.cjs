@@ -9,11 +9,14 @@ const path = require('node:path');
 const format=process.env.EXTENSION_FORMAT || 'mp4';
 const trials=Number(process.env.EXTENSION_TRIALS || 2);
 const forceHold=process.env.EXTENSION_HOLD === '1';
+const videoSeconds=Number(process.env.EXTENSION_VIDEO_SECONDS || 5);
+assert.ok(Number.isInteger(videoSeconds) && videoSeconds >= 5 && videoSeconds <= 180);
+const formatTime=seconds=>[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
 assert.ok(['mp4','webm'].includes(format));
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'voicecut-extension-'));
 const ff=(...args)=>execFileSync('ffmpeg',['-v','error',...args]);
 const vid=path.join(dir,'picture.mp4');
-ff('-f','lavfi','-i','testsrc2=size=320x180:rate=24:duration=5','-f','lavfi','-i','sine=frequency=440:duration=5','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',vid);
+ff('-f','lavfi','-i',`testsrc2=size=320x180:rate=24:duration=${videoSeconds}`,'-f','lavfi','-i',`sine=frequency=440:duration=${videoSeconds}`,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',vid);
 const paths={};
 for(const [name,hz,seconds] of [['music',660,3],['voice',880,3],['effect',1100,2]]) {
   paths[name]=path.join(dir,name+'.m4a');
@@ -37,7 +40,7 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       const page=await browser.newPage({acceptDownloads:true});
       await page.goto('http://127.0.0.1:3105');
       await page.setInputFiles('#fileVideo',vid);
-      await page.waitForFunction(()=>document.querySelector('#mainVideo').duration>4,{},{timeout:30000});
+      await page.waitForFunction(seconds=>document.querySelector('#mainVideo').duration>seconds-1,videoSeconds,{timeout:30000});
       await page.setInputFiles('#fileAudio',paths.music);
       await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Music Track 1 added'),{},{timeout:30000});
       await page.locator('#tab-export').click();
@@ -46,13 +49,13 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       // when its actual trimmed end is exactly the video endpoint.
       await page.locator('#tab-clips').click();
       await page.locator('#timelineContainer .clip[aria-label*="music."]').press('Enter');
-      await page.locator('#selStartTime').fill('00:00:04'); await page.locator('#selStartTime').press('Tab');
-      await page.locator('#selEndTime').fill('00:00:05'); await page.locator('#selEndTime').press('Tab');
+      await page.locator('#selStartTime').fill(formatTime(videoSeconds-1)); await page.locator('#selStartTime').press('Tab');
+      await page.locator('#selEndTime').fill(formatTime(videoSeconds)); await page.locator('#selEndTime').press('Tab');
       await page.locator('#tab-export').click();
       assert.equal(await page.locator('#extendVideoOption').isVisible(),false,'trimmed end at endpoint must not show option');
       await page.locator('#tab-clips').click();
       await page.locator('#timelineContainer .clip[aria-label*="music."]').press('Enter');
-      await page.locator('#selEndTime').fill('00:00:07'); await page.locator('#selEndTime').press('Tab');
+      await page.locator('#selEndTime').fill(formatTime(videoSeconds+2)); await page.locator('#selEndTime').press('Tab');
       await page.setInputFiles('#fileVoiceover',paths.voice);
       await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Voice-over Track 1 added'),{},{timeout:30000});
       await page.locator('#tab-audio').click(); await page.locator('#subSfx').click();
@@ -60,7 +63,7 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       await chooser.setFiles(paths.effect);
       await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Sound effect Track 1 added'),{},{timeout:30000});
       await page.locator('#tab-clips').click();
-      for(const [name,start] of [['music','00:00:04'],['voice','00:00:03'],['effect','00:00:04']]) {
+      for(const [name,start] of [['music',formatTime(videoSeconds-1)],['voice',formatTime(videoSeconds-2)],['effect',formatTime(videoSeconds-1)]]) {
         await page.locator(`#timelineContainer .clip[aria-label*="${name}."]`).press('Enter');
         assert.match(await page.locator('#selectedClipInfo').innerText(),new RegExp('Track\\. '+name+'\\.'));
         await page.locator('#selStartTime').fill(start); await page.locator('#selStartTime').press('Tab');
@@ -73,14 +76,14 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       assert.equal(await page.locator('#extendVideo').getAttribute('aria-describedby'),'extendVideoHelp');
       await page.locator('#exportFormat').selectOption(format);
       if(extend) await page.locator('#extendVideo').check();
-      assert.match(await page.locator('#exportSummary').innerText(),new RegExp(`Expected export duration: 00:00:0${extend?7:5}`));
-      if(forceHold && extend && format==='mp4') await page.evaluate(()=>{
+      assert.ok((await page.locator('#exportSummary').innerText()).includes('Expected export duration: '+formatTime(videoSeconds+(extend?2:0))));
+      if(forceHold && extend && format==='mp4') await page.evaluate(seconds=>{
         const original=window.VoiceCutCore.audioCatchUpAction;
         let tailSeen=0,holdStarted=0,done=false;
         window.extensionHold={entered:false,resumed:false};
         window.VoiceCutCore.audioCatchUpAction=(deficit,holding,high,low)=>{
           const video=document.querySelector('#mainVideo');
-          if(!done && video.paused && video.currentTime>4.9) {
+          if(!done && video.paused && video.currentTime>seconds-.1) {
             if(!tailSeen)tailSeen=performance.now();
             if(performance.now()-tailSeen>300) {
               if(!holdStarted){holdStarted=performance.now();window.extensionHold.entered=true;}
@@ -90,10 +93,10 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
           }
           return original(deficit,holding,high,low);
         };
-      });
+      },videoSeconds);
       await page.evaluate(()=>{window.extensionReads=0; const timer=setInterval(()=>{const cancel=document.querySelector('#btnCancelExport');if(!cancel.disabled){document.querySelector('#btnReadExportProgress').click();window.extensionReads++;}else if(window.extensionReads)clearInterval(timer);},400);});
       await page.locator('#btnDoExport').click();
-      await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:90000});
+      await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:(videoSeconds+90)*1000});
       const status=await page.locator('#exportStatus').innerText(); assert.match(status,/^Export complete/);
       assert.ok(await page.evaluate(()=>window.extensionReads)>=5,'progress requests must be possible while exporting');
       if(format==='mp4') assert.equal(await page.evaluate(()=>window.VoiceCutDebug?.lastExport?.diag?.engine),'direct');
@@ -104,23 +107,23 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       const download=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
       const file=path.join(dir,`${format}-${extend}-${run}.${format}`);await(await download).saveAs(file);
       const lastPts=track=>{const out=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams',track,'-show_entries','packet=pts_time','-of','json',file],{encoding:'utf8'}));return Number(out.packets.at(-1)?.pts_time);};
-      const v=lastPts('v:0'),a=lastPts('a:0'),expected=extend?7:5;
+      const v=lastPts('v:0'),a=lastPts('a:0'),expected=videoSeconds+(extend?2:0);
       assert.ok(Math.abs(v-expected)<.35 && Math.abs(a-expected)<.35 && Math.abs(v-a)<.3,`track endpoints v=${v}, a=${a}, expected ${expected}`);
-      const raw=execFileSync('ffmpeg',['-v','error','-i',file,'-map','0:a:0','-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:8*1024*1024});
+      const raw=execFileSync('ffmpeg',['-v','error','-i',file,'-map','0:a:0','-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:(videoSeconds+5)*48000*4});
       const pcm=new Float32Array(raw.buffer,raw.byteOffset,raw.length/4);
-      const base=power(pcm,4.3,440), music=power(pcm,4.3,660),voice=power(pcm,4.3,880),effect=power(pcm,4.3,1100);
+      const base=power(pcm,videoSeconds-.7,440), music=power(pcm,videoSeconds-.7,660),voice=power(pcm,videoSeconds-.7,880),effect=power(pcm,videoSeconds-.7,1100);
       for(const [name,value] of [['original',base],['music',music],['voice',voice],['effect',effect]]) assert.ok(value>-40,`${name} missing: ${value}dB`);
       assert.ok(Math.abs((effect-base)-20*Math.log10(.5))<2.5,`effect gain was not preserved: ${effect-base}dB`);
       if(extend) {
-        assert.ok(power(pcm,5.3,660)>-35,'music must continue into tail');
-        assert.ok(power(pcm,5.3,880)>-35,'voice must continue into tail');
-        assert.ok(power(pcm,5.3,1100)>-40,'effect must continue into tail');
-        assert.ok(power(pcm,6.4,660)<power(pcm,5.4,660)-3,'music fade must remain active in the tail');
+        assert.ok(power(pcm,videoSeconds+.3,660)>-35,'music must continue into tail');
+        assert.ok(power(pcm,videoSeconds+.3,880)>-35,'voice must continue into tail');
+        assert.ok(power(pcm,videoSeconds+.3,1100)>-40,'effect must continue into tail');
+        assert.ok(power(pcm,videoSeconds+1.4,660)<power(pcm,videoSeconds+.4,660)-3,'music fade must remain active in the tail');
         if(forceHold && format==='mp4') {
-          const levels=[];for(let time=5.15;time<=5.7;time+=.1)levels.push(power(pcm,time,660));
+          const levels=[];for(let time=videoSeconds+.15;time<=videoSeconds+.7;time+=.1)levels.push(power(pcm,time,660));
           assert.ok(Math.min(...levels)>Math.max(...levels)-12,`tail audio fluctuates during resumed hold: ${levels}`);
         }
-        const before=frame(file,4.3),early=frame(file,5.25),late=frame(file,6.4);
+        const before=frame(file,videoSeconds-.7),early=frame(file,videoSeconds+.25),late=frame(file,videoSeconds+1.4);
         assert.ok(difference(early,late)<3,'extension picture must remain still');
         assert.ok(difference(before,early)>4,'source picture must not be stretched throughout video');
       }
