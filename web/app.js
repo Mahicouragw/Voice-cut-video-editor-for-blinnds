@@ -98,7 +98,10 @@
     $('#navEditor').classList.toggle('hidden', !hasProject());
     $$('#mainNav a').forEach(a => { a.getAttribute('data-route')===name ? a.setAttribute('aria-current','page') : a.removeAttribute('aria-current'); });
     document.querySelector('.header-actions').style.display = name==='editor' ? '' : 'none';
-    if (name !== 'editor') pauseAllAudio();
+    // Navigation is allowed during export, but the editor's media elements
+    // are also the export sources. Disconnecting them here recorded silence
+    // or stalled the export when a user visited Home or Library.
+    if (name !== 'editor' && !isExporting) pauseAllAudio();
     if (name !== 'studio') { try { $('#studioPreviewVideo')?.pause(); $('#studioNarrationAudio')?.pause(); } catch {} }
     if (name === 'library') renderLibrary();
     if (name === 'home') renderHomeRecent();
@@ -206,8 +209,10 @@
   function wireProjectCards(root) {
     root.querySelectorAll('[data-open-project]').forEach(b => b.addEventListener('click', () => openProjectById(b.getAttribute('data-open-project'))));
     root.querySelectorAll('[data-delete-project]').forEach(b => b.addEventListener('click', () => {
+      if (isExporting) { announce('Wait until export finishes before deleting a project.', true); return; }
       const id = b.getAttribute('data-delete-project');
       showConfirm('Delete this project and its saved media from this device?', async () => {
+        if (isExporting) { announce('Wait until export finishes before deleting a project.', true); return; }
         await VoiceCutStorage.remove(id);
         if (project.id === id) resetProjectState();
         renderLibrary(); renderHomeRecent();
@@ -215,6 +220,7 @@
       });
     }));
     root.querySelectorAll('[data-rename-project]').forEach(b => b.addEventListener('click', () => {
+      if (isExporting) { announce('Wait until export finishes before renaming a project.', true); return; }
       const id = b.getAttribute('data-rename-project');
       const card = b.closest('.library-card');
       const input = document.createElement('input');
@@ -222,6 +228,7 @@
       input.value = card.querySelector('strong').textContent;
       const save = document.createElement('button'); save.textContent = 'Save name';
       save.addEventListener('click', async () => {
+        if (isExporting) { announce('Wait until export finishes before renaming a project.', true); return; }
         const name = input.value.trim() || 'Untitled Project';
         await VoiceCutStorage.rename(id, name);
         if (project.id === id) { project.name = name; renderAll(); }
@@ -261,9 +268,11 @@
     wireProjectCards($('#homeRecentList'));
   }
   async function openProjectById(id) {
+    if (isExporting) { announce('Wait until export finishes before opening another project.', true); return; }
     try {
       await saveQueue.catch(() => {});
       const saved = id ? await VoiceCutStorage.get(id) : await VoiceCutStorage.load();
+      if (isExporting) { announce('Wait until export finishes before opening another project.', true); return; }
       if (!saved) { announce('No saved project. Upload a video to begin.'); return; }
       pauseAllAudio();
       currentRequest?.abort(); mediaEpoch++;
@@ -1207,6 +1216,7 @@
     }
   }
   function loadVideoFile(file, onLoaded) {
+    if (isExporting) { announce('Wait until export finishes before changing the video.', true); return; }
     if (!file) return;
     if (file.size > 2 * 1024 * 1024 * 1024) { announce('Use a video under 2 GB. Larger files can exhaust device memory.',true); return; }
     currentRequest?.abort(); mediaEpoch++;
@@ -2244,6 +2254,7 @@
     $('#videoRecordReview').classList.add('hidden');
   }
   async function openVideoRecordDialog() {
+    if (isExporting) { announce('Wait until export finishes before recording video.', true); return; }
     videoRecordRequest++;
     closeVideoRecordStream(); clearVideoRecordPreview();
     $('#btnStartVideoRecording').disabled = false; $('#btnStopVideoRecording').disabled = true;
