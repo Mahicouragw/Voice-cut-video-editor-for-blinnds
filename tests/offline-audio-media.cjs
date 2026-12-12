@@ -39,7 +39,7 @@ try {
   const original=tone(440,4,.12), music=tone(660,3,.12), sfx=tone(880,2,.12);
   const tracks=[
     {channels:[original],sampleRate:rate,start:0,gain:.8},
-    {channels:[music],sampleRate:rate,start:3,gain:.5},
+    {channels:[music],sampleRate:rate,start:3,gain:.5,automation:[{time:0,value:1},{time:1,value:1},{time:2,value:.5},{time:3,value:.5}]},
     {channels:[sfx],sampleRate:rate,start:4,gain:.3}
   ];
   for(const seconds of [4,6]) for(let trial=1;trial<=2;trial++) {
@@ -59,6 +59,8 @@ try {
       assert.ok(power(pcm,4.5,660)>-30,'music tail must remain in AAC file');
       assert.ok(power(pcm,4.5,880)>-35,'sound-effect tail must remain in AAC file');
       assert.ok(power(pcm,4.5,440)<-60,'original audio must not be stretched into the extension');
+      const automationDelta=power(pcm,5.25,660)-power(pcm,4.25,660);
+      assert.ok(Math.abs(automationDelta-20*Math.log10(.5/.75))<1,`automation envelope mismatch: ${automationDelta} dB`);
     }
     console.log(`duration=${seconds}s trial=${trial}: actual=${duration}s relative gain=${relative.toFixed(2)}dB`);
   }

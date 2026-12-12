@@ -39,3 +39,10 @@ test('overlapping fades follow the quieter envelope, matching preview',()=>{
   const p=plan([track([1,1,1,1],{fadeIn:1,fadeOut:1})]);
   near(renderBlock(p,0,4).left,[0,.25,.5,.25]);
 });
+
+test('precomputed automation is sample-accurate and independent of block boundaries',()=>{
+  const p=plan([track([1,1,1,1,1,1,1,1],{gain:.5,automation:[{time:.25,value:1},{time:1.25,value:0}]})]);
+  near(renderBlock(p,0,8).left,[.5,.5,.375,.25,.125,0,0,0]);
+  near(renderBlock(p,3,4).left,[.25,.125,0,0]);
+  assert.throws(()=>plan([track([1],{automation:[{time:1,value:1},{time:1,value:0}]})]),/ordered/);
+});

@@ -36,12 +36,26 @@
       const fadeIn = number(track.fadeIn ?? 0, 'fade in') * rate;
       const fadeOut = number(track.fadeOut ?? 0, 'fade out') * rate;
       const frames = track.channels[0].length - trimStart - trimEnd;
+      // Optional precomputed gain automation is relative to the audible clip
+      // start; values multiply (rather than replace) its configured gain.
+      // A caller must still precompute the correct project ducking envelope.
+      const automation = track.automation == null ? [] : track.automation;
+      if (!Array.isArray(automation)) throw new Error('Invalid gain automation.');
+      let lastPoint = -1;
+      const points = automation.map(point => {
+        if (!point) throw new Error('Invalid gain automation.');
+        const frame = Math.round(number(point.time, 'automation time') * rate);
+        const value = number(point.value, 'automation gain');
+        if (!Number.isSafeInteger(frame) || frame <= lastPoint) throw new Error('Gain automation points must be ordered and distinct.');
+        lastPoint = frame;
+        return {frame, value};
+      });
       // Refuse effects that have not been rendered into the input PCM. It is
       // unsafe to silently omit a user's filter, ducking or time stretch.
       if (track.effectsPending || (track.playbackRate != null && track.playbackRate !== 1)) {
         throw new Error('Track effects or speed must be rendered before mixing.');
       }
-      return {channels: track.channels, start, trimStart, frames, gain, fadeIn, fadeOut, muted: track.muted === true};
+      return {channels: track.channels, start, trimStart, frames, gain, fadeIn, fadeOut, points, muted: track.muted === true};
     });
     return {sampleRate: rate, length, tracks};
   }
@@ -52,12 +66,20 @@
     for (const t of plan.tracks) {
       if (t.muted || !t.frames || !t.gain) continue;
       const begin = Math.max(firstFrame, t.start), end = Math.min(firstFrame + count, t.start + t.frames);
+      let pointIndex = 0;
+      while (pointIndex + 1 < t.points.length && t.points[pointIndex + 1].frame <= begin - t.start) pointIndex++;
       for (let frame = begin; frame < end; frame++) {
         const pos = frame - t.start;
         let fade = 1;
         if (t.fadeIn > 0) fade = Math.min(fade, pos / t.fadeIn);
         if (t.fadeOut > 0) fade = Math.min(fade, (t.frames - pos) / t.fadeOut);
-        const gain = t.gain * fade;
+        let automationGain = 1;
+        if (t.points.length) {
+          while (pointIndex + 1 < t.points.length && t.points[pointIndex + 1].frame <= pos) pointIndex++;
+          const a = t.points[pointIndex], b = t.points[pointIndex + 1];
+          automationGain = b && pos > a.frame ? a.value + (b.value - a.value) * (pos - a.frame) / (b.frame - a.frame) : a.value;
+        }
+        const gain = t.gain * fade * automationGain;
         const source = t.trimStart + pos, dest = frame - firstFrame;
         left[dest] += t.channels[0][source] * gain;
         right[dest] += t.channels[t.channels.length - 1][source] * gain;
