@@ -2706,9 +2706,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#btnCancelExport').disabled = false;
     $('#exportProgressContainer').classList.remove('hidden');
     $('#exportProgressContainer').removeAttribute('aria-hidden');
-    $('#exportStatus').textContent = 'Exporting. You can switch apps; a notification tells you when it is finished.';
+    $('#exportStatus').textContent = 'Exporting. Background continuation depends on your device; keep the app open if possible.';
     setExportProgressText(0);
-    announce('Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('direct')) + ' You can switch apps; a notification tells you when it is finished.');
+    announce('Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('direct')) + ' Background continuation depends on your device; keep the app open if possible.');
     await ensureAudioContext().resume();
     // Sound is taken by an audio-thread tap, not by a realtime media stream
     // read on the main thread: a throttled page cannot drop it (see
@@ -3406,9 +3406,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       $('#btnCancelExport').disabled = false;
       $('#exportProgressContainer').classList.remove('hidden');
       $('#exportProgressContainer').removeAttribute('aria-hidden');
-      $('#exportStatus').textContent = 'Exporting. You can switch apps; a notification tells you when it is finished.';
+      $('#exportStatus').textContent = 'Exporting. Background continuation depends on your device; keep the app open if possible.';
       setExportProgressText(0);
-      announce(audioOnly ? 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' This file has sound but no picture, so a still background is used. You can switch apps; a notification tells you when it is finished.' : 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' You can switch apps; a notification tells you when it is finished.');
+      announce(audioOnly ? 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' This file has sound but no picture, so a still background is used. Background continuation depends on your device; keep the app open if possible.' : 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' Background continuation depends on your device; keep the app open if possible.');
       await ensureAudioContext().resume();
       const dest = audioContext.createMediaStreamDestination();
       const gain = wireExportAudio(dest);
@@ -4628,15 +4628,25 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   function exportServiceCall(name){
     try{
       if(window.flutter_inappwebview&&window.flutter_inappwebview.callHandler){
+        // The bridge's existence is not proof that Android started the
+        // service: the native handler returns false on a denied start.
         const pending=window.flutter_inappwebview.callHandler(name);
-        if(pending&&pending.catch)pending.catch(()=>{});
-        return true;
+        return Promise.resolve(pending).then(value=>value === true,()=>false);
       }
     }catch(e){console.warn('Export background service call failed:',e);}
-    return false;
+    return Promise.resolve(false);
   }
-  function startExportBackgroundJob(){return exportServiceCall('exportServiceStart');}
-  function stopExportBackgroundJob(){return exportServiceCall('exportServiceStop');}
+  let exportServiceTicket = 0;
+  function startExportBackgroundJob(){
+    const ticket=++exportServiceTicket;
+    const started=exportServiceCall('exportServiceStart');
+    started.then(ok=>{
+      if(ticket!==exportServiceTicket || !isExporting || exportCancelled || ok) return;
+      announce('Background export service is unavailable. Keep this app open until export finishes.', true);
+    });
+    return started;
+  }
+  function stopExportBackgroundJob(){exportServiceTicket++; return exportServiceCall('exportServiceStop');}
   // Lifecycle counts make a bug report say whether the export spent time away
   // from the screen, which is the first thing that matters when sound misbehaves.
   function noteExportLifecycle(){
