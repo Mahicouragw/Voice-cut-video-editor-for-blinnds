@@ -77,6 +77,19 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       await page.locator('#exportFormat').selectOption(format);
       if(extend) await page.locator('#extendVideo').check();
       assert.ok((await page.locator('#exportSummary').innerText()).includes('Expected export duration: '+formatTime(videoSeconds+(extend?2:0))));
+      if(run===1) {
+        // Exercise a reopened saved project; for the OFF case also emulate an
+        // older snapshot which predates this new property.
+        await page.locator('#btnSaveProject').click();
+        await page.waitForFunction(()=>document.querySelector('#statusText').textContent==='Project saved.',{},{timeout:30000});
+        if(!extend) await page.evaluate(async()=>{const saved=await VoiceCutStorage.load();delete saved.extendVideo;await VoiceCutStorage.save(saved);});
+        await page.goto('http://127.0.0.1:3105/#/library');
+        await page.locator('#libraryList [data-open-project]').first().click({timeout:30000});
+        await page.locator('#editorScreen:not(.hidden)').waitFor();
+        await page.waitForFunction(seconds=>document.querySelector('#mainVideo').duration>seconds-1,videoSeconds,{timeout:30000});
+        await page.locator('#tab-export').click();
+        assert.equal(await page.locator('#extendVideo').isChecked(),extend,'saved or legacy project option must restore correctly');
+      }
       if(forceHold && extend && format==='mp4') await page.evaluate(seconds=>{
         const original=window.VoiceCutCore.audioCatchUpAction;
         let tailSeen=0,holdStarted=0,done=false;
