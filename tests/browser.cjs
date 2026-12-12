@@ -752,8 +752,21 @@ const path = require('node:path');
   await page.waitForFunction(()=>document.querySelector('#videoPlaceholder p').textContent.includes('Audio file loaded'),{},{timeout:30000});
   await showPanel('export');
   await page.locator('#exportFormat').selectOption('webm');
+  // Another legitimate status (for example, the background-service warning)
+  // can replace this announcement before Playwright gets to poll it. Record
+  // every write, not just the text that happens to remain in the live region.
+  await page.evaluate(() => {
+    const status = document.querySelector('#statusText');
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+    window.audioOnlyAnnouncements = [];
+    Object.defineProperty(status, 'textContent', {
+      configurable: true,
+      get() { return descriptor.get.call(this); },
+      set(value) { window.audioOnlyAnnouncements.push(String(value)); descriptor.set.call(this, value); },
+    });
+  });
   await page.locator('#btnDoExport').click();
-  await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('still background'),{},{timeout:30000});
+  await page.waitForFunction(()=>window.audioOnlyAnnouncements.some(text=>text.includes('still background')),{},{timeout:30000});
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   {
     const downloadPromise=page.waitForEvent('download');await showPanel('export');await page.locator('#btnDownloadExported').click();const download=await downloadPromise;

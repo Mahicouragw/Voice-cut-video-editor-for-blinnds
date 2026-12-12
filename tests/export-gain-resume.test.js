@@ -23,7 +23,7 @@ function makeSyncHarness() {
     project:{playbackSpeed:1,trimStart:0,trimEnd:10,duration:10,originalAudio:{muted:true,volume:100,fadeIn:0,fadeOut:0},clips:[clip],ducking:{enabled:false,silenceWait:0},musicAutoFade:{}},
     video, audioNodes:new Map([['music',node]]), audioContext:{currentTime:1},
     VoiceCutCore:{speedAt:()=>1,autoMusicFadeGain:()=>1},
-    isExporting:true,previewCutHold:false,exportCutHold:false,exportAudioPrime:null,
+    isExporting:true,previewCutHold:false,exportCutHold:false,exportAudioPrime:null,exportTail:null,exportMusicEnd:null,
     voiceCurve:null,duckExportHotSince:0,duckExportSpokeUntil:0,duckSmHotSince:0,duckSmSpokeUntil:0,duckSilenceStart:null,
     performance:{now:()=>1000}, keptPositionNow:()=>({pos:1,total:10}), clipWindowOffset:()=>1,
     keptClipAudioTime:()=>1, shouldClipPlayNow:()=>!video.paused,
@@ -43,4 +43,22 @@ test('an export pause fades music out and restores its configured gain on resume
   sandbox.sync(true);
   assert.equal(audio.paused,false,'music resumes');
   assert.equal(writes.at(-1),0.2,'the 20 percent music gain is restored');
+});
+
+test('ducking releases after voice ends during the held video tail', () => {
+  const {sandbox,node,audio,video,writes} = makeSyncHarness();
+  video.currentTime=10; video.paused=true;
+  const music=sandbox.project.clips[0]; music.duration=14; music.volume=100;
+  sandbox.exportTail={start:10,position:10,playing:true};
+  sandbox.project.ducking={enabled:true,level:70,silenceWait:0};
+  sandbox.VoiceCutCore.duckedGain=(volume,level,active)=>volume/100*(active ? (1-level/100) : 1);
+  sandbox.clipWindowOffset=clip=>sandbox.exportTail.position-clip.startTime;
+  const voice={id:'voice',type:'voiceover',duration:.25,trimStart:0,trimEnd:0,startTime:10,volume:100,muted:false,fadeIn:0,fadeOut:0};
+  sandbox.project.clips.push(voice);
+  sandbox.audioNodes.set('voice',{element:{paused:true,currentTime:0,playbackRate:1},gain:{gain:{cancelScheduledValues(){},setTargetAtTime(){}}}});
+  sandbox.sync(true);
+  sandbox.exportTail.position=10.2; sandbox.sync(true);
+  assert.ok(writes.at(-1)<.5,'voice ducks the music');
+  sandbox.exportTail.position=10.8; sandbox.sync(true);
+  assert.equal(writes.at(-1),1,'music returns to configured gain after voice and hangover');
 });

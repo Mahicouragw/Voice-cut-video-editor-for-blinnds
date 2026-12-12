@@ -1,0 +1,43 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const core=require('../web/core');
+const mixer=require('../web/offline-audio');
+const {prepareProject}=require('../web/offline-project-audio');
+const rate=4;
+function file(name){return {name,size:4,arrayBuffer:async()=>new ArrayBuffer(4)};}
+function decoded(values){const pcm=Float32Array.from(values);return {length:pcm.length,sampleRate:rate,numberOfChannels:1,getChannelData:()=>pcm};}
+const inputs={video:decoded([1,1,1,1,9,9,9,9,1,1,1,1]),music:decoded([2,2,2,2,2,2,2,2]),voice:decoded([3,3,3,3])};
+const decode=async f=>inputs[f.name];
+function project(extra={}){return {videoFile:file('video'),duration:3,trimStart:0,trimEnd:3,segments:[{start:0,end:1},{start:2,end:3}],speedRanges:[],freezes:[],playbackSpeed:1,originalAudio:{volume:100,muted:false,fadeIn:2,fadeOut:0,noiseReduction:'off'},ducking:{enabled:false},clips:[{type:'music',file:file('music'),duration:2,trimStart:.5,trimEnd:.5,startTime:1.5,volume:50,muted:false,fadeIn:0,fadeOut:0,noiseReduction:'off'},{type:'voiceover',file:file('voice'),duration:1,trimStart:0,trimEnd:0,startTime:2.5,volume:100,muted:false,fadeIn:0,fadeOut:0,noiseReduction:'off'}],...extra};}
+const opts={core,mixer,decode,sampleRate:rate,hasOriginalAudio:true,sourceTimelineAlignmentVerified:true};
+const near=(actual,expected)=>{assert.equal(actual.length,expected.length);actual.forEach((x,i)=>assert.ok(Math.abs(x-expected[i])<1e-6,`${i}: ${x} != ${expected[i]}`));};
+test('maps original cuts, global fades and trimmed overlays to kept samples',async()=>{
+  const {plan,videoDuration,durationPlan}=await prepareProject(project(),opts);
+  assert.equal(videoDuration,2);assert.equal(durationPlan.hasOverflow,true);assert.equal(plan.length,8);
+  near(mixer.renderBlock(plan,0,8).left,[0,.125,.25,.375,.5,.625,1.75,1.875]);
+});
+test('extension retains later overlay audio and leaves the original clipped at its endpoint',async()=>{
+  const {plan,durationPlan}=await prepareProject(project({extendVideo:true}),opts);
+  assert.equal(durationPlan.outputDuration,3.5);assert.equal(plan.length,14);
+  near(mixer.renderBlock(plan,8,6).left,[1,1,3,3,3,3]);
+});
+test('music auto-fade uses the extended output endpoint, not the old picture end',async()=>{
+  const p=project({extendVideo:true,musicAutoFade:{enabled:true,duration:2}});
+  const {plan}=await prepareProject(p,opts);
+  near(mixer.renderBlock(plan,6,4).left,[1.75,1.75,.75,.625]);
+});
+test('unsupported processing is refused before files are decoded',async()=>{
+  for(const settings of [{ducking:{enabled:true}},{speedRanges:[{start:0,end:1,rate:2}]},{freezes:[{at:1,hold:2}]},{playbackSpeed:2},{exportNormalize:true},{originalAudio:{noiseReduction:'medium'}},{clips:[{type:'music',noiseReduction:'medium'}]}]) {
+    await assert.rejects(prepareProject(project(settings),{...opts,decode:()=>{throw Error('must not decode');}}),{name:'UnsupportedProject'});
+  }
+});
+test('cancellation, reconnect, channel and memory failures never produce a mix',async()=>{
+  await assert.rejects(prepareProject(project(),{...opts,isCancelled:()=>true}),e=>e.cancelled===true);
+  await assert.rejects(prepareProject(project({videoFile:null}),opts),/reconnected/);
+  await assert.rejects(prepareProject(project(),{...opts,maxDecodedBytes:8}),/memory limit/);
+  await assert.rejects(prepareProject(project(),{...opts,decode:async()=>({length:12,sampleRate:4,numberOfChannels:3,getChannelData(){}})}),/channel layout/);
+});
+
+test('refuses sources whose decoded timestamps were not independently verified',async()=>{
+  await assert.rejects(prepareProject(project(),{...opts,sourceTimelineAlignmentVerified:false}),/timeline alignment/);
+});

@@ -1,0 +1,46 @@
+// Integrated exporter safety: cancellation cannot revive a stale preparation,
+// and a stopped picture must not produce an apparently successful file.
+const {chromium}=require('playwright');
+const {spawn,execFileSync}=require('node:child_process');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'voicecut-offline-safety-'));
+const video=path.join(dir,'video.mp4');
+execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=24:duration=5','-f','lavfi','-i','sine=frequency=440:duration=5','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',video]);
+(async()=>{
+ const server=spawn(process.execPath,['scripts/serve.js'],{env:{...process.env,PORT:'3110'},stdio:['ignore','pipe','inherit']});let browser;
+ try{
+  await new Promise((resolve,reject)=>{server.stdout.on('data',d=>{if(d.toString().includes('preview on port'))resolve();});server.on('error',reject);server.on('exit',c=>reject(Error('server exit '+c)));});
+  browser=await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
+  for(const mode of ['cancel-restart','stalled-picture']) {
+   const page=await browser.newPage({acceptDownloads:true});await page.goto('http://127.0.0.1:3110');
+   await page.setInputFiles('#fileVideo',video);await page.waitForFunction(()=>document.querySelector('#mainVideo').duration>4,{},{timeout:30000});
+   await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption('mp4');
+   if(mode==='cancel-restart') await page.evaluate(()=>{
+    const real=window.VoiceCutOfflineMp4Decoder.decode;let first=true;
+    window.VoiceCutOfflineMp4Decoder.decode=async(...args)=>{
+      if(first){first=false;window.testDecoderStarted=true;await new Promise(resolve=>window.releaseOldPreparation=resolve);}
+      return real(...args);
+    };
+   });
+   await page.locator('#btnDoExport').click();
+   if(mode==='cancel-restart') {
+    await page.waitForFunction(()=>window.testDecoderStarted,{},{timeout:10000});
+    await page.locator('#btnCancelExport').click();assert.match(await page.locator('#exportStatus').innerText(),/^Export cancelled/);
+    await page.locator('#btnDoExport').click();await page.evaluate(()=>window.releaseOldPreparation());
+    await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:60000});
+    const state=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,diag:window.VoiceCutDebug?.lastExport?.diag}));
+    assert.match(state.status,/^Export complete/);assert.equal(state.diag.audioTrack,'offline');
+    const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();const out=path.join(dir,'restarted.mp4');await(await pending).saveAs(out);
+    const duration=Number(execFileSync('ffprobe',['-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',out],{encoding:'utf8'}));
+    assert.ok(Math.abs(duration-5)<.3,`restarted export duration ${duration}`);
+   }else{
+    await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#mainVideo').currentTime>1,{},{timeout:30000});
+    await page.evaluate(()=>document.querySelector('#mainVideo').pause());
+    await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export failed'),{},{timeout:8000});
+    assert.match(await page.locator('#exportStatus').innerText(),/picture stopped or lost sync/i);
+    assert.equal(await page.locator('#btnDownloadExported').isVisible(),false,'no damaged file may be offered');
+   }
+   console.log(`offline editor safety ${mode}: passed`);await page.close();
+  }
+ }finally{if(browser)await browser.close();server.kill();fs.rmSync(dir,{recursive:true,force:true});}
+})().catch(e=>{console.error(e);process.exitCode=1;});

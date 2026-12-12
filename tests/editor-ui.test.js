@@ -265,7 +265,7 @@ test('ducking detector is hysteresis plus a smoother that never uses wall clock 
   assert.match(page, /if \(nowMs - hotSince >= 150\) spokeUntil = nowMs \+ 400;/);
   // Export ducks on media time, so a busy phone or a reading screen reader
   // cannot shift the dips and make the exported sound fluctuate.
-  assert.match(page, /const nowMs = forExport \? currentTime \* 1000 : performance\.now\(\);/);
+  assert.match(page, /const nowMs = forExport \? duckTime \* 1000 : performance\.now\(\);/);
   assert.match(page, /if \(rawVoice\) \{\n      if \(!hotSince\) hotSince = nowMs;/);
 });
 
@@ -318,7 +318,7 @@ test('export cuts never stop the song that runs across them',()=>{
 test('export levels are pushed on a steady clock, not only on frames',()=>{
   const src = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
   assert.equal((src.match(/const audioTick = setInterval\(\(\) => \{ if \(isExporting && !exportCancelled\)/g)||[]).length,2,'both export paths keep ducking and fades fresh');
-  assert.equal((src.match(/clearInterval\(audioTick\)/g)||[]).length,2,'the level clock stops with the export');
+  assert.equal((src.match(/clearInterval\(audioTick\)/g)||[]).length,3,'both export paths and preparation cancellation stop the level clock');
 });
 
 test('2.38 home screen offers merge videos with ordered multi-pick',()=>{
@@ -483,7 +483,8 @@ test('completion notifications are on by default and asked for when an export st
   assert.match(page, /userPrefs\(\)\.notifications!==false/);
   assert.match(page, /function ensureExportNotifications/);
   assert.match(page, /ensureExportNotifications\(\);/);
-  assert.match(page, /a notification tells you when it is finished/);
+  assert.match(page, /Background continuation depends on your device/);
+  assert.match(page, /Background export service is unavailable/);
 });
 
 test('an export keeps running when the app goes to the background', () => {
@@ -606,8 +607,8 @@ test('export checks delivery lag on the audio render clock, and waits for post-h
 });
 
 test('export stamps video on the audio render clock while deadlines use visible time', () => {
-  assert.match(page, /const now = audioContext\.currentTime;/);
-  assert.match(page, /clockAudio = audioContext\.currentTime/);
+  assert.match(page, /const now = offlinePlan \? performance\.now\(\) \/ 1000 : audioContext\.currentTime;/);
+  assert.match(page, /clockAudio = offlinePlan \? performance\.now\(\) \/ 1000 : audioContext\.currentTime/);
   assert.match(page, /exportVisibleNow\(\) - armedVisible < budgetMs/);
   assert.match(page, /Sound capture stopped during export/);
 });
@@ -692,10 +693,9 @@ test('export duration is verified against the measured file length', () => {
   assert.equal(core.exportLooksShort(1, 5), true, 'a tiny expected length needs near-exact match');
 });
 
-test('a native foreground service keeps the export alive while another app is open', () => {
-  // A JavaScript timer is not a guarantee: Android may freeze a hidden
-  // WebView. The export therefore holds a mediaProcessing foreground service
-  // and a partial wake lock for as long as it runs.
+test('native export service and wake lock are requested when available', () => {
+  // This checks the requested mechanisms only. A service and wake lock do not
+  // prove that a particular Android device keeps a hidden WebView running.
   const manifest = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/AndroidManifest.xml'), 'utf8');
   const service = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/ExportService.kt'), 'utf8');
   const activity = fs.readFileSync(path.join(root, 'flutter_app/android/app/src/main/kotlin/com/mahicouragw/voicecut_studio/MainActivity.kt'), 'utf8');
@@ -716,7 +716,7 @@ test('a native foreground service keeps the export alive while another app is op
   assert.match(main, /exportServiceStop/);
   assert.match(main, /voicecut\/export/);
   assert.match(page, /startExportBackgroundJob\(\);/, 'every export path starts the service');
-  assert.equal((page.match(/stopExportBackgroundJob\(\);/g) || []).length, 2, 'both export paths release it');
+  assert.equal((page.match(/stopExportBackgroundJob\(\);/g) || []).length, 3, 'both export paths and preparation cancellation release it');
 });
 
 test('an export proves its own sound instead of saving a file with holes in it', () => {

@@ -62,8 +62,20 @@ jobs:
               echo "::error title=$(basename "$log")::${log_output}"
             fi
           done
-      - working-directory: flutter_app
-        run: flutter build apk --debug
+      - name: Build debug APK
+        working-directory: flutter_app
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter build apk --debug 2>&1 | tee /tmp/voicecut-flutter-build.log
+      - name: Summarize Android build failure
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f /tmp/voicecut-flutter-build.log ]; then
+            log_output="$(tail -n 80 /tmp/voicecut-flutter-build.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+            echo "::error title=Android build output::${log_output}"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: voicecut-debug-apk-NOT-FOR-PLAY-STORE

@@ -72,6 +72,7 @@ const assert = require('node:assert/strict');
         if (mode === 'forced') assert.ok(state.test.entered && state.test.resumed, 'forced audio wait must actually be entered and resumed');
         if (mode === 'delayed') assert.ok(state.delayed.started && state.delayed.delivered > 1, 'actual worklet blocks must be delayed and delivered');
         assert.equal(state.diag?.engine, 'direct', 'the test must exercise the direct MP4 path');
+        assert.equal(state.diag?.audioTrack, 'worklet', 'unsupported WAV input must retain the live-capture path');
         assert.ok(state.diag.audioHoldCount >= 1, 'direct exporter must register a hold');
       }
       const pending = page.waitForEvent('download');
