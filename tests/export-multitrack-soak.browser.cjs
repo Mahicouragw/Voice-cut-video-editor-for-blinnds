@@ -11,6 +11,7 @@ const trials = Number(process.env.SOAK_TRIALS || 3);
 const format = process.env.SOAK_FORMAT || 'mp4';
 const moving = process.env.SOAK_MOVING === '1';
 const startup = process.env.SOAK_STARTUP === '1';
+const navigate = process.env.SOAK_NAVIGATE === '1';
 const delayedMusicMs = Number(process.env.SOAK_DELAYED_MUSIC || 0);
 if (!['mp4','webm'].includes(format)) throw new Error('Unsupported soak format');
 const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
@@ -96,6 +97,17 @@ function frequencyPower(pcm, start, length, hz) {
         }
       },{rate:skew,startup,delayedMusicMs});
       await page.locator('#btnDoExport').click();
+      if(navigate) {
+        await page.waitForFunction(()=>Number(document.querySelector('#exportProgressBar').getAttribute('aria-valuenow'))>=20,{}, {timeout:30000});
+        const before=await page.evaluate(()=>document.querySelector('#mainVideo').currentTime);
+        // Real in-app navigation, not a synthetic visibility event. Returning
+        // must leave the actual capture graph and all three tracks intact.
+        await page.evaluate(()=>{location.hash='#/home';});
+        await page.waitForFunction(()=>!document.querySelector('#homeScreen').classList.contains('hidden'),{}, {timeout:5000});
+        await page.waitForFunction(t=>!document.querySelector('#mainVideo').paused&&document.querySelector('#mainVideo').currentTime>t+0.5,before,{timeout:8000});
+        await page.evaluate(()=>{location.hash='#/editor';});
+        await page.waitForFunction(()=>!document.querySelector('#editorScreen').classList.contains('hidden'),{}, {timeout:5000});
+      }
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:(duration+90)*1000});
       const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent, waits:window.waitingMessages, diag:window.VoiceCutDebug?.lastExport?.diag, reads:window.progressReads, stressTicks:window.stressTicks}));
       console.log(`trial ${run} skew=${skew} status=${result.status} waits=${result.waits} diagnostics=${JSON.stringify(result.diag)}`);
