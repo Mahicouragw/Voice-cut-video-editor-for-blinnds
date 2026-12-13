@@ -30,9 +30,11 @@ function power(pcm,time,hz){const start=Math.round(time*48000),n=12000,w=2*Math.
       await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Music Track 1 added'),{},{timeout:30000});
       await page.locator('#tab-clips').click();await page.locator('#timelineContainer .clip[aria-label*="music."]').press('Enter');
       await page.locator('#selStartTime').fill('00:00:02');await page.locator('#selStartTime').press('Tab');
-      await page.locator('#tab-export').click();assert.equal(await page.locator('#extendVideoOption').isVisible(),true);
+      assert.equal(await page.locator('#selectedTrackOptions [data-track-option="extend"]').isVisible(),true);
+      await page.locator('#tab-export').click();
       assert.match(await page.locator('#exportSummary').innerText(),/Expected export duration: 00:00:04/);
-      await page.locator('#extendVideo').check();await page.locator('#exportFormat').selectOption(format);
+      await page.locator('#tab-clips').click();await page.locator('#selectedTrackOptions [data-track-option="extend"]').check();
+      await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption(format);
       assert.match(await page.locator('#exportSummary').innerText(),/Expected export duration: 00:00:06/);
       await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:90000});

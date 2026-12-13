@@ -1,7 +1,7 @@
 name: Repeated multitrack audio export
 on:
   pull_request:
-    paths: ['index.html', 'web/**', 'tests/export-*.browser.cjs', 'tests/offline-*.test.js', 'tests/offline-*.browser.cjs', '.github/workflows/export-soak.yml']
+    paths: ['index.html', 'web/**', 'tests/export-*.browser.cjs', 'tests/track-*.browser.cjs', 'tests/replace-*.browser.cjs', 'tests/track-*.test.js', 'tests/offline-*.test.js', 'tests/offline-*.browser.cjs', '.github/workflows/export-soak.yml']
 permissions:
   contents: read
 jobs:
@@ -345,3 +345,22 @@ jobs:
             log_output="$(tail -n 60 /tmp/extension-long.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
             echo "::error title=Long audio extension media test::${log_output}"
           fi
+  individual-track-options:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Per-track extension, targeted silence and audio replacement
+        run: |
+          EXTENSION_TRIALS=1 EXTENSION_INDEPENDENT=1 EXTENSION_EXPECT_OFFLINE=1 node tests/export-extension.browser.cjs
+          EXTENSION_TRIALS=1 EXTENSION_INDEPENDENT=1 EXTENSION_FORMAT=webm node tests/export-extension.browser.cjs
+          node tests/track-replacement.browser.cjs
+          node tests/replace-audio.browser.cjs
+          node tests/export-preview-gain.browser.cjs

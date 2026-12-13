@@ -57,7 +57,7 @@
     const videoFrames = windows.reduce((n,r)=>n+r.last-r.first,0);
     if (!Number.isSafeInteger(videoFrames) || videoFrames <= 0) unsupported('Invalid retained duration.');
     const videoDuration = videoFrames / rate;
-    const durationPlan = core.audioDurationPlan(videoDuration, project.clips, project.extendVideo === true);
+    const durationPlan = core.individualAudioDurationPlan(videoDuration, project.clips.filter(c=>!c.isEnhancedOriginal), project.extendVideo === true);
     if (durationPlan.invalidClips) unsupported('An audio clip has invalid timing.');
     let usedInput=0, usedPcm=0;
     async function read(file, label, declaredDuration) {
@@ -92,7 +92,8 @@
         // samples are added; natural absence remains absent in the mix.
         const from=Math.min(w.first,audio.length),to=Math.min(w.last,audio.length), count=to-from;
         if (count>0) tracks.push({channels:audio.channels,sampleRate:rate,start:cursor/rate,trimStart:from/rate,trimEnd:(audio.length-to)/rate,
-          gain:Math.min(1,Math.max(0,finite(original.volume,100)/100)),fadeIn:finite(original.fadeIn),fadeOut:finite(original.fadeOut),fadeOffset:cursor/rate,fadeLength:videoDuration});
+          gain:Math.min(1,Math.max(0,finite(original.volume,100)/100)),fadeIn:finite(original.fadeIn),fadeOut:finite(original.fadeOut),fadeOffset:cursor/rate,fadeLength:videoDuration,
+          silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)});
         cursor += w.last-w.first;
       }
     }
@@ -108,10 +109,12 @@
       const cutEnd=Math.min(audio.length,declaredEnd), frames=cutEnd-cutStart;
       if (!frames) continue;
       const auto=project.musicAutoFade;
+      const stopAt=core.clipExtendsVideo(clip,project.extendVideo === true) ? durationPlan.outputDuration : videoDuration;
       const automation=clip.type==='music' && auto?.enabled === true
-        ? automationForMusic(start/rate,frames/rate,durationPlan.outputDuration,finite(auto.duration),rate) : [];
+        ? automationForMusic(start/rate,frames/rate,stopAt,finite(auto.duration),rate) : [];
       tracks.push({channels:audio.channels,sampleRate:rate,start:start/rate,trimStart:cutStart/rate,trimEnd:(audio.length-cutEnd)/rate,
-        gain:Math.max(0,finite(clip.volume,100)/100),fadeIn:finite(clip.fadeIn),fadeOut:finite(clip.fadeOut),automation});
+        gain:Math.max(0,finite(clip.volume,100)/100),fadeIn:finite(clip.fadeIn),fadeOut:finite(clip.fadeOut),automation,stopAt,
+        silenceIntervals:core.replacementIntervals(project.clips,clip.id,videoDuration,project.extendVideo === true)});
     }
     checkCancelled(options.isCancelled);
     return {plan:mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks}),videoDuration,durationPlan,usedInputBytes:usedInput,usedPcmBytes:usedPcm};

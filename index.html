@@ -1066,7 +1066,7 @@
 
     <div id="section-sfx" class="card hidden" role="region" aria-labelledby="sfxHeading">
       <h2 id="sfxHeading">SOUND EFFECTS</h2>
-      <p id="sfxHelp" style="color:var(--text2)">Sound effects play over the music. They never stop it.</p>
+      <p id="sfxHelp" style="color:var(--text2)">Sound effects mix over other audio unless you choose tracks to silence during an effect.</p>
       <div id="sfxTracksList" class="timeline" role="list" aria-label="Sound effects list"></div>
       <div class="flex gap-8 wrap mt-16">
         <button id="btnAddSfx" aria-label="Add sound effect, button. Opens your device audio files">+ Add Sound Effect</button>
@@ -1329,9 +1329,10 @@
         <!-- Tracks injected by JS -->
       </div>
 
-      <div id="selectedClipPanel" class="card hidden mt-16" role="region" aria-labelledby="selectedClipHeading" aria-live="polite">
+      <div id="selectedClipPanel" class="card hidden mt-16" role="region" aria-labelledby="selectedClipHeading" aria-live="polite" tabindex="-1">
         <h3 id="selectedClipHeading">Selected Clip Controls</h3>
         <div id="selectedClipInfo" style="font-family:ui-monospace, monospace; font-size:14px; color:var(--text2); margin-bottom:12px;"></div>
+        <div id="selectedTrackOptions"></div>
 
         <div class="controls-grid">
           <button id="selPlay" aria-label="Play selected clip, button">Play</button>
@@ -1345,6 +1346,7 @@
           <button id="selMute" aria-label="Mute selected clip, button" aria-pressed="false">Mute</button>
           <button id="selDelete" class="danger" aria-label="Delete selected clip, button">Delete</button>
           <button id="selDuplicate" aria-label="Duplicate selected clip, button">Duplicate</button>
+          <button id="selReplaceAudio" aria-label="Replace selected audio file, button">Replace Audio</button>
           <button id="selAIEnhance" class="primary" aria-label="Audio Reduce Noise for selected clip, button. Audio cleanup processing with progress">🤖 Reduce Noise</button>
           <button id="btnSelSilence" aria-label="Remove silence from selected clip, button">✂ Remove Silence</button>
         </div>
@@ -1459,14 +1461,10 @@
           </select>
         </div>
         <div>
-          <label for="exportNormalize">Normalize audio</label>
-          <input id="exportNormalize" type="checkbox" aria-label="Normalize export audio to a consistent loudness">
+          <label for="exportNormalize">Boost exported audio (1.5×)</label>
+          <input id="exportNormalize" type="checkbox" aria-describedby="exportBoostHelp">
+          <p id="exportBoostHelp">Optional fixed boost of the whole mix. This is not loudness normalization and may cause clipping.</p>
         </div>
-      </div>
-      <div id="extendVideoOption" class="mt-16 hidden">
-        <label for="extendVideo">Extend video to match audio duration</label>
-        <input id="extendVideo" type="checkbox" aria-describedby="extendVideoHelp">
-        <p id="extendVideoHelp">When on, the last video frame is held while longer audio finishes. When off, audio ends with the video.</p>
       </div>
       <div id="exportSummary" class="mt-16" role="region" aria-live="polite" style="background:var(--bg3); padding:12px; border-radius:8px; font-family:ui-monospace, monospace; font-size:14px;">
         No video loaded.
@@ -1646,6 +1644,7 @@
   <input type="file" id="fileMergeVideos" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileAppendVideo" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileAudio" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" class="sr-only" tabindex="-1" aria-hidden="true">
+  <input type="file" id="fileReplaceAudio" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileVoiceover" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg" class="sr-only" tabindex="-1" aria-hidden="true">
 
 </main>

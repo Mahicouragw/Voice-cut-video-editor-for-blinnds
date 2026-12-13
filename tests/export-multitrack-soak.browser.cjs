@@ -14,6 +14,8 @@ const startup = process.env.SOAK_STARTUP === '1';
 const navigate = process.env.SOAK_NAVIGATE === '1';
 const continuous = process.env.SOAK_PROGRESS_CONTINUOUS === '1';
 const levels = process.env.SOAK_LEVELS === '1';
+const configured = (process.env.SOAK_CONFIGURED_LEVELS || '80,30,65').split(',').map(Number);
+if(configured.length!==3 || configured.some(x=>!Number.isFinite(x)||x<0||x>100)) throw new Error('Invalid configured levels');
 const offline = process.env.SOAK_OFFLINE === '1';
 const suspend = process.env.SOAK_SUSPEND === '1';
 const delayedMusicMs = Number(process.env.SOAK_DELAYED_MUSIC || 0);
@@ -51,8 +53,8 @@ function frequencyPower(pcm, start, length, hz) {
       }
       if(levels) {
         await page.locator('#tab-clips').click();
-        await page.locator('#origVolumeSlider').evaluate(el=>{el.value='80';el.dispatchEvent(new Event('input',{bubbles:true}));});
-        for(const [track,value] of [[1,30],[2,65]]) {
+        await page.locator('#origVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));},configured[0]);
+        for(const [track,value] of [[1,configured[1]],[2,configured[2]]]) {
           await page.locator(`#timelineContainer .clip[data-clip-id][aria-label^="Music Track ${track}."]`).click();
           await page.locator('#selVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));},value);
         }
@@ -192,8 +194,8 @@ function frequencyPower(pcm, start, length, hz) {
         }
       }
       if(levels) {
-        for(const [hz,gain] of [[660,0.30],[880,0.65]]) {
-          const actual=trackMedians[hz]-trackMedians[440], expected=20*Math.log10(gain/0.80);
+        for(const [hz,gain] of [[660,configured[1]],[880,configured[2]]]) {
+          const actual=trackMedians[hz]-trackMedians[440], expected=20*Math.log10(gain/configured[0]);
           console.log(`trial ${run}: ${hz}Hz relative level ${actual.toFixed(2)}dB, expected ${expected.toFixed(2)}dB`);
           assert.ok(Math.abs(actual-expected)<2.5,`${hz}Hz gain must match its configured level: got ${actual}, expected ${expected}`);
         }
