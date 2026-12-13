@@ -690,7 +690,7 @@ const path = require('node:path');
   // Sound effects: own tab, device picker, music keeps playing untouched.
   await showPanel('audio');await showSub('sfx');
   assert.equal(await page.locator('#section-sfx:not(.hidden)').count(),1);
-  assert.match(await page.locator('#sfxHelp').textContent(),/never stop it/);
+  assert.match(await page.locator('#sfxHelp').textContent(),/unless you choose tracks to silence/);
   const musicBefore = await page.evaluate(()=>[...document.querySelectorAll('#timelineContainer .clip')].map(el=>el.getAttribute('aria-label')).filter(a=>a&&a.startsWith('Music Track')));
   assert.ok(musicBefore.length>0);
   const [sfxChooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#btnAddSfx').click()]);

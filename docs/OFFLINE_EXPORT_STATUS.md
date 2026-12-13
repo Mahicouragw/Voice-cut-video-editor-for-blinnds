@@ -16,7 +16,7 @@ The independent path is currently restricted to direct MP4 output, one kept
 video range (trimming is supported), normal speed, no freezes, no ducking,
 normalization, enhanced audio or noise-reduction effects, and source audio in
 the supported non-fragmented AAC-in-MP4/M4A subset. It supports the optional
-held-picture audio extension for these projects. Unsupported source formats,
+held-picture audio extension and selected-track sound-effect silence for these projects. Each track has its own extension setting; effects mute only explicitly selected tracks for their interval. Unsupported source formats,
 containers, effects, multiple ranges, or limits fall back to the existing live
 recording path, which still has the reported audio-focus risks. The user is
 informed when the live path is used. No setting is intentionally discarded to
@@ -50,3 +50,23 @@ A foreground service and wake lock do not guarantee WebView execution while
 hidden; currently the picture renderer is playback-driven, so background
 completion is not guaranteed. Do not represent the full reported issue as
 resolved solely on the strength of these tests.
+
+## Per-track options and audio replacement
+
+New audio clips default to no extension; a control appears on the track and in
+My Files only when the trimmed clip extends past the kept picture timeline.
+Existing projects that used the former global extension setting retain it for
+clips without an individual setting. Effects can optionally silence explicitly
+selected tracks without moving them. In independent MP4 mixing these intervals
+are sample-clocked; in the live fallback changes depend on the page's sync
+loop and may be delayed by a busy or throttled device. Freeze holds pause audio
+and are added to the output separately; the editing timeline excludes holds.
+
+My Files can replace a selected music or sound-effect file while retaining its
+identity, placement and compatible settings. Saved projects retain old source
+files to support project history, increasing storage use. The legacy setting
+previously called normalization is actually a fixed 1.5× whole-mix export
+boost, not loudness normalization or a limiter; it may clip and remains off
+by default. This change corrects a confirmed live-export bug that boosted only
+the original track and left that gain in subsequent previews. It does not
+explain or establish a fix for the reported normalization-off device issue.

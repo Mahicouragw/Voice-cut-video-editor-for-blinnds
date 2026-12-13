@@ -108,6 +108,46 @@
     const outputDuration = extend === true && hasOverflow ? lastAudioEnd : video;
     return {videoDuration: video, lastAudioEnd, hasOverflow, outputDuration, extension: outputDuration - video, invalidClips};
   }
+  // Each overlay owns its extension setting. Existing saved projects with the
+  // former global setting keep their prior behavior until individually changed.
+  function clipExtendsVideo(clip, legacyExtend = false) {
+    return !!clip && (clip.extendVideo === true || (clip.extendVideo == null && legacyExtend === true));
+  }
+  function individualAudioDurationPlan(videoSeconds, clips, legacyExtend = false) {
+    const base = audioDurationPlan(videoSeconds, clips, false);
+    let enabledEnd = base.videoDuration;
+    for (const clip of Array.isArray(clips) ? clips : []) {
+      if (!clipExtendsVideo(clip, legacyExtend)) continue;
+      const start=Number(clip.startTime), duration=Number(clip.duration), a=Number(clip.trimStart ?? 0), b=Number(clip.trimEnd ?? 0);
+      if (![start,duration,a,b].every(Number.isFinite) || start<0 || duration<0 || a<0 || b<0 || a+b>duration) continue;
+      const length=duration-a-b;
+      if (length>0) enabledEnd=Math.max(enabledEnd,start+length);
+    }
+    return {...base, outputDuration:enabledEnd, extension:enabledEnd-base.videoDuration};
+  }
+  // Return non-destructive, kept-timeline intervals where a selected track is
+  // replaced by sound effects. Muted effects don't replace anything. The
+  // effect itself is never a target, and disabled tails stop at video end.
+  function replacementIntervals(clips, targetId, videoSeconds, legacyExtend = false) {
+    if (!Number.isFinite(videoSeconds) || videoSeconds < 0) throw new Error('Video duration is unavailable.');
+    const intervals=[];
+    for (const clip of Array.isArray(clips) ? clips : []) {
+      if (!clip || clip.type!=='sfx' || clip.muted || clip.replaceAudio !== true || clip.id===targetId ||
+          !Array.isArray(clip.replaceTargets) || !clip.replaceTargets.includes(targetId)) continue;
+      const start=Number(clip.startTime), duration=Number(clip.duration), a=Number(clip.trimStart ?? 0), b=Number(clip.trimEnd ?? 0);
+      if (![start,duration,a,b].every(Number.isFinite) || start<0 || duration<0 || a<0 || b<0 || a+b>duration) continue;
+      const end=Math.min(start+duration-a-b, clipExtendsVideo(clip,legacyExtend) ? Infinity : videoSeconds);
+      if (end>start) intervals.push({start,end});
+    }
+    intervals.sort((a,b)=>a.start-b.start);
+    const merged=[];
+    for (const interval of intervals) {
+      const last=merged[merged.length-1];
+      if(last && interval.start<=last.end) last.end=Math.max(last.end,interval.end);
+      else merged.push({...interval});
+    }
+    return merged;
+  }
   function extension(mime) { return mime.startsWith('video/mp4') ? 'mp4' : 'webm'; }
   function expired(createdAt, now = Date.now()) { return now - createdAt >= TTL_MS; }
   // Crop rectangle in source pixels. Presets are centered; custom uses percentages 0-100.
@@ -692,7 +732,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, audioDurationPlan, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, audioDurationPlan, clipExtendsVideo, individualAudioDurationPlan, replacementIntervals, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

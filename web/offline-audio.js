@@ -33,6 +33,14 @@
         throw new Error('Invalid track trim.');
       }
       const gain = number(track.gain ?? 1, 'track gain');
+      const stopAt = track.stopAt == null ? length : Math.round(number(track.stopAt, 'track end') * rate);
+      if (!Number.isSafeInteger(stopAt)) throw new Error('Invalid track end.');
+      const silence = (track.silenceIntervals || []).map(interval => {
+        if (!interval) throw new Error('Invalid silence interval.');
+        const start = Math.round(number(interval.start, 'silence start') * rate), end = Math.round(number(interval.end, 'silence end') * rate);
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end <= start) throw new Error('Invalid silence interval.');
+        return {start,end};
+      }).sort((a,b)=>a.start-b.start);
       const fadeIn = number(track.fadeIn ?? 0, 'fade in') * rate;
       const fadeOut = number(track.fadeOut ?? 0, 'fade out') * rate;
       const frames = track.channels[0].length - trimStart - trimEnd;
@@ -62,7 +70,7 @@
       if (track.effectsPending || (track.playbackRate != null && track.playbackRate !== 1)) {
         throw new Error('Track effects or speed must be rendered before mixing.');
       }
-      return {channels: track.channels, start, trimStart, frames, gain, fadeIn, fadeOut, fadeOffset, fadeLength, points, muted: track.muted === true};
+      return {channels: track.channels, start, trimStart, frames, gain, fadeIn, fadeOut, fadeOffset, fadeLength, stopAt, silence, points, muted: track.muted === true};
     });
     return {sampleRate: rate, length, tracks};
   }
@@ -72,10 +80,13 @@
     const left = new Float32Array(count), right = new Float32Array(count);
     for (const t of plan.tracks) {
       if (t.muted || !t.frames || !t.gain) continue;
-      const begin = Math.max(firstFrame, t.start), end = Math.min(firstFrame + count, t.start + t.frames);
+      const begin = Math.max(firstFrame, t.start), end = Math.min(firstFrame + count, t.start + t.frames, t.stopAt);
       let pointIndex = 0;
       while (pointIndex + 1 < t.points.length && t.points[pointIndex + 1].frame <= begin - t.start) pointIndex++;
+      let silenceIndex = 0;
       for (let frame = begin; frame < end; frame++) {
+        while (silenceIndex < t.silence.length && t.silence[silenceIndex].end <= frame) silenceIndex++;
+        if (silenceIndex < t.silence.length && frame >= t.silence[silenceIndex].start) continue;
         const pos = frame - t.start;
         let fade = 1;
         if (t.fadeIn > 0) fade = Math.min(fade, (t.fadeOffset + pos) / t.fadeIn);

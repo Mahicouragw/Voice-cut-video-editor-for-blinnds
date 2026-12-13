@@ -12,6 +12,7 @@ const forceHold=process.env.EXTENSION_HOLD === '1';
 const ducking=process.env.EXTENSION_DUCK === '1';
 const expectOffline=process.env.EXTENSION_EXPECT_OFFLINE === '1';
 const suspendContext=process.env.EXTENSION_SUSPEND_AUDIO === '1';
+const independent=process.env.EXTENSION_INDEPENDENT === '1';
 const videoSeconds=Number(process.env.EXTENSION_VIDEO_SECONDS || 5);
 assert.ok(Number.isInteger(videoSeconds) && videoSeconds >= 5 && videoSeconds <= 180);
 const formatTime=seconds=>[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
@@ -50,17 +51,15 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       await page.waitForFunction(seconds=>document.querySelector('#mainVideo').duration>seconds-1,videoSeconds,{timeout:30000});
       await page.setInputFiles('#fileAudio',paths.music);
       await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Music Track 1 added'),{},{timeout:30000});
-      await page.locator('#tab-export').click();
-      assert.equal(await page.locator('#extendVideoOption').isVisible(),false,'no option while every clip ends before the video');
+      await page.locator('#tab-clips').click();
+      assert.equal(await page.locator('#selectedTrackOptions [data-track-option="extend"]').count(),0,'no option while audio ends before video');
       // A raw three-second file ending after the picture no longer overflows
       // when its actual trimmed end is exactly the video endpoint.
       await page.locator('#tab-clips').click();
       await page.locator('#timelineContainer .clip[aria-label*="music."]').press('Enter');
       await page.locator('#selStartTime').fill(formatTime(videoSeconds-1)); await page.locator('#selStartTime').press('Tab');
       await page.locator('#selEndTime').fill(formatTime(videoSeconds)); await page.locator('#selEndTime').press('Tab');
-      await page.locator('#tab-export').click();
-      assert.equal(await page.locator('#extendVideoOption').isVisible(),false,'trimmed end at endpoint must not show option');
-      await page.locator('#tab-clips').click();
+      assert.equal(await page.locator('#selectedTrackOptions [data-track-option="extend"]').count(),0,'trimmed end at endpoint must not show option');
       await page.locator('#timelineContainer .clip[aria-label*="music."]').press('Enter');
       await page.locator('#selEndTime').fill(formatTime(videoSeconds+2)); await page.locator('#selEndTime').press('Tab');
       await page.setInputFiles('#fileVoiceover',paths.voice);
@@ -76,6 +75,9 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
         await page.locator('#selStartTime').fill(start); await page.locator('#selStartTime').press('Tab');
         if(name==='music') await page.locator('#selFadeOut').selectOption('1');
         if(name==='effect') await page.locator('#selVolumeSlider').evaluate(el=>{el.value='50';el.dispatchEvent(new Event('input',{bubbles:true}));});
+        const option=page.locator('#selectedTrackOptions [data-track-option="extend"]');
+        assert.equal(await option.isChecked(),false,'extension defaults off for each track');
+        if(extend && (!independent || name!=='voice')) await option.check();
       }
       if(ducking) {
         await page.locator('#tab-audio').click();
@@ -84,24 +86,23 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
         await page.locator('#duckingLevel').selectOption('70');
       }
       await page.locator('#tab-export').click();
-      assert.equal(await page.locator('#extendVideoOption').isVisible(),true,'overflow must show the option');
-      assert.equal(await page.locator('#extendVideo').isChecked(),false,'extension must default off');
-      assert.equal(await page.locator('#extendVideo').getAttribute('aria-describedby'),'extendVideoHelp');
+      assert.equal(await page.locator('#section-export [data-track-option="extend"]').count(),0,'track option must not be in export panel');
       await page.locator('#exportFormat').selectOption(format);
-      if(extend) await page.locator('#extendVideo').check();
       assert.ok((await page.locator('#exportSummary').innerText()).includes('Expected export duration: '+formatTime(videoSeconds+(extend?2:0))));
       if(run===1) {
         // Exercise a reopened saved project; for the OFF case also emulate an
         // older snapshot which predates this new property.
         await page.locator('#btnSaveProject').click();
         await page.waitForFunction(()=>document.querySelector('#statusText').textContent==='Project saved.',{},{timeout:30000});
-        if(!extend) await page.evaluate(async()=>{const saved=await VoiceCutStorage.load();delete saved.extendVideo;await VoiceCutStorage.save(saved);});
+        if(!extend || !independent) await page.evaluate(async enabled=>{const saved=await VoiceCutStorage.load();if(enabled) saved.extendVideo=true; else delete saved.extendVideo;for(const clip of saved.clips) delete clip.extendVideo;await VoiceCutStorage.save(saved);},extend);
         await page.goto('http://127.0.0.1:3105/#/library');
         await page.locator('#libraryList [data-open-project]').first().click({timeout:30000});
         await page.locator('#editorScreen:not(.hidden)').waitFor();
         await page.waitForFunction(seconds=>document.querySelector('#mainVideo').duration>seconds-1,videoSeconds,{timeout:30000});
+        await page.locator('#tab-clips').click();
+        await page.locator('#timelineContainer .clip[aria-label*="music."]').press('Enter');
+        assert.equal(await page.locator('#selectedTrackOptions [data-track-option="extend"]').isChecked(),extend,'saved or legacy project option must restore correctly');
         await page.locator('#tab-export').click();
-        assert.equal(await page.locator('#extendVideo').isChecked(),extend,'saved or legacy project option must restore correctly');
       }
       if(forceHold && extend && format==='mp4') await page.evaluate(seconds=>{
         // This regression specifically exercises the existing worklet hold path.
@@ -154,7 +155,8 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       assert.ok(Math.abs((effect-base)-20*Math.log10(.5))<2.5,`effect gain was not preserved: ${effect-base}dB`);
       if(extend) {
         assert.ok(power(pcm,videoSeconds+.3,660)>-35,'music must continue into tail');
-        assert.ok(power(pcm,videoSeconds+.3,880)>-35,'voice must continue into tail');
+        if(independent) assert.ok(power(pcm,videoSeconds+.3,880)<-45,'voice with extension off must stop at the video endpoint');
+        else assert.ok(power(pcm,videoSeconds+.3,880)>-35,'voice must continue into tail');
         assert.ok(power(pcm,videoSeconds+.3,1100)>-40,'effect must continue into tail');
         if(ducking) {
           const before=power(pcm,videoSeconds+.3,660),after=power(pcm,videoSeconds+1.5,660);
