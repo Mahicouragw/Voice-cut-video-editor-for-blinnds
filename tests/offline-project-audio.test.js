@@ -41,3 +41,9 @@ test('cancellation, reconnect, channel and memory failures never produce a mix',
 test('refuses sources whose decoded timestamps were not independently verified',async()=>{
   await assert.rejects(prepareProject(project(),{...opts,sourceTimelineAlignmentVerified:false}),/timeline alignment/);
 });
+
+test('decoder distinguishes original movie timing from overlay timing',async()=>{
+  const seen=[];
+  await prepareProject(project(),{...opts,decode:async (f,s,context)=>{seen.push([f.name,context.role]);return decode(f);}});
+  assert.deepEqual(seen,[['video','original'],['music','overlay'],['voice','overlay']]);
+});

@@ -2915,9 +2915,22 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           hasOriginalAudio: true, sourceTimelineAlignmentVerified: true,
           maxInputBytes: 192 * 1024 * 1024, maxDecodedBytes: 192 * 1024 * 1024,
           isCancelled: () => preparationCancelled || exportCancelled || !isExporting,
-          decode: (file, sampleRate) => window.VoiceCutOfflineMp4Decoder.decode(file, sampleRate, {
-            isCancelled: () => preparationCancelled || exportCancelled || !isExporting, maxPcmBytes: 192 * 1024 * 1024,
-          }),
+          decode: async (file, sampleRate, {role}) => {
+            const options = {isCancelled: () => preparationCancelled || exportCancelled || !isExporting, maxPcmBytes: 192 * 1024 * 1024};
+            // Checked WAVE and MP3 overlays have no MP4 edit list. Identify
+            // their formats by bytes, never the extension. Original video requires the
+            // strict MP4 timestamp mapping.
+            if (role === 'overlay') {
+              const head = new Uint8Array(await file.slice(0,12).arrayBuffer());
+              if (window.VoiceCutOfflineWaveDecoder && head.length === 12 && String.fromCharCode(...head.subarray(0,4)) === 'RIFF' &&
+                  String.fromCharCode(...head.subarray(8,12)) === 'WAVE')
+                return window.VoiceCutOfflineWaveDecoder.decode(file, sampleRate, options);
+              if (window.VoiceCutOfflineMp3Decoder && head.length >= 3 &&
+                  ((head[0] === 73 && head[1] === 68 && head[2] === 51) || (head[0] === 255 && (head[1] & 0xe0) === 0xe0)))
+                return window.VoiceCutOfflineMp3Decoder.decode(file, sampleRate, options);
+            }
+            return window.VoiceCutOfflineMp4Decoder.decode(file, sampleRate, options);
+          },
         });
         if (preparationCancelled || exportCancelled || !isExporting) return;
         offlinePlan = prepared.plan;

@@ -58,7 +58,7 @@
     const durationPlan = core.individualAudioDurationPlan(videoDuration, project.clips.filter(c=>!c.isEnhancedOriginal), project.extendVideo === true);
     if (durationPlan.invalidClips) unsupported('An audio clip has invalid timing.');
     let usedInput=0, usedPcm=0;
-    async function read(file, label, declaredDuration) {
+    async function read(file, label, declaredDuration, role) {
       checkCancelled(options.isCancelled);
       if (!file || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size <= 0) unsupported(label + ' must be reconnected.');
       usedInput += file.size;
@@ -66,7 +66,7 @@
       const estimate = Number(declaredDuration) * rate * 2 * 4;
       if (!Number.isFinite(estimate) || estimate <= 0 || usedPcm + estimate > maxDecoded) unsupported('Decoded audio may exceed the offline memory limit.');
       let buf;
-      try { buf = await decode(file, rate); }
+      try { buf = await decode(file, rate, {role}); }
       catch (e) { checkCancelled(options.isCancelled); unsupported(label + ' could not be decoded offline.'); }
       checkCancelled(options.isCancelled);
       if (!buf || buf.sampleRate !== rate || !Number.isSafeInteger(buf.length) || buf.length <= 0 ||
@@ -83,7 +83,7 @@
     }
     const tracks=[];
     if (options.hasOriginalAudio && !original.muted) {
-      const audio=await read(project.videoFile,'Original audio',project.duration);
+      const audio=await read(project.videoFile,'Original audio',project.duration,'original');
       let cursor=0;
       for(const w of windows) {
         // A video may legitimately outlast its own audio track. No invented
@@ -98,7 +98,7 @@
     for (const clip of project.clips) {
       checkCancelled(options.isCancelled);
       if (clip.muted) continue;
-      const audio=await read(clip.file,'Audio clip',clip.duration);
+      const audio=await read(clip.file,'Audio clip',clip.duration,'overlay');
       const start=Math.round(Number(clip.startTime)*rate), cutStart=Math.round(finite(clip.trimStart)*rate);
       const declaredEnd=Math.round((Number(clip.duration)-finite(clip.trimEnd))*rate);
       // A compressed file's metadata can round by a few milliseconds. Reject

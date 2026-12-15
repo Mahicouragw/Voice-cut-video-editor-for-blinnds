@@ -60,3 +60,17 @@ capture is still playback-driven, and a wake lock/foreground service cannot
 promise completion while a WebView is frozen in the background. Synthetic
 Chromium progress clicks and suspended contexts are not physical TalkBack or
 Android background/lock-screen tests.
+
+## Follow-up: common overlay formats
+
+The earlier independent MP4 path required every audio source, including music
+and sound effects, to be AAC in a checked MP4/M4A container. An ordinary MP3
+or WAVE overlay therefore caused an otherwise supported cut project to use
+live capture. This is a verified eligibility limitation, not proof of the
+physical device's fluctuation cause. The independent path now admits a narrow
+checked MP3/WAVE overlay subset; the video source still requires strict MP4
+timing inspection. Tests compare preview and exported music levels after cuts,
+add a WAVE sound effect, reopen and repeat while requesting progress with a
+suspended output AudioContext. Other codecs, WAVE encodings, effects and
+unsupported timelines still fall back. Actual Android/TalkBack verification
+is essential before claiming the reported issue is fixed.

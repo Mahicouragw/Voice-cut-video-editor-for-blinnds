@@ -382,6 +382,8 @@ jobs:
           node tests/cleanup-chunks.browser.cjs
           node tests/export-enhanced-original.browser.cjs
           node tests/export-offline-cuts.browser.cjs
+          node tests/export-wave-cuts.browser.cjs
+          node tests/offline-mp3-timing.browser.cjs
       - name: Repeat 127-second reopened cut projects with 5 and 20 percent music
         env:
           SOAK_OFFLINE: '1'
@@ -391,6 +393,33 @@ jobs:
           SOAK_CONFIGURED_LEVELS: '100,5,20'
           SOAK_CUT: '1'
           SOAK_REOPEN: '1'
+          SOAK_DURATION: '127'
+          SOAK_TRIALS: '2'
+        run: node tests/export-multitrack-soak.browser.cjs
+
+  mixed-format-edited-export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Reopened 127-second cut with MP3 music and WAVE effect
+        env:
+          SOAK_OFFLINE: '1'
+          SOAK_SUSPEND: '1'
+          SOAK_LEVELS: '1'
+          SOAK_PROGRESS_CONTINUOUS: '1'
+          SOAK_CONFIGURED_LEVELS: '100,5,20'
+          SOAK_CUT: '1'
+          SOAK_REOPEN: '1'
+          SOAK_MIXED_AUDIO: '1'
+          SOAK_SECOND_SFX: '1'
           SOAK_DURATION: '127'
           SOAK_TRIALS: '2'
         run: node tests/export-multitrack-soak.browser.cjs

@@ -3,6 +3,7 @@
 The direct MP4 exporter now attempts sample-clock audio mixing for a limited
 subset of projects. It decodes supported AAC-in-MP4/M4A tracks using WebCodecs,
 reads their MP4 edit lists, maps raw decoded samples to the container timeline,
+and also decodes strictly checked MP3 and uncompressed WAVE overlays. It
 resamples when needed, and mixes configured track gain, mute, fades, positioning
 and music auto-fade. Encoding uses the resulting sample clock, not live project
 playback or the Android output audio device. This does not disable TalkBack or
@@ -14,8 +15,10 @@ significantly out of sync.
 
 The independent path is currently restricted to direct MP4 output, one or
 more kept video ranges (trims and cuts are supported), normal speed, no freezes, no ducking,
-normalization, enhanced audio or noise-reduction effects, and source audio in
-the supported non-fragmented AAC-in-MP4/M4A subset. It supports the optional
+normalization, enhanced audio or noise-reduction effects. Original video audio
+must use the supported non-fragmented AAC-in-MP4 subset. Overlaid tracks may
+also use checked MP3 or uncompressed PCM/32-bit float WAVE; unsupported frame
+layouts, WAVE variants and changing formats still fall back. It supports the optional
 held-picture audio extension and selected-track sound-effect silence for these projects. Each track has its own extension setting; effects mute only explicitly selected tracks for their interval. Unsupported source formats,
 containers, effects, or limits fall back to the existing live
 recording path, which still has the reported audio-focus risks. The user is
@@ -33,15 +36,20 @@ fragmented MP4. Unsupported edits are rejected. The decoder checks sample
 bounds, AAC codec support, timestamp continuity, decoded-block coverage and
 format before using a source. The underlying general demuxer is not a full
 validator of arbitrary files; further container hardening is still needed.
-`decodeAudioData` itself is not treated as proof of timeline alignment.
+`decodeAudioData` itself is not treated as proof of MP4 timeline alignment.
+MP3 overlays require a contiguous, single-format MPEG Layer III frame stream;
+WAVE overlays require a complete, uncompressed, mono/stereo PCM or float RIFF
+file. Decoded output length and channels are checked. Synthetic Chromium
+compared playback and decoded cue intervals for CBR, VBR and no-Xing MP3s,
+but this does not establish behavior for every file or Android WebView.
 
 ## Tests and remaining validation
 
 Browser tests export real encoded files through the editor. They repeat
 multitrack gain and fluctuation checks while programmatically suspending the
 output AudioContext and repeatedly requesting progress, including cut and
-reopened projects; test extension OFF and
-ON; and check a source MP4 with a delayed original audio track. Separate tests
+reopened projects; compare preview and export for 5% MP3 or WAVE music
+with WAVE sound effects; test extension OFF and ON; and check a source MP4 with a delayed original audio track. Separate tests
 continue exercising the live-capture hold/recovery and failure paths. These are
 synthetic Chromium tests, not actual TalkBack or Android audio focus.
 
