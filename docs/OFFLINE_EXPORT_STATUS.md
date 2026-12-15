@@ -12,12 +12,12 @@ significantly out of sync.
 
 ## Scope and fallback
 
-The independent path is currently restricted to direct MP4 output, one kept
-video range (trimming is supported), normal speed, no freezes, no ducking,
+The independent path is currently restricted to direct MP4 output, one or
+more kept video ranges (trims and cuts are supported), normal speed, no freezes, no ducking,
 normalization, enhanced audio or noise-reduction effects, and source audio in
 the supported non-fragmented AAC-in-MP4/M4A subset. It supports the optional
 held-picture audio extension and selected-track sound-effect silence for these projects. Each track has its own extension setting; effects mute only explicitly selected tracks for their interval. Unsupported source formats,
-containers, effects, multiple ranges, or limits fall back to the existing live
+containers, effects, or limits fall back to the existing live
 recording path, which still has the reported audio-focus risks. The user is
 informed when the live path is used. No setting is intentionally discarded to
 force independent mixing. WebM output still uses live recording.
@@ -39,7 +39,8 @@ validator of arbitrary files; further container hardening is still needed.
 
 Browser tests export real encoded files through the editor. They repeat
 multitrack gain and fluctuation checks while programmatically suspending the
-output AudioContext and repeatedly requesting progress; test extension OFF and
+output AudioContext and repeatedly requesting progress, including cut and
+reopened projects; test extension OFF and
 ON; and check a source MP4 with a delayed original audio track. Separate tests
 continue exercising the live-capture hold/recovery and failure paths. These are
 synthetic Chromium tests, not actual TalkBack or Android audio focus.

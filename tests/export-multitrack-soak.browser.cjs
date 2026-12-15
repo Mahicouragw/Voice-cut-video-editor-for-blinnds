@@ -7,6 +7,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const duration = Number(process.env.SOAK_DURATION || 127);
+const cut = process.env.SOAK_CUT === '1';
+const reopen = process.env.SOAK_REOPEN === '1';
+const sourceDuration = duration + (cut ? 5 : 0);
 const trials = Number(process.env.SOAK_TRIALS || 3);
 const format = process.env.SOAK_FORMAT || 'mp4';
 const moving = process.env.SOAK_MOVING === '1';
@@ -25,8 +28,8 @@ const dir = path.resolve('artifacts/multitrack-soak');
 fs.mkdirSync(dir,{recursive:true});
 const ff = args => execFileSync('ffmpeg',['-v','error',...args]);
 const video = path.join(dir,'original.mp4'), music1=path.join(dir,'music1.m4a'), music2=path.join(dir,'music2.m4a');
-ff(['-f','lavfi','-i',moving ? `testsrc2=size=320x180:rate=24:duration=${duration}` : `color=c=blue:s=320x180:r=24:d=${duration}`,'-f','lavfi','-i',`sine=frequency=440:duration=${duration}`,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',video]);
-for (const [file,freq] of [[music1,660],[music2,880]]) ff(['-f','lavfi','-i',`sine=frequency=${freq}:duration=${duration}`,'-c:a','aac','-b:a','128k','-y',file]);
+ff(['-f','lavfi','-i',moving ? `testsrc2=size=320x180:rate=24:duration=${sourceDuration}` : `color=c=blue:s=320x180:r=24:d=${sourceDuration}`,'-f','lavfi','-i',`sine=frequency=440:duration=${sourceDuration}`,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',video]);
+for (const [file,freq] of [[music1,660],[music2,880]]) ff(['-f','lavfi','-i',`sine=frequency=${freq}:duration=${sourceDuration}`,'-c:a','aac','-b:a','128k','-y',file]);
 function frequencyPower(pcm, start, length, hz) {
   const w=2*Math.PI*hz/48000; let re=0,im=0;
   for(let i=0;i<length;i++){const x=pcm[start+i];re+=x*Math.cos(w*i);im+=x*Math.sin(w*i);}
@@ -46,18 +49,30 @@ function frequencyPower(pcm, start, length, hz) {
       // Existing skew, hold and startup tests target the live recording path.
       if(!offline) await page.evaluate(()=>{window.VoiceCutOfflineProjectAudio=null;});
       await page.setInputFiles('#fileVideo',video);
-      await page.waitForFunction(d=>document.querySelector('#mainVideo').duration > d-2,duration,{timeout:30000});
+      await page.waitForFunction(d=>document.querySelector('#mainVideo').duration > d-2,sourceDuration,{timeout:30000});
+      if(cut) {
+        await page.locator('#tab-edit').click();
+        await page.locator('#mainVideo').evaluate(v=>v.currentTime=2);await page.waitForFunction(()=>Math.abs(document.querySelector('#mainVideo').currentTime-2)<.02);await page.locator('#btnMarkStart').click();
+        await page.locator('#mainVideo').evaluate(v=>v.currentTime=7);await page.waitForFunction(()=>Math.abs(document.querySelector('#mainVideo').currentTime-7)<.02);await page.locator('#btnMarkEnd').click();await page.locator('#btnDeleteMarked').click();
+        await page.locator('#mainVideo').evaluate(v=>v.currentTime=0);
+      }
       for (const [idx,file] of [[1,music1],[2,music2]]) {
         await page.setInputFiles('#fileAudio',file);
         await page.waitForFunction(n=>document.querySelector('#statusText').textContent.includes(`Music Track ${n} added`),idx,{timeout:30000});
       }
       if(levels) {
         await page.locator('#tab-clips').click();
-        await page.locator('#origVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));},configured[0]);
+        await page.locator('#origVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));},configured[0]);
         for(const [track,value] of [[1,configured[1]],[2,configured[2]]]) {
           await page.locator(`#timelineContainer .clip[data-clip-id][aria-label^="Music Track ${track}."]`).click();
-          await page.locator('#selVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));},value);
+          await page.locator('#selVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));},value);
         }
+      }
+      if(reopen) {
+        await page.locator('#btnSaveProject').click();await page.waitForFunction(()=>document.querySelector('#statusText').textContent==='Project saved.',{},{timeout:30000});
+        await page.goto('http://127.0.0.1:3103/#/library');await page.locator('#libraryList [data-open-project]').first().click({timeout:30000});
+        await page.locator('#editorScreen:not(.hidden)').waitFor();await page.waitForFunction(d=>document.querySelector('#mainVideo').duration>d-2,sourceDuration,{timeout:30000});
+        if(!offline) await page.evaluate(()=>{window.VoiceCutOfflineProjectAudio=null;});
       }
       await page.locator('#tab-export').click();
       await page.locator('#exportResolution').selectOption('1080');

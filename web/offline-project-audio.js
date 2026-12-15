@@ -1,7 +1,5 @@
-/* Build a sample-clock mix from a project's decoded source files.
- * Not connected to the editor exporter yet. Unsupported edits are rejected,
- * never silently ignored; picture decoding, muxing, and lifecycle integration
- * are still required before this can replace live export.
+/* Build a sample-clock mix from a project's decoded source files for the
+ * integrated direct MP4 exporter. Unsupported edits are rejected, not ignored.
  */
 (function (root) {
   'use strict';

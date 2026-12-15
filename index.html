@@ -1255,7 +1255,7 @@
 
       <div class="mt-16" style="background:linear-gradient(135deg, rgba(124,92,255,0.15), rgba(34,197,94,0.1)); border:1px solid var(--accent); border-radius:12px; padding:16px;">
         <h3 style="margin-top:0; display:flex; align-items:center; gap:8px;"><span aria-hidden="true">🤖</span> Audio cleanup Speech Enhancement</h3>
-        <p style="color:var(--text2); font-size:14px; margin:4px 0 12px;">Click Reduce Noise to apply filters to one recording at a time. Compare the two audio players before applying. Filters may change voice quality and cannot remove every kind of noise.</p>
+        <p style="color:var(--text2); font-size:14px; margin:4px 0 12px;">Click Reduce Noise to apply filters to one recording at a time. Compare the two audio players before applying. Filters may change voice quality. Ordinary noise reduction cannot reliably separate your voice from other people speaking, especially when voices overlap.</p>
         <div class="flex gap-8 wrap">
           <button id="btnAIEnhanceOriginal" class="primary" aria-label="Reduce Noise - Audio Enhance Original Video Audio, button. Processes video audio to remove background noise">🤖 Reduce Noise - Enhance Original Audio</button>
           <button id="btnAIEnhanceSelected" aria-label="Reduce Noise - Audio Enhance Selected Clip, button. Process selected clip to remove noise">🤖 Enhance Selected Clip</button>
@@ -1659,6 +1659,7 @@
 <script src="web/core.js" defer></script>
 <script src="web/captions.js" defer></script>
 <script src="web/nr.js" defer></script>
+<script src="web/cleanup-chunks.js" defer></script>
 <script src="web/ndetect.js" defer></script>
 <script src="web/nr2.js" defer></script>
 <script src="web/storage.js" defer></script>

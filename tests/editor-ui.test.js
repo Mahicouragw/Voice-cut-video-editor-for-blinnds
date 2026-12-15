@@ -770,7 +770,7 @@ test('export volume applies configured levels exactly, no ducking when off', () 
   // is enabled. With ducking off, music stays at its configured volume (e.g.
   // 20%) and original audio stays at 100%. No gain changes from TalkBack,
   // notifications or main-thread delays affect the exported file.
-  assert.match(page, /let effectiveVolume = clip\.volume\/100;/);
+  assert.match(page, /let effectiveVolume = originalClipVolume\(clip\)\/100;/);
   assert.match(page, /if \(clip\.type==='music' && project\.ducking\.enabled\)/);
   assert.match(page, /VoiceCutCore\.duckedGain\(clip\.volume, project\.ducking\.level, duckVoice, true\)/);
   assert.match(page, /if \(video\.volume !== wantedVolume\) video\.volume = wantedVolume;/);

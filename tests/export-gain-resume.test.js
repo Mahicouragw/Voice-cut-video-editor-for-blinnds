@@ -24,8 +24,9 @@ function makeSyncHarness() {
     video, audioNodes:new Map([['music',node]]), audioContext:{currentTime:1},
     VoiceCutCore:{speedAt:()=>1,autoMusicFadeGain:()=>1,clipExtendsVideo:clip=>clip.extendVideo===true,replacementIntervals:()=>[]},
     projectAudioDurationPlan:()=>({videoDuration:10}),
+    originalTrackMuted:()=>false, originalClipVolume:clip=>clip.volume,
     isExporting:true,previewCutHold:false,exportCutHold:false,exportAudioPrime:null,exportTail:null,exportMusicEnd:null,
-    voiceCurve:null,duckExportHotSince:0,duckExportSpokeUntil:0,duckSmHotSince:0,duckSmSpokeUntil:0,duckSilenceStart:null,
+    voiceCurve:null,liveVoiceClipActive:()=>false,duckExportHotSince:0,duckExportSpokeUntil:0,duckSmHotSince:0,duckSmSpokeUntil:0,duckSilenceStart:null,
     performance:{now:()=>1000}, keptPositionNow:()=>({pos:1,total:10}), clipWindowOffset:()=>1,
     keptClipAudioTime:()=>1, shouldClipPlayNow:()=>!video.paused,
     playClipElement:el=>{el.paused=false;}, setTimeout:fn=>{fn();},
@@ -62,4 +63,19 @@ test('ducking releases after voice ends during the held video tail', () => {
   assert.ok(writes.at(-1)<.5,'voice ducks the music');
   sandbox.exportTail.position=10.8; sandbox.sync(true);
   assert.equal(writes.at(-1),1,'music returns to configured gain after voice and hangover');
+});
+
+test('processed original uses the original volume, fade and mute controls during playback', () => {
+  const {sandbox,node,video,writes} = makeSyncHarness();
+  const clip=sandbox.project.clips[0];clip.isEnhancedOriginal=true;clip.type='voiceover';clip.volume=100;
+  Object.assign(sandbox.project.originalAudio,{enhanced:true,muted:true,enhancedMuted:false,enhancedUsesOriginalVolume:true,enhancedUsesOriginalFades:true,volume:20,fadeIn:2});
+  sandbox.originalTrackMuted=()=>sandbox.project.originalAudio.enhancedMuted;
+  sandbox.originalClipVolume=c=>c.isEnhancedOriginal ? sandbox.project.originalAudio.volume : c.volume;
+  video.paused=false;node.lastExportGain=undefined;
+  sandbox.sync(true);
+  assert.ok(Math.abs(writes.at(-1)-.1)<1e-9,'20% volume times a half-complete fade');
+  sandbox.project.originalAudio.enhancedMuted=true;sandbox.sync(true);
+  assert.equal(writes.at(-1),0,'original mute reaches processed source');
+  sandbox.project.originalAudio.enhancedMuted=false;sandbox.project.originalAudio.volume=50;sandbox.sync(true);
+  assert.ok(Math.abs(writes.at(-1)-.25)<1e-9,'unmute restores the current original volume and fade');
 });
