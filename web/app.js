@@ -673,14 +673,14 @@
     if ($('#musicAutoFadeDuration')) $('#musicAutoFadeDuration').value = String(project.musicAutoFade?.duration ?? 2);
     $('#reconnectVideoBox').classList.toggle('hidden', !(project.duration > 0 && !project.videoFile));
     applyVideoFilter();
-    $('#origVolumeSlider').value = project.originalAudio.volume;
-    $('#origVolumeNumber').value = project.originalAudio.volume;
-    $('#origVolumeText').textContent = project.originalAudio.volume+'%';
-    $('#origVolumeSlider').setAttribute('aria-valuetext', `Volume ${project.originalAudio.volume} percent`);
+    $('#origVolumeSlider').value = originalTrackVolume();
+    $('#origVolumeNumber').value = originalTrackVolume();
+    $('#origVolumeText').textContent = originalTrackVolume()+'%';
+    $('#origVolumeSlider').setAttribute('aria-valuetext', `Volume ${originalTrackVolume()} percent`);
     $('#origNoiseReduction').value = project.originalAudio.noiseReduction;
     $('#globalNoiseReduction').value = project.originalAudio.noiseReduction;
-    $('#btnMuteOrig').setAttribute('aria-pressed', project.originalAudio.muted ? 'true':'false');
-    $('#btnMuteOrig').textContent = project.originalAudio.muted ? 'Unmute Original Audio' : 'Mute Original Audio';
+    $('#btnMuteOrig').setAttribute('aria-pressed', originalTrackMuted() ? 'true':'false');
+    $('#btnMuteOrig').textContent = originalTrackMuted() ? 'Unmute Original Audio' : 'Mute Original Audio';
     $('#trimStartInput').value = formatTime(project.trimStart);
     $('#trimEndInput').value = formatTime(project.trimEnd || project.duration);
     $('#recordPosition').value = formatTime(keptPositionNow().pos);
@@ -721,7 +721,7 @@
             <div class="clip-meta">Start ${formatTime(seg.start)} End ${formatTime(seg.end)} Duration ${formatTime(seg.end-seg.start)}</div>
           </div>
         `).join('') : `
-          <div class="clip" tabindex="0" role="button" aria-label="Video Track. Starts at ${formatTimeVerbose(project.trimStart)}. Ends at ${formatTimeVerbose(project.trimEnd||project.duration)}. Duration ${formatTimeVerbose(retainedAndTotal(project).kept)}. Volume ${project.originalAudio.volume} percent. ${project.originalAudio.muted?'Muted':'Unmuted'}. Noise reduction ${project.originalAudio.noiseReduction}">
+          <div class="clip" tabindex="0" role="button" aria-label="Video Track. Starts at ${formatTimeVerbose(project.trimStart)}. Ends at ${formatTimeVerbose(project.trimEnd||project.duration)}. Duration ${formatTimeVerbose(retainedAndTotal(project).kept)}. Volume ${project.originalAudio.volume} percent. ${originalTrackMuted()?'Muted':'Unmuted'}. Noise reduction ${project.originalAudio.noiseReduction}">
             <div class="clip-label">Main Video ${escapeHTML(project.name)}</div>
             <div class="clip-meta">Start ${formatTime(project.trimStart)} End ${formatTime(project.trimEnd||project.duration)} Duration ${formatTime(retainedAndTotal(project).kept)} | Vol ${project.originalAudio.volume}% | NR ${project.originalAudio.noiseReduction}</div>
           </div>
@@ -734,13 +734,13 @@
     const origTrack = document.createElement('div');
     origTrack.className='track';
     origTrack.setAttribute('role','listitem');
-    origTrack.setAttribute('aria-label', `Original Audio Track. Volume ${project.originalAudio.volume} percent. ${project.originalAudio.muted?'Muted':'Unmuted'}. Noise reduction ${project.originalAudio.noiseReduction}. Fade in ${project.originalAudio.fadeIn} seconds. Fade out ${project.originalAudio.fadeOut} seconds.`);
+    origTrack.setAttribute('aria-label', `Original Audio Track. Volume ${originalTrackVolume()} percent. ${originalTrackMuted()?'Muted':'Unmuted'}. Noise reduction ${project.originalAudio.noiseReduction}. Fade in ${project.originalAudio.fadeIn} seconds. Fade out ${project.originalAudio.fadeOut} seconds.`);
     origTrack.innerHTML = `
-      <div class="track-header"><span class="track-title">Original Audio Track</span><span class="badge">${project.originalAudio.muted?'Muted':project.originalAudio.volume+'%'}</span></div>
+      <div class="track-header"><span class="track-title">Original Audio Track</span><span class="badge">${originalTrackMuted()?'Muted':originalTrackVolume()+'%'}</span></div>
       <div class="track-clips">
-        <div class="clip ${project.originalAudio.muted?'muted':''}" tabindex="0" role="button" aria-label="Original Audio Track. Starts at ${formatTimeVerbose(project.trimStart)}. Ends at ${formatTimeVerbose(project.trimEnd||project.duration)}. Volume ${project.originalAudio.volume} percent. ${project.originalAudio.muted?'Muted':'Unmuted'}. Noise reduction ${project.originalAudio.noiseReduction}">
+        <div class="clip ${originalTrackMuted()?'muted':''}" tabindex="0" role="button" aria-label="Original Audio Track. Starts at ${formatTimeVerbose(project.trimStart)}. Ends at ${formatTimeVerbose(project.trimEnd||project.duration)}. Volume ${originalTrackVolume()} percent. ${originalTrackMuted()?'Muted':'Unmuted'}. Noise reduction ${project.originalAudio.noiseReduction}">
           <div class="clip-label">Original Audio</div>
-          <div class="clip-meta">Vol ${project.originalAudio.volume}% | ${project.originalAudio.muted?'Muted':'Unmuted'} | NR ${project.originalAudio.noiseReduction} | Fade In ${project.originalAudio.fadeIn}s Out ${project.originalAudio.fadeOut}s</div>
+          <div class="clip-meta">Vol ${originalTrackVolume()}% | ${originalTrackMuted()?'Muted':'Unmuted'} | NR ${project.originalAudio.noiseReduction} | Fade In ${project.originalAudio.fadeIn}s Out ${project.originalAudio.fadeOut}s</div>
         </div>
       </div>
     `;
@@ -798,12 +798,12 @@
         <div class="track-header"><span class="track-title">Voice-over Track ${trackNum}</span><span class="badge">${clips.length} clips</span></div>
         <div class="track-clips">
           ${clips.map(c=>`
-            <div class="clip ${selectedClipId===c.id?'selected':''} ${c.muted?'muted':''}" tabindex="0" role="button" aria-label="Voice-over Track ${trackNum}. ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Duration ${formatTimeVerbose(c.duration - c.trimStart - c.trimEnd)}. Volume ${c.volume} percent. ${c.muted?'Muted':'Unmuted'}. Noise reduction ${c.noiseReduction}. Press Enter to select" data-clip-id="${c.id}">
+            <div class="clip ${selectedClipId===c.id?'selected':''} ${(c.muted || (c.isEnhancedOriginal && originalTrackMuted()))?'muted':''}" tabindex="0" role="button" aria-label="Voice-over Track ${trackNum}. ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Duration ${formatTimeVerbose(c.duration - c.trimStart - c.trimEnd)}. Volume ${originalClipVolume(c)} percent. ${(c.muted || (c.isEnhancedOriginal && originalTrackMuted()))?'Muted':'Unmuted'}. Noise reduction ${c.noiseReduction}. Press Enter to select" data-clip-id="${c.id}">
               <div class="clip-label">${escapeHTML(c.name)}</div>
-              <div class="clip-meta">Start ${formatTime(c.startTime)} End ${formatTime(c.startTime + (c.duration - c.trimStart - c.trimEnd))} Dur ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | NR ${c.noiseReduction}</div>
+              <div class="clip-meta">Start ${formatTime(c.startTime)} End ${formatTime(c.startTime + (c.duration - c.trimStart - c.trimEnd))} Dur ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${originalClipVolume(c)}% | NR ${c.noiseReduction}</div>
               <div class="clip-controls">
                 <button aria-label="Play ${escapeHTML(c.name)}, button" data-action="play" data-id="${c.id}">Play</button>
-                <button aria-label="Mute ${escapeHTML(c.name)}, button" data-action="mute" data-id="${c.id}">${c.muted?'Unmute':'Mute'}</button>
+                <button aria-label="${(c.muted || (c.isEnhancedOriginal && originalTrackMuted()))?'Unmute':'Mute'} ${escapeHTML(c.name)}, button" data-action="mute" data-id="${c.id}">${(c.muted || (c.isEnhancedOriginal && originalTrackMuted()))?'Unmute':'Mute'}</button>
                 <button aria-label="Delete ${escapeHTML(c.name)}, button" data-action="delete" data-id="${c.id}">Delete</button>
               </div>
             </div>
@@ -936,9 +936,9 @@
       return;
     }
     container.innerHTML = clips.map(c=>`
-      <div class="track" role="listitem" tabindex="-1" data-track-id="${escapeHTML(c.id)}" aria-label="Voice-over Track ${c.trackIndex || ''} clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Volume ${c.volume} percent. Noise reduction ${c.noiseReduction}">
-        <div class="track-header"><span class="track-title">${escapeHTML(c.name)}</span><span class="badge">Vol ${c.volume}% | NR ${c.noiseReduction}</span></div>
-        <div>Start ${formatTime(c.startTime)} | Duration ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${c.volume}% | NR ${c.noiseReduction}</div>
+      <div class="track" role="listitem" tabindex="-1" data-track-id="${escapeHTML(c.id)}" aria-label="Voice-over Track ${c.trackIndex || ''} clip ${escapeHTML(c.name)}. Starts at ${formatTimeVerbose(c.startTime)}. Ends at ${formatTimeVerbose(c.startTime + (c.duration - c.trimStart - c.trimEnd))}. Volume ${originalClipVolume(c)} percent. Noise reduction ${c.noiseReduction}">
+        <div class="track-header"><span class="track-title">${escapeHTML(c.name)}</span><span class="badge">Vol ${originalClipVolume(c)}% | NR ${c.noiseReduction}</span></div>
+        <div>Start ${formatTime(c.startTime)} | Duration ${formatTime(c.duration - c.trimStart - c.trimEnd)} | Vol ${originalClipVolume(c)}% | NR ${c.noiseReduction}</div>
         ${trackOptionsMarkup(c)}
       </div>
     `).join('');
@@ -1016,19 +1016,21 @@
     $('#selReplaceAudio').setAttribute('aria-label', `Replace selected ${clip.type==='sfx'?'sound effect':'music track'}, button`);
     $('#selectedTrackOptions').innerHTML = trackOptionsMarkup(clip);
     wireTrackOptions($('#selectedTrackOptions'));
-    $('#selectedClipInfo').textContent = `${clipTypeLabel(clip.type)} Track. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd))}. Duration ${formatTimeVerbose(clip.duration - clip.trimStart - clip.trimEnd)}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`;
+    const displayVolume = originalClipVolume(clip);
+    const selectedMuted = clip.muted || (clip.isEnhancedOriginal && originalTrackMuted());
+    $('#selectedClipInfo').textContent = `${clipTypeLabel(clip.type)} Track. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd))}. Duration ${formatTimeVerbose(clip.duration - clip.trimStart - clip.trimEnd)}. Volume ${displayVolume} percent. ${selectedMuted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`;
     $('#selStartTime').value = formatTime(clip.startTime);
     $('#selEndTime').value = formatTime(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd));
     $('#selDuration').value = formatTime(clip.duration - clip.trimStart - clip.trimEnd);
-    $('#selVolumeSlider').value = clip.volume;
-    $('#selVolumeNumber').value = clip.volume;
-    $('#selVolumeText').textContent = clip.volume+'%';
-    $('#selVolumeSlider').setAttribute('aria-valuetext', `Volume ${clip.volume} percent`);
+    $('#selVolumeSlider').value = displayVolume;
+    $('#selVolumeNumber').value = displayVolume;
+    $('#selVolumeText').textContent = displayVolume+'%';
+    $('#selVolumeSlider').setAttribute('aria-valuetext', `Volume ${displayVolume} percent`);
     $('#selNoiseReduction').value = clip.noiseReduction;
     $('#selFadeIn').value = clip.fadeIn;
     $('#selFadeOut').value = clip.fadeOut;
-    $('#selMute').setAttribute('aria-pressed', clip.muted?'true':'false');
-    $('#selMute').textContent = clip.muted?'Unmute':'Mute';
+    $('#selMute').setAttribute('aria-pressed', selectedMuted?'true':'false');
+    $('#selMute').textContent = selectedMuted?'Unmute':'Mute';
   }
 
   function selectClip(id) {
@@ -1036,7 +1038,7 @@
     renderAll();
     const clip = project.clips.find(c=>c.id===id);
     if (clip) {
-      announce(`${clipTypeLabel(clip.type)} Track ${clip.trackIndex||''}. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd))}. Volume ${clip.volume} percent. ${clip.muted?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`);
+      announce(`${clipTypeLabel(clip.type)} Track ${clip.trackIndex||''}. ${clip.name}. Starts at ${formatTimeVerbose(clip.startTime)}. Ends at ${formatTimeVerbose(clip.startTime + (clip.duration - clip.trimStart - clip.trimEnd))}. Volume ${originalClipVolume(clip)} percent. ${(clip.muted || (clip.isEnhancedOriginal && originalTrackMuted()))?'Muted':'Unmuted'}. Noise reduction ${clip.noiseReduction}.`);
       $('#selectedClipPanel').focus();
     } else {
       const seg = project.segments.find(s=>s.id===id);
@@ -1329,6 +1331,33 @@
   }
 
   function clipTypeLabel(type) { return type==='music' ? 'Music' : type==='sfx' ? 'Sound effect' : 'Voice-over'; }
+  // Enhanced-original clips replace the video element, whose muted flag is
+  // an internal double-playback guard. Keep the user's mute separate.
+  function originalTrackMuted() {
+    const original = project.originalAudio || {};
+    return original.enhanced ? (original.enhancedMuted === true || project.clips.some(c => c.isEnhancedOriginal && c.muted)) : original.muted === true;
+  }
+  function originalClipVolume(clip) {
+    const original = project.originalAudio || {};
+    return clip.isEnhancedOriginal && original.enhancedUsesOriginalVolume === true ? original.volume : clip.volume;
+  }
+  // For projects saved by older versions, the processed clip's gain was
+  // authoritative. Display that actual value until the user changes it.
+  function originalTrackVolume() {
+    const clip = project.originalAudio?.enhanced && project.clips.find(c => c.isEnhancedOriginal);
+    return clip ? originalClipVolume(clip) : project.originalAudio.volume;
+  }
+  function setOriginalTrackVolume(value) {
+    project.originalAudio.volume = Math.max(0, Math.min(100, Number(value) || 0));
+    if (project.originalAudio.enhanced) project.originalAudio.enhancedUsesOriginalVolume = true;
+  }
+  function toggleOriginalTrackMute() {
+    if (project.originalAudio.enhanced) {
+      const wasMuted = originalTrackMuted();
+      project.originalAudio.enhancedMuted = !wasMuted;
+      for (const clip of project.clips) if (clip.isEnhancedOriginal) clip.muted = false;
+    } else project.originalAudio.muted = !project.originalAudio.muted;
+  }
   async function addAudioFile(file, type='music', position=video.currentTime || 0) {
     if (!file) return;
     return new Promise((resolve, reject) => {
@@ -1514,7 +1543,7 @@
       audioEl.preload = 'auto';
       const source = audioContext.createMediaElementSource(audioEl);
       const gain = audioContext.createGain();
-      gain.gain.value = (clip.muted?0:clip.volume/100);
+      gain.gain.value = (clip.muted || (clip.isEnhancedOriginal && originalTrackMuted()) ? 0 : originalClipVolume(clip)/100);
       if (clip.noiseReduction && clip.noiseReduction!=='off') {
         const chain = buildNRChain(clip.noiseReduction);
         source.connect(chain.input);
@@ -1657,7 +1686,7 @@
     const originalSpeaking = !exportTail && !project.originalAudio.muted && (project.originalAudio.volume > 0) && (voiceCurve ? VoiceCutCore.voiceActiveAt(voiceCurve, currentTime) : liveVoiceActive());
     // The enhanced original replaces the video sound for the whole timeline,
     // so ducking listens to its speech instead of treating it as always on.
-    const enhancedAudible = !exportTail && project.clips.some(c=>c.isEnhancedOriginal && !c.muted && currentTime>=c.startTime && currentTime<=c.startTime + (c.duration - c.trimStart - c.trimEnd));
+    const enhancedAudible = !exportTail && !originalTrackMuted() && project.clips.some(c=>c.isEnhancedOriginal && originalClipVolume(c)>0 && !c.muted && currentTime>=c.startTime && currentTime<=c.startTime + (c.duration - c.trimStart - c.trimEnd));
     const enhancedSpeaking = enhancedAudible && (voiceCurve ? VoiceCutCore.voiceActiveAt(voiceCurve, currentTime) : liveVoiceClipActive());
     const rawVoice = voiceoverActive || originalSpeaking || enhancedSpeaking;
     // One wall-clock smoother for every voice signal (timeline, precomputed
@@ -1707,12 +1736,13 @@
       const clipDur = Math.max(0, clip.duration - clip.trimStart - clip.trimEnd);
       const timeInClip = clipWindowOffset(clip, currentTime);
       const tailPlaying = exportTail && exportTail.playing && !clip.isEnhancedOriginal && VoiceCutCore.clipExtendsVideo(clip,project.extendVideo===true);
-      const shouldPlay = timeInClip >= 0 && timeInClip <= clipDur && !clip.muted && (!video.paused || tailPlaying);
+      const trackMuted = clip.muted || (clip.isEnhancedOriginal && originalTrackMuted());
+      const shouldPlay = timeInClip >= 0 && timeInClip <= clipDur && !trackMuted && (!video.paused || tailPlaying);
       const audioEl = node.element;
 
       // Smart ducking: music dips under any voice and lifts where nobody speaks.
       // Big videos without a precomputed voice map use the live speech check.
-      let effectiveVolume = clip.volume/100;
+      let effectiveVolume = originalClipVolume(clip)/100;
       if (clip.type==='music' && project.ducking.enabled) {
         effectiveVolume = VoiceCutCore.duckedGain(clip.volume, project.ducking.level, duckVoice, true);
       }
@@ -1727,12 +1757,12 @@
       }
 
       // Fade
-      let fadeVol = 1;
-      if (clip.fadeIn>0 && timeInClip < clip.fadeIn) fadeVol = Math.max(0, timeInClip / clip.fadeIn);
+      let fadeVol = clip.isEnhancedOriginal && original.enhancedUsesOriginalFades === true ? fade : 1;
+      if (clip.fadeIn>0 && timeInClip < clip.fadeIn) fadeVol = Math.min(fadeVol, Math.max(0, timeInClip / clip.fadeIn));
       if (clip.fadeOut>0 && timeInClip > clipDur - clip.fadeOut) fadeVol = Math.min(fadeVol, Math.max(0, (clipDur - timeInClip) / clip.fadeOut));
       // Apply fade as multiplier
       const replacementActive = replaced(clip.isEnhancedOriginal ? 'original' : clip.id);
-      const finalVol = clip.muted || replacementActive ? 0 : effectiveVolume * Math.max(0,fadeVol);
+      const finalVol = trackMuted || replacementActive ? 0 : effectiveVolume * Math.max(0,fadeVol);
       // Smooth gain moves so ducking, fades and mutes glide instead of
       // clicking: 50ms follows every change without dulling any of them.
       // During export this runs every animation frame plus a 40ms timer, and
@@ -1754,7 +1784,7 @@
 
       const inWindow = timeInClip >= 0 && timeInClip <= clipDur;
       if (holdingOverlays) {
-        if (inWindow && !clip.muted) {
+        if (inWindow && !trackMuted) {
           if (forExport) {
             const holdTime = keptClipAudioTime(clip, currentTime);
             if (Math.abs(audioEl.currentTime - holdTime) > 0.12) audioEl.currentTime = holdTime;
@@ -1789,7 +1819,7 @@
   // continue after a blocked decoder.
   async function prepareOpeningExportAudio() {
     const active = project.clips.filter(clip => {
-      if (clip.muted) return false;
+      if (clip.muted || (clip.isEnhancedOriginal && originalTrackMuted())) return false;
       const off = clipWindowOffset(clip, video.currentTime);
       return off >= 0 && off < Math.max(0, clip.duration - clip.trimStart - clip.trimEnd);
     });
@@ -1871,7 +1901,7 @@
   }
 
   function shouldClipPlayNow(clip) {
-    if (!video || (video.paused && !(exportTail && exportTail.playing && !clip.isEnhancedOriginal && VoiceCutCore.clipExtendsVideo(clip,project.extendVideo===true))) || clip.muted) return false;
+    if (!video || (video.paused && !(exportTail && exportTail.playing && !clip.isEnhancedOriginal && VoiceCutCore.clipExtendsVideo(clip,project.extendVideo===true))) || clip.muted || (clip.isEnhancedOriginal && originalTrackMuted())) return false;
     const dur = Math.max(0, clip.duration - clip.trimStart - clip.trimEnd);
     const off = clipWindowOffset(clip, video.currentTime);
     return off >= 0 && off <= dur;
@@ -1892,6 +1922,7 @@
     const node = audioNodes.get(id);
     if (node) {
       node.element.currentTime = clip.trimStart;
+      node.gain.gain.value = clip.muted || (clip.isEnhancedOriginal && originalTrackMuted()) ? 0 : originalClipVolume(clip)/100;
       node.element.play();
       announce(`Playing ${clip.name}. Volume ${clip.volume} percent.`);
       setTimeout(()=>{ node.element.pause(); }, 5000);
@@ -1935,12 +1966,14 @@
   function toggleMuteClip(id) {
     const clip = project.clips.find(c=>c.id===id);
     if (!clip) return;
-    clip.muted = !clip.muted;
+    if (clip.isEnhancedOriginal) toggleOriginalTrackMute();
+    else clip.muted = !clip.muted;
+    const muted = clip.muted || (clip.isEnhancedOriginal && originalTrackMuted());
     const node = audioNodes.get(id);
-    if (node) node.gain.gain.value = clip.muted?0:clip.volume/100;
+    if (node) node.gain.gain.value = muted ? 0 : originalClipVolume(clip)/100;
     pushHistory();
     renderAll();
-    announce(`${clip.name} ${clip.muted?'muted':'unmuted'}.`);
+    announce(`${clip.name} ${muted?'muted':'unmuted'}.`);
   }
   function deleteClip(id) {
     const clip = project.clips.find(c=>c.id===id);
@@ -1961,8 +1994,9 @@
       return;
     }
     showConfirm(`Delete ${clip.name}?`, ()=>{
+      const wasOriginalMuted = clip.isEnhancedOriginal && originalTrackMuted();
       project.clips = project.clips.filter(c=>c.id!==id);
-      if (clip.isEnhancedOriginal) { project.originalAudio.enhanced = false; project.originalAudio.muted = false; }
+      if (clip.isEnhancedOriginal) { project.originalAudio.muted = wasOriginalMuted; project.originalAudio.enhanced = false; }
       const node = audioNodes.get(id);
       if (node) { try{node.element.pause();}catch{}; audioNodes.delete(id); }
       if (selectedClipId===id) selectedClipId=null;
@@ -2157,8 +2191,9 @@
     const clip = project.clips.find(c=>c.id===selectedClipId);
     if (!clip) return;
     clip.volume = Math.max(0,Math.min(100, vol));
+    if (clip.isEnhancedOriginal) setOriginalTrackVolume(clip.volume);
     const node = audioNodes.get(clip.id);
-    if (node) node.gain.gain.value = clip.muted?0:clip.volume/100;
+    if (node) node.gain.gain.value = clip.muted || (clip.isEnhancedOriginal && originalTrackMuted()) ? 0 : originalClipVolume(clip)/100;
     renderSelectedClip();
     renderTimeline(); autoSave();
     announce(`Volume for ${clip.name} changed to ${clip.volume} percent.`);
@@ -2167,11 +2202,11 @@
     if (!selectedClipId) return;
     const clip = project.clips.find(c=>c.id===selectedClipId);
     if (!clip) return;
-    const vol = clip.volume;
+    const vol = originalClipVolume(clip);
     if (scope==='clip') { pushHistory(); announce(`Volume ${vol} percent applied to this clip only.`); return; }
     if (scope==='track') {
       const sameTrack = project.clips.filter(c=>c.trackIndex===clip.trackIndex && c.type===clip.type);
-      sameTrack.forEach(c=>{ c.volume=vol; const n=audioNodes.get(c.id); if(n) n.gain.gain.value=c.muted?0:c.volume/100; });
+      sameTrack.forEach(c=>{ c.volume=vol; if(c.isEnhancedOriginal) setOriginalTrackVolume(vol); const n=audioNodes.get(c.id); if(n) n.gain.gain.value=c.muted || (c.isEnhancedOriginal && originalTrackMuted()) ? 0 : originalClipVolume(c)/100; });
       pushHistory(); renderAll(); announce(`Apply ${vol} percent volume to all clips in this track? Applied to ${sameTrack.length} clips.`);
       return;
     }
@@ -2184,8 +2219,8 @@
     }
     if (scope==='allAudio') {
       showConfirm(`Apply ${vol} percent volume to all audio?`, ()=>{
-        project.clips.forEach(c=>{ c.volume=vol; const n=audioNodes.get(c.id); if(n) n.gain.gain.value=c.muted?0:c.volume/100; });
-        project.originalAudio.volume=vol;
+        setOriginalTrackVolume(vol);
+        project.clips.forEach(c=>{ c.volume=vol; const n=audioNodes.get(c.id); if(n) n.gain.gain.value=c.muted || (c.isEnhancedOriginal && originalTrackMuted()) ? 0 : originalClipVolume(c)/100; });
         pushHistory(); renderAll(); announce(`Applied ${vol} percent volume to all audio.`);
       });
     }
@@ -2871,7 +2906,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true; exportCleanup = null;
     };
     if (window.VoiceCutOfflineProjectAudio && window.VoiceCutOfflineMp4Decoder &&
-        ranges.length === 1 && !freezes.length && !VoiceCutCore.speedRangesOf(project).length && project.playbackSpeed === 1) {
+        !freezes.length && !VoiceCutCore.speedRangesOf(project).length && project.playbackSpeed === 1) {
       $('#exportStatus').textContent = 'Preparing audio for export.';
       try {
         const rate = ensureAudioContext().sampleRate;
@@ -3408,7 +3443,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               const dtWall = Math.max(0, (wallNow - lastCtWall) / 1000);
               if (ctNow - lastCt > 4 * dtWall + 0.75 || lastCt - ctNow > 0.75) throw new Error('Video playback jumped during export. Please try again.');
             }
-            if (offlinePlan && Math.abs(clockNowUs() / 1000000 - (ctNow - range.start)) > 0.35) {
+            if (offlinePlan && Math.abs(clockNowUs() / 1000000 - (completed + ctNow - range.start)) > 0.35) {
               throw new Error('The picture stopped or lost sync during export. Please keep the app open and try again.');
             }
             lastCt = ctNow; lastCtWall = wallNow;
@@ -3446,6 +3481,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               scheduleFrame(); return;
             }
             clockPause();
+            // Offline PCM is already assembled on the kept timeline. Anchor
+            // each seek to its exact cut boundary instead of accumulating the
+            // animation-frame overshoot across edits. Never move a video PTS
+            // behind a frame already handed to the encoder.
+            if (offlinePlan) clockUs = Math.max(Math.round(completed * 1000000), lastEmitUs + 1);
             cuttingAway = true;
             // The cut fade and the dropped audio buffer exist to hide the
             // VIDEO's own sound jumping at a cut. A song, voice-over or
@@ -4105,34 +4145,35 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     const chunkLen = (Number.isFinite(devChunk) && devChunk >= 2) ? devChunk : 300;
     const total = buffer.duration, sr = buffer.sampleRate;
     const nominal = VoiceCutCore.splitChunks(total, chunkLen);
-    const ch0 = buffer.getChannelData(0);
-    const bounds = [0];
-    for (let i = 1; i < nominal.length; i++) bounds.push(VoiceCutCore.chooseCutPoint(ch0, sr, nominal[i][0], 2));
-    bounds.push(total);
-    const n = bounds.length - 1;
+    const ch0 = buffer.getChannelData(0), bounds = [0];
+    for (let i = 1; i < nominal.length; i++) {
+      const picked = Math.round(VoiceCutCore.chooseCutPoint(ch0, sr, nominal[i][0], 2) * sr);
+      // Keep all boundaries strictly ordered, including very short endings.
+      bounds.push(Math.max(bounds[i-1] + 1, Math.min(buffer.length - (nominal.length-i), picked)));
+    }
+    bounds.push(buffer.length);
     const reports = [];
     let rescued = false, sawNeural = false;
-    for (let i = 0; i < n; i++) {
-      if (aiProcessingCancelled) throw new Error('Cancelled');
-      const a = bounds[i], b = bounds[i + 1];
-      const tail = (i < n - 1) ? Math.min(0.25, Math.max(0, total - b)) : 0;
-      const s0 = Math.floor(a * sr), s1 = Math.min(buffer.length, Math.floor((b + tail) * sr));
-      const slice = new AudioBuffer({numberOfChannels: buffer.numberOfChannels, length: Math.max(1, s1 - s0), sampleRate: sr});
-      for (let c = 0; c < buffer.numberOfChannels; c++) slice.getChannelData(c).set(buffer.getChannelData(c).subarray(s0, s1));
-      const base = (i / n) * 100, span = 100 / n;
-      const cleaned = await processAudioBufferWithAI(slice, level, (pct, text) =>
-        onProgress(Math.min(99, Math.round(base + (pct / 100) * span)), `Cleaning part ${i + 1} of ${n}. ${text}`));
-      if (aiProcessingCancelled) throw new Error('Cancelled');
-      const keepLen = Math.min(Math.floor((b - a) * sr), cleaned.length);
-      for (let c = 0; c < buffer.numberOfChannels; c++)
-        buffer.getChannelData(c).set(cleaned.getChannelData(c).subarray(0, keepLen), s0);
-      reports.push(lastScanReport); if (lastBuriedRescue) rescued = true; if (lastCleanupEngine === 'neural') sawNeural = true;
-    }
+    if (!window.VoiceCutCleanupChunks?.process) throw new Error('Cleanup assembly is unavailable. Reload the app.');
+    const cleaned = await window.VoiceCutCleanupChunks.process(buffer, {
+      boundaries: bounds,
+      createBuffer: (channels, length, sampleRate) => new AudioBuffer({numberOfChannels:channels, length, sampleRate}),
+      isCancelled: () => aiProcessingCancelled,
+      onProgress: (pct, i, n, text) => onProgress(pct, `Cleaning part ${i + 1} of ${n}. ${text || ''}`),
+      processChunk: async (slice, i, n, progress) => {
+        const result = await processAudioBufferWithAI(slice, level, progress);
+        reports.push(lastScanReport);
+        if (lastBuriedRescue) rescued = true;
+        if (lastCleanupEngine === 'neural') sawNeural = true;
+        return result;
+      }
+    });
+    const n = bounds.length - 1;
     lastScanReport = (reports.find(r => r) || '') + ` Checked in ${n} parts.`;
     lastCleanupEngine = sawNeural ? 'neural' : 'classic';
     lastBuriedRescue = rescued;
     onProgress(100, 'Long-audio cleanup complete. Preview before applying.');
-    return buffer;
+    return cleaned;
   }
   async function processAudioBufferWithAI(buffer, level, onProgress) {
     if (buffer.duration > 600) throw new Error('Local cleanup is limited to 10 minutes to protect device memory.');
@@ -4692,11 +4733,6 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (aiProcessingCancelled) throw new Error('Cancelled');
       if (serverResult) {
         enhancedBlob = serverResult.blob; enhancedBuffer = await decodeAudioFile(enhancedBlob);
-        if (keptRanges) {
-          const cleanRetained = sliceBufferRetained(enhancedBuffer, keptRanges);
-          if (!originalBuffer) originalBuffer = await decodeAudioFile(file);
-          retainedPreview = {before: audioBufferToWavBlob(sliceBufferRetained(originalBuffer, keptRanges)), after: audioBufferToWavBlob(cleanRetained)};
-        }
       } else {
         progress(5,'Decoding audio. Some video codecs cannot be decoded by Web Audio.');
         originalBuffer = await decodeAudioFile(file);
@@ -4705,7 +4741,6 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           const retainedIn = sliceBufferRetained(originalBuffer, keptRanges);
           const cleanRetained = await processLongAudioWithAI(retainedIn,level,progress);
           enhancedBuffer = expandBufferRetained(cleanRetained, originalBuffer.length, keptRanges);
-          retainedPreview = {before: audioBufferToWavBlob(retainedIn), after: audioBufferToWavBlob(cleanRetained)};
         } else {
           enhancedBuffer = await processLongAudioWithAI(originalBuffer,level,progress);
         }
@@ -4726,6 +4761,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         }
       }
       if (aiProcessingCancelled) throw new Error('Cancelled');
+      if (keptRanges) {
+        if (!originalBuffer) originalBuffer = await decodeAudioFile(file);
+        retainedPreview = {before: audioBufferToWavBlob(sliceBufferRetained(originalBuffer, keptRanges)), after: audioBufferToWavBlob(sliceBufferRetained(enhancedBuffer, keptRanges))};
+      }
       const enhancedUrl = URL.createObjectURL(enhancedBlob);
       const originalUrl = URL.createObjectURL(file);
       // The applied track stays full-timeline aligned, but the players only
@@ -4755,11 +4794,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // Apply enhanced original audio
       const { enhancedBlob, enhancedUrl, level } = currentAIJob;
       // Store enhanced version
+      const wasMuted = originalTrackMuted();
+      const currentVolume = originalTrackVolume();
       project.originalAudio.enhanced = true;
+      project.originalAudio.volume = currentVolume;
+      project.originalAudio.enhancedMuted = wasMuted;
+      project.originalAudio.enhancedUsesOriginalVolume = true;
+      project.originalAudio.enhancedUsesOriginalFades = true;
       project.originalAudio.enhancedUrl = enhancedUrl;
       project.originalAudio.enhancedBlob = enhancedBlob;
       project.originalAudio.enhancementLevel = level;
-      project.originalAudio.originalMuted = false;
 
       // Create a new audio node for enhanced original
       const enhancedClip = {
@@ -4772,7 +4816,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         trimStart: 0,
         trimEnd: 0,
         duration: currentAIJob.enhancedBuffer.duration,
-        volume: 100,
+        volume: project.originalAudio.volume,
         muted: false,
         fadeIn: 0,
         fadeOut: 0,
@@ -4795,7 +4839,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       pushHistory();
       renderAll();
       $('#aiProcessingDialog').close();
-      announce(`${currentAIJob.provider} applied to original audio. Original video audio is muted to avoid double playback. Preview before exporting.`, true);
+      announce(`${currentAIJob.provider} applied to original audio. The original source is muted to avoid double playback; its volume and mute controls now affect the processed audio. Preview before exporting.`, true);
 
     } else {
       // Apply enhanced clip
@@ -6880,16 +6924,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     });
 
     // Original audio
-    $('#origVolumeSlider').addEventListener('input', (e)=>{ project.originalAudio.volume=parseInt(e.target.value); $('#origVolumeNumber').value=e.target.value; $('#origVolumeText').textContent=e.target.value+'%'; e.target.setAttribute('aria-valuetext', `Volume ${e.target.value} percent`); });
+    $('#origVolumeSlider').addEventListener('input', (e)=>{ setOriginalTrackVolume(parseInt(e.target.value)); $('#origVolumeNumber').value=e.target.value; $('#origVolumeText').textContent=e.target.value+'%'; e.target.setAttribute('aria-valuetext', `Volume ${e.target.value} percent`); });
     $('#origVolumeSlider').addEventListener('change', (e)=>{ pushHistory(); renderAll(); announce(`Original audio volume changed to ${e.target.value} percent.`); });
-    $('#origVolumeNumber').addEventListener('change', (e)=>{ project.originalAudio.volume=parseInt(e.target.value); $('#origVolumeSlider').value=e.target.value; pushHistory(); renderAll(); });
-    $('#origVolDec').addEventListener('click', ()=>{ project.originalAudio.volume=Math.max(0,project.originalAudio.volume-5); $('#origVolumeSlider').value=project.originalAudio.volume; $('#origVolumeNumber').value=project.originalAudio.volume; pushHistory(); renderAll(); announce(`Original audio volume ${project.originalAudio.volume} percent.`); });
-    $('#origVolInc').addEventListener('click', ()=>{ project.originalAudio.volume=Math.min(100,project.originalAudio.volume+5); $('#origVolumeSlider').value=project.originalAudio.volume; $('#origVolumeNumber').value=project.originalAudio.volume; pushHistory(); renderAll(); announce(`Original audio volume ${project.originalAudio.volume} percent.`); });
-    $('#btnMuteOrig').addEventListener('click', ()=>{ project.originalAudio.muted=!project.originalAudio.muted; pushHistory(); renderAll(); announce(project.originalAudio.muted?'Original audio muted.':'Original audio unmuted.'); });
+    $('#origVolumeNumber').addEventListener('change', (e)=>{ setOriginalTrackVolume(parseInt(e.target.value)); $('#origVolumeSlider').value=e.target.value; pushHistory(); renderAll(); });
+    $('#origVolDec').addEventListener('click', ()=>{ setOriginalTrackVolume(originalTrackVolume()-5); $('#origVolumeSlider').value=project.originalAudio.volume; $('#origVolumeNumber').value=project.originalAudio.volume; pushHistory(); renderAll(); announce(`Original audio volume ${project.originalAudio.volume} percent.`); });
+    $('#origVolInc').addEventListener('click', ()=>{ setOriginalTrackVolume(originalTrackVolume()+5); $('#origVolumeSlider').value=project.originalAudio.volume; $('#origVolumeNumber').value=project.originalAudio.volume; pushHistory(); renderAll(); announce(`Original audio volume ${project.originalAudio.volume} percent.`); });
+    $('#btnMuteOrig').addEventListener('click', ()=>{ toggleOriginalTrackMute(); pushHistory(); renderAll(); announce(originalTrackMuted()?'Original audio muted.':'Original audio unmuted.'); });
     $('#origNoiseReduction').addEventListener('change', (e)=>{ project.originalAudio.noiseReduction=e.target.value; applyOriginalNR(); pushHistory(); renderAll(); announce(`Noise reduction set to ${e.target.value}.`); $('#noiseReductionStatus').textContent=(e.target.value==='off'?'Noise reduction off. Original sound untouched.':`Noise reduction enabled. ${e.target.value} strength.`); });
     $('#globalNoiseReduction').addEventListener('change', (e)=>{ project.originalAudio.noiseReduction=e.target.value; $('#origNoiseReduction').value=e.target.value; applyOriginalNR(); pushHistory(); renderAll(); announce(`Noise reduction set to ${e.target.value}.`); $('#noiseReductionStatus').textContent=(e.target.value==='off'?'Noise reduction off. Original sound untouched.':`Noise reduction enabled. ${e.target.value} strength.`); });
-    $('#btnOrigFadeIn').addEventListener('click', ()=>{ project.originalAudio.fadeIn = project.originalAudio.fadeIn?0:2; pushHistory(); renderAll(); announce(`Original audio fade in ${project.originalAudio.fadeIn} seconds.`); });
-    $('#btnOrigFadeOut').addEventListener('click', ()=>{ project.originalAudio.fadeOut = project.originalAudio.fadeOut?0:2; pushHistory(); renderAll(); announce(`Original audio fade out ${project.originalAudio.fadeOut} seconds.`); });
+    $('#btnOrigFadeIn').addEventListener('click', ()=>{ project.originalAudio.fadeIn = project.originalAudio.fadeIn?0:2; if (project.originalAudio.enhanced) project.originalAudio.enhancedUsesOriginalFades=true; pushHistory(); renderAll(); announce(`Original audio fade in ${project.originalAudio.fadeIn} seconds.`); });
+    $('#btnOrigFadeOut').addEventListener('click', ()=>{ project.originalAudio.fadeOut = project.originalAudio.fadeOut?0:2; if (project.originalAudio.enhanced) project.originalAudio.enhancedUsesOriginalFades=true; pushHistory(); renderAll(); announce(`Original audio fade out ${project.originalAudio.fadeOut} seconds.`); });
     $('#btnOrigAIEnhance').addEventListener('click', ()=>{
       const level = $('#origNoiseReduction').value;
       if (level==='off') { announce('Set noise reduction to Light, Medium, Strong, Voice Focus or Ultra first.', true); return; }
@@ -7253,7 +7297,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       else if (e.key==='Delete') { if(selectedClipId){ e.preventDefault(); deleteClip(selectedClipId); } }
       else if (e.key.toLowerCase()==='a') { e.preventDefault(); pickAudioInsertPoint('music'); $('#fileAudio').click(); }
       else if (e.key.toLowerCase()==='v') { e.preventDefault(); openRecordDialog(); }
-      else if (e.key.toLowerCase()==='m') { e.preventDefault(); if(selectedClipId) toggleMuteClip(selectedClipId); else { project.originalAudio.muted=!project.originalAudio.muted; renderAll(); } }
+      else if (e.key.toLowerCase()==='m') { e.preventDefault(); if(selectedClipId) toggleMuteClip(selectedClipId); else { toggleOriginalTrackMute(); renderAll(); } }
     });
 
     // Load saved project on start

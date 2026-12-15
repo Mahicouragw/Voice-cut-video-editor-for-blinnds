@@ -538,7 +538,11 @@ const path = require('node:path');
     const info=JSON.parse(execFileSync('ffprobe',['-v','error','-count_frames','-show_streams','-select_streams','v:0','-show_entries','stream=width,height,nb_read_frames,avg_frame_rate','-of','json',output],{encoding:'utf8'}));
     const vstream=info.streams[0];
     assert.ok(vstream.height>vstream.width,'rotated export must be portrait');
-    assert.ok(Number(vstream.nb_read_frames)>135,'freeze hold must extend export duration (got '+vstream.nb_read_frames+' frames at 30fps)')
+    // Frame rate can vary under load. Measure the encoded timeline rather
+    // than treating the number of frames as a duration.
+    const packets=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','packet=pts_time','-of','json',output],{encoding:'utf8'}));
+    const lastFrameTime=Number(packets.packets.at(-1)?.pts_time);
+    assert.ok(Number(vstream.nb_read_frames)>10 && lastFrameTime>4.7,'freeze hold must extend the encoded picture to about five seconds (last frame '+lastFrameTime+' s)');
     const pixels=execFileSync('ffmpeg',['-v','error','-ss','1','-i',output,'-frames:v','1','-vf','crop=iw:ih/2:0:ih/2','-f','rawvideo','-pix_fmt','rgb24','-'],{maxBuffer:4*1024*1024});
     let white=0;for(let j=0;j<pixels.length;j+=3)if(pixels[j]>200&&pixels[j+1]>200&&pixels[j+2]>200)white++;
     assert.ok(white>100,'Export must contain visible burned-in caption glyphs');
