@@ -57,10 +57,13 @@ try {
    await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode && document.querySelector('#mainVideo').currentTime>.5,{},{timeout:30000});
    const engine=await page.evaluate(()=>window.VoiceCutDebug.lastExport.audioMode);
    assert.equal(engine,'offline',`expected independent audio for ${mode}`);
+   assert.equal(await page.locator('#btnReadAudioMethod').isEnabled(),true,'audio method is accessible during export');
+   assert.match(await page.locator('#btnReadAudioMethod').evaluate(el=>{el.click();return document.querySelector('#statusText').textContent;}),/Export audio method: independent mixing/);
    await page.evaluate(async()=>window.testAudioContext.suspend());
    await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:60000});
    const state=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,diag:window.VoiceCutDebug.lastExport.diag,clicks:window.progressClicks}));
    assert.match(state.status,/^Export complete/);assert.ok(state.clicks>5,'progress was requested throughout');
+   assert.match(await page.locator('#btnReadAudioMethod').evaluate(el=>{el.click();return document.querySelector('#statusText').textContent;}),/Last export attempt audio method: independent mixing/);
    const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();const out=path.join(dir,`${mode}-${attempt}.mp4`);await(await pending).saveAs(out);
    const raw=execFileSync('ffmpeg',['-v','error','-i',out,'-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:4*1024*1024}),pcm=new Float32Array(raw.buffer,raw.byteOffset,raw.length/4);
    assert.ok(Math.abs(pcm.length/48000-5)<.2,'edited output duration');

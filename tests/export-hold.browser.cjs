@@ -69,7 +69,12 @@ const assert = require('node:assert/strict');
       await page.locator('#tab-export').click();
       await page.locator('#exportFormat').selectOption(format);
       await page.locator('#btnDoExport').click();
+      await page.waitForFunction(()=>{const s=window.VoiceCutDebug?.lastExport;return s && (s.audioMode==='live-capture' || s.path==='recording');},{},{timeout:30000});
+      await page.locator('#btnReadAudioMethod').click();
+      assert.match(await page.locator('#statusText').innerText(), /Export audio method: live recording/);
       await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{}, {timeout:120000});
+      await page.locator('#btnReadAudioMethod').click();
+      assert.match(await page.locator('#statusText').innerText(), /Last export attempt audio method: live recording/);
       if (format === 'mp4') {
         const state = await page.evaluate(()=>({test:window.testHold, delayed:window.testDelayedBlocks, diag:window.VoiceCutDebug?.lastExport?.diag}));
         if (mode === 'forced') assert.ok(state.test.entered && state.test.resumed, 'forced audio wait must actually be entered and resumed');

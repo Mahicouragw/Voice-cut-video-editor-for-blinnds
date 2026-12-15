@@ -2552,7 +2552,7 @@
   let exportCleanup = null;
   let lockedExportControls = [];
   function lockExportControls(lock) {
-    if(lock) { lockedExportControls = [...document.querySelectorAll('button,input,select,textarea')].filter(el=>el.id!=='btnCancelExport' && el.id!=='btnReadExportProgress' && !el.disabled); lockedExportControls.forEach(el=>el.disabled=true); }
+    if(lock) { lockedExportControls = [...document.querySelectorAll('button,input,select,textarea')].filter(el=>el.id!=='btnCancelExport' && el.id!=='btnReadExportProgress' && el.id!=='btnReadAudioMethod' && !el.disabled); lockedExportControls.forEach(el=>el.disabled=true); }
     else { lockedExportControls.forEach(el=>el.disabled=false); lockedExportControls=[]; }
   }
   let exportCancelled = false;
@@ -3633,6 +3633,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       announce('The video file is no longer attached to this project. Your edits are safe. Reconnect the same video file, then export again.', true);
       return;
     }
+    // Do not report an earlier project's audio method while this attempt is
+    // still choosing its exporter. Retries set a fresh snapshot themselves.
+    if (exportAttempt === 0 && window.VoiceCutDebug) window.VoiceCutDebug.lastExport = null;
     let recorder;
     try {
       // Direct MP4 first: deterministic H.264 + AAC that plays everywhere,
@@ -7102,6 +7105,18 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (!isExporting) { announce('No export is running.'); return; }
       const pct = Number($('#exportProgressBar').getAttribute('aria-valuenow')) || 0;
       announce('Export ' + pct + ' percent complete.');
+    });
+    $('#btnReadAudioMethod').addEventListener('click', () => {
+      const snapshot = window.VoiceCutDebug?.lastExport;
+      if (!snapshot) { announce('No export audio method is available yet. Start an export or try again after audio preparation.'); return; }
+      const label = isExporting ? 'Export audio method: ' : 'Last export attempt audio method: ';
+      if (snapshot.audioMode === 'offline') {
+        announce(label + 'independent mixing. The sound does not use the live playback audio graph.');
+      } else if (snapshot.audioMode === 'live-capture' || snapshot.path === 'recording') {
+        announce(label + 'live recording. Device audio focus may affect the recorded sound.');
+      } else {
+        announce('The export audio method is not available yet. Try again after audio preparation.');
+      }
     });
     $('#btnPlayExported').addEventListener('click', ()=>{ exportedVideoEl.play(); });
     $('#btnDownloadExported').addEventListener('click', async ()=>{

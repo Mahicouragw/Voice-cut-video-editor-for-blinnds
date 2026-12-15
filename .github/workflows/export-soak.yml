@@ -384,6 +384,8 @@ jobs:
           node tests/export-offline-cuts.browser.cjs
           node tests/export-wave-cuts.browser.cjs
           node tests/offline-mp3-timing.browser.cjs
+      - name: Unintegrated Grand Hall graph prototype
+        run: node tests/grand-hall-prototype.browser.cjs
       - name: Repeat 127-second reopened cut projects with 5 and 20 percent music
         env:
           SOAK_OFFLINE: '1'
