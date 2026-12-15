@@ -81,19 +81,24 @@
       }
       return {channels,length:buf.length};
     }
-    const tracks=[];
+    const tracks=[], trackGroups=[];
     if (options.hasOriginalAudio && !original.muted) {
       const audio=await read(project.videoFile,'Original audio',project.duration,'original');
       let cursor=0;
+      const originalIndexes=[];
       for(const w of windows) {
         // A video may legitimately outlast its own audio track. No invented
         // samples are added; natural absence remains absent in the mix.
         const from=Math.min(w.first,audio.length),to=Math.min(w.last,audio.length), count=to-from;
-        if (count>0) tracks.push({channels:audio.channels,sampleRate:rate,start:cursor/rate,trimStart:from/rate,trimEnd:(audio.length-to)/rate,
-          gain:Math.min(1,Math.max(0,finite(original.volume,100)/100)),fadeIn:finite(original.fadeIn),fadeOut:finite(original.fadeOut),fadeOffset:cursor/rate,fadeLength:videoDuration,
-          silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)});
+        if (count>0) {
+          originalIndexes.push(tracks.length);
+          tracks.push({channels:audio.channels,sampleRate:rate,start:cursor/rate,trimStart:from/rate,trimEnd:(audio.length-to)/rate,
+            gain:Math.min(1,Math.max(0,finite(original.volume,100)/100)),fadeIn:finite(original.fadeIn),fadeOut:finite(original.fadeOut),fadeOffset:cursor/rate,fadeLength:videoDuration,
+            silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)});
+        }
         cursor += w.last-w.first;
       }
+      if (originalIndexes.length) trackGroups.push({role:'original',indexes:originalIndexes});
     }
     for (const clip of project.clips) {
       checkCancelled(options.isCancelled);
@@ -110,12 +115,17 @@
       const stopAt=core.clipExtendsVideo(clip,project.extendVideo === true) ? durationPlan.outputDuration : videoDuration;
       const automation=clip.type==='music' && auto?.enabled === true
         ? automationForMusic(start/rate,frames/rate,stopAt,finite(auto.duration),rate) : [];
+      const index=tracks.length;
       tracks.push({channels:audio.channels,sampleRate:rate,start:start/rate,trimStart:cutStart/rate,trimEnd:(audio.length-cutEnd)/rate,
         gain:Math.max(0,finite(clip.volume,100)/100),fadeIn:finite(clip.fadeIn),fadeOut:finite(clip.fadeOut),automation,stopAt,
         silenceIntervals:core.replacementIntervals(project.clips,clip.id,videoDuration,project.extendVideo === true)});
+      trackGroups.push({role:'overlay',clipId:typeof clip.id==='string'?clip.id:null,clipType:typeof clip.type==='string'?clip.type:null,indexes:[index]});
     }
     checkCancelled(options.isCancelled);
-    return {plan:mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks}),videoDuration,durationPlan,usedInputBytes:usedInput,usedPcmBytes:usedPcm};
+    // Group metadata is informational only; the current mixer and export do
+    // not apply any new effects. Original retained windows share one group,
+    // while each overlay remains independently identifiable.
+    return {plan:mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks}),trackGroups,videoDuration,durationPlan,usedInputBytes:usedInput,usedPcmBytes:usedPcm};
   }
   // This context is offline: it decodes bytes without creating a live output
   // graph or routing project sound to the Android audio device.

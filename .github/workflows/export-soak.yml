@@ -1,7 +1,7 @@
 name: Repeated multitrack audio export
 on:
   pull_request:
-    paths: ['index.html', 'web/**', 'tests/export-*.browser.cjs', 'tests/track-*.browser.cjs', 'tests/replace-*.browser.cjs', 'tests/cleanup-*.browser.cjs', 'tests/cleanup-*.test.js', 'tests/track-*.test.js', 'tests/offline-*.test.js', 'tests/offline-*.browser.cjs', '.github/workflows/export-soak.yml']
+    paths: ['index.html', 'web/**', 'tests/export-*.browser.cjs', 'tests/track-*.browser.cjs', 'tests/replace-*.browser.cjs', 'tests/cleanup-*.browser.cjs', 'tests/cleanup-*.test.js', 'tests/track-*.test.js', 'tests/offline-*.test.js', 'tests/offline-*.browser.cjs', 'tests/grand-hall-*.test.js', 'tests/grand-hall-*.browser.cjs', 'tests/experimental/**', '.github/workflows/export-soak.yml']
 permissions:
   contents: read
 jobs:
@@ -384,8 +384,12 @@ jobs:
           node tests/export-offline-cuts.browser.cjs
           node tests/export-wave-cuts.browser.cjs
           node tests/offline-mp3-timing.browser.cjs
-      - name: Unintegrated Grand Hall graph prototype
-        run: node tests/grand-hall-prototype.browser.cjs
+      - name: Unintegrated Grand Hall prototypes
+        run: |
+          node tests/grand-hall-prototype.browser.cjs
+          node tests/grand-hall-stem.browser.cjs
+          node tests/grand-hall-windows.browser.cjs
+          node tests/grand-hall-project-plan.browser.cjs
       - name: Repeat 127-second reopened cut projects with 5 and 20 percent music
         env:
           SOAK_OFFLINE: '1'

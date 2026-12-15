@@ -1,6 +1,6 @@
-/* Sample-clock audio mixing. This module is deliberately not wired into export
- * yet: decoding, edited-video mapping and effects must also be implemented
- * before this can replace the current real-time export without losing edits.
+/* Sample-clock audio mixing for the guarded independent MP4 export path.
+ * Unsupported decoding, edits and effects must be rejected by the project
+ * planner; this module does not implement them or choose the export path.
  *
  * Inputs are already-decoded mono/stereo Float32 PCM at a shared sample rate.
  * Call renderBlock in ascending or arbitrary sample ranges; no audio device,
