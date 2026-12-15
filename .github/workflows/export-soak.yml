@@ -390,6 +390,9 @@ jobs:
           node tests/grand-hall-stem.browser.cjs
           node tests/grand-hall-windows.browser.cjs
           node tests/grand-hall-project-plan.browser.cjs
+          node tests/grand-hall-mixer.browser.cjs
+          node tests/grand-hall-encoded.browser.cjs
+          node tests/grand-hall-editor-experiment.browser.cjs
       - name: Repeat 127-second reopened cut projects with 5 and 20 percent music
         env:
           SOAK_OFFLINE: '1'
