@@ -1369,8 +1369,8 @@
 
     <!-- Grand Hall Vocal Reverb -->
     <section id="section-reverb" class="card" aria-labelledby="reverbHeading">
-      <h2 id="reverbHeading">Grand Hall Vocal Reverb</h2>
-      <p>Spacious vocal reverb for original video audio and recorded or imported voice-over tracks only. Music and sound effects are never given reverb automatically. Preview and final export use the exact same impulse response.</p>
+      <h2 id="reverbHeading">Grand Hall &amp; Hall Reverb</h2>
+      <p>Spacious hall reverb and delay for original video audio and recorded or imported voice-over tracks only. Music and sound effects are never given reverb automatically. Preview and final export use the exact same impulse response, soft limiter, and 42 ms delay/pre-delay engine.</p>
       <div class="grid grid-2">
         <div>
           <label for="reverbTrackSelect">Vocal track</label>
@@ -1379,28 +1379,61 @@
           </select>
         </div>
         <div class="flex gap-8 wrap items-center">
-          <button id="btnPresetGrandHall" class="primary">Apply Grand Hall Vocal</button>
+          <button id="btnPresetGrandHall" class="primary">Apply Grand Hall Vocal (19% / 42ms)</button>
+          <button id="btnPresetRichHall">Rich Hall (50%)</button>
+          <button id="btnPresetHall98">Hall Reverb 98% (42ms)</button>
+          <button id="btnPresetHall100">Full Hall 100% (42ms)</button>
           <button id="btnPreviewReverb">Preview</button>
-          <button id="btnResetReverb">Reset</button>
+          <button id="btnResetReverb">Reset (Off)</button>
         </div>
       </div>
-      <label class="mt-8"><input type="checkbox" id="reverbEnabled"> Grand Hall Reverb: On/Off</label>
+      <label class="mt-8"><input type="checkbox" id="reverbEnabled"> Hall Reverb: On/Off</label>
+      <div class="mt-8">
+        <label for="reverbHallAmount"><strong>Hall Reverb Amount (<span id="reverbHallAmountVal">19</span>%)</strong> — set any value from 0% to 100% (e.g. 98%, 100%)</label>
+        <div class="flex gap-8 items-center">
+          <input id="reverbHallAmount" type="range" min="0" max="100" step="1" value="19" aria-label="Hall reverb amount percentage" style="flex:1;">
+          <input id="reverbHallAmountNumber" type="number" min="0" max="100" step="1" value="19" aria-label="Type exact hall reverb percentage" style="width:84px;">
+        </div>
+      </div>
       <div class="grid grid-2 mt-8">
         <div>
-          <label for="reverbDecay">Reverb Decay (<span id="reverbDecayVal">4.2</span> s)</label>
-          <input id="reverbDecay" type="range" min="0.3" max="10" step="0.1" value="4.2" aria-label="Reverb decay time in seconds">
-        </div>
-        <div>
           <label for="reverbPreDelay">Pre-Delay (<span id="reverbPreDelayVal">42</span> ms)</label>
-          <input id="reverbPreDelay" type="range" min="0" max="200" step="1" value="42" aria-label="Reverb pre-delay in milliseconds">
+          <div class="flex gap-8 items-center">
+            <input id="reverbPreDelay" type="range" min="0" max="200" step="1" value="42" aria-label="Reverb pre-delay in milliseconds" style="flex:1;">
+            <input id="reverbPreDelayNumber" type="number" min="0" max="200" step="1" value="42" aria-label="Exact pre-delay in milliseconds" style="width:84px;">
+          </div>
         </div>
         <div>
-          <label for="reverbWet">Wet Mix (<span id="reverbWetVal">19</span>%)</label>
-          <input id="reverbWet" type="range" min="0" max="100" step="1" value="19" aria-label="Reverb wet mix percentage">
+          <label for="reverbDelayMs">Delay Time (<span id="reverbDelayMsVal">42</span> ms)</label>
+          <div class="flex gap-8 items-center">
+            <input id="reverbDelayMs" type="range" min="0" max="500" step="1" value="42" aria-label="Hall delay time in milliseconds" style="flex:1;">
+            <input id="reverbDelayMsNumber" type="number" min="0" max="500" step="1" value="42" aria-label="Exact hall delay time in milliseconds" style="width:84px;">
+          </div>
         </div>
         <div>
-          <label for="reverbDry">Dry Mix (<span id="reverbDryVal">81</span>%)</label>
-          <input id="reverbDry" type="range" min="0" max="100" step="1" value="81" aria-label="Reverb dry mix percentage">
+          <label for="reverbDelayMix">Delay Mix (<span id="reverbDelayMixVal">0</span>%)</label>
+          <div class="flex gap-8 items-center">
+            <input id="reverbDelayMix" type="range" min="0" max="100" step="1" value="0" aria-label="Hall delay mix percentage" style="flex:1;">
+            <input id="reverbDelayMixNumber" type="number" min="0" max="100" step="1" value="0" aria-label="Exact hall delay mix percentage" style="width:84px;">
+          </div>
+        </div>
+        <div>
+          <label for="reverbWet">Wet Reverb Mix (<span id="reverbWetVal">19</span>%)</label>
+          <div class="flex gap-8 items-center">
+            <input id="reverbWet" type="range" min="0" max="100" step="1" value="19" aria-label="Reverb wet mix percentage" style="flex:1;">
+            <input id="reverbWetNumber" type="number" min="0" max="100" step="1" value="19" aria-label="Exact wet mix percentage" style="width:84px;">
+          </div>
+        </div>
+        <div>
+          <label for="reverbDry">Dry Voice Mix (<span id="reverbDryVal">81</span>%)</label>
+          <div class="flex gap-8 items-center">
+            <input id="reverbDry" type="range" min="0" max="100" step="1" value="81" aria-label="Reverb dry mix percentage" style="flex:1;">
+            <input id="reverbDryNumber" type="number" min="0" max="100" step="1" value="81" aria-label="Exact dry mix percentage" style="width:84px;">
+          </div>
+        </div>
+        <div>
+          <label for="reverbDecay">Reverb Decay / Tail (<span id="reverbDecayVal">4.2</span> s)</label>
+          <input id="reverbDecay" type="range" min="0.3" max="10" step="0.1" value="4.2" aria-label="Reverb decay time in seconds">
         </div>
         <div>
           <label for="reverbSpaceSize">Space Size (<span id="reverbSpaceSizeVal">100</span>%)</label>

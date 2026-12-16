@@ -294,3 +294,54 @@ test('AI Video Editor Chat planner + permanent app.js / server.js / index.html w
   assert.match(htmlSource, /web\/editor-chat\.js/);
   assert.match(serverSource, /app\.post\('\/api\/editor\/chat',authorized,jsonParser,jsonJob\('editorChat'\)\)/);
 });
+
+test('Hall Reverb scales monotonically from 0% to 19% to 50% to 98% to 100%, applies 42ms delay/pre-delay, and connects live preview graph', () => {
+  assert.equal(reverb.HALL_REVERB_98_PRESET.wet, 98);
+  assert.equal(reverb.HALL_REVERB_98_PRESET.preDelayMs, 42);
+  assert.equal(reverb.HALL_REVERB_98_PRESET.delayMs, 42);
+  assert.equal(reverb.HALL_REVERB_100_PRESET.wet, 100);
+  assert.equal(reverb.HALL_REVERB_100_PRESET.preDelayMs, 42);
+  assert.equal(reverb.HALL_REVERB_100_PRESET.delayMs, 42);
+
+  // Broadband voice-like signal ensures wet scaling is NOT crushed flat by a global peak trim.
+  const len = Math.round(1.5 * SR);
+  const dry = new Float32Array(len);
+  let seed = 42;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return (seed / 4294967296) * 2 - 1; };
+  let lp = 0;
+  for (let i = 0; i < Math.round(0.4 * SR); i++) {
+    lp = lp * 0.72 + rnd() * 0.28;
+    dry[i] = 0.25 * lp;
+  }
+  const measureTail = (wet) => {
+    const out = reverb.applyStereo([dry, dry], SR, { ...reverb.GRAND_HALL_PRESET, wet, dry: 0, delayMix: 0 });
+    return rms(out.channels[0], Math.round(0.5 * SR), Math.round(1.1 * SR));
+  };
+  const t0 = measureTail(0);
+  const t19 = measureTail(19);
+  const t50 = measureTail(50);
+  const t98 = measureTail(98);
+  const t100 = measureTail(100);
+  assert.ok(t0 < 1e-6, `0% wet must be silent, got ${t0}`);
+  assert.ok(t19 > t0 && t50 > t19 * 1.8 && t98 > t50 * 1.3 && t100 >= t98,
+    `Hall reverb tail must rise clearly from 0%->19%->50%->98%->100%, got ${[t0, t19, t50, t98, t100].map(v => v.toFixed(4)).join(', ')}`);
+
+  // Discrete 42ms delay tap test (2016 samples at 48kHz).
+  const imp = new Float32Array(Math.round(0.3 * SR));
+  imp[100] = 0.6;
+  const delayed = reverb.applyStereo([imp, imp], SR, { ...reverb.GRAND_HALL_PRESET, wet: 0, dry: 100, delayMs: 42, delayMix: 50 });
+  const echoIdx = 100 + Math.round(0.042 * SR);
+  assert.ok(Math.abs(delayed.channels[0][echoIdx]) > 0.2, `Expected crisp 42ms delay echo at sample ${echoIdx}, got ${delayed.channels[0][echoIdx]}`);
+
+  // UI & live preview wiring guards: ensureOriginalGraph() connected in playVideo, applyReverbSettingsToTarget, and btnPreviewReverb!
+  const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(htmlSource, /id="reverbHallAmount"/);
+  assert.match(htmlSource, /id="reverbDelayMs"/);
+  assert.match(htmlSource, /id="reverbDelayMix"/);
+  assert.match(htmlSource, /id="btnPresetHall98"/);
+  assert.match(htmlSource, /id="btnPresetHall100"/);
+  assert.match(appSource, /function readReverbNum\(/);
+  assert.match(appSource, /if \(project\.originalAudio\?\.reverb\?\.enabled === true\)[\s\S]{0,100}ensureOriginalGraph\(\)/);
+  assert.match(appSource, /if \(obj\.reverb\.enabled \|\| originalSource\)[\s\S]{0,100}ensureOriginalGraph\(\)/);
+});
