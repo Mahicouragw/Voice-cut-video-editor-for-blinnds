@@ -3029,7 +3029,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       videoFrames: 0, driftUs: 0, lifecycle: { hidden: 0, visible: 0 }, finalDuration: NaN,
     };
     let pendingVideo = null; // duration chaining: each output's length is the gap to the next stamp
-    let raf = 0, timeout = 0, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
+    let raf = 0, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
     let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
     let tailStartUs = null, tailPicture = null;
     let lastEmitUs = -frameIntervalUs, requestKey = true, audioDone = false, finished = false;
@@ -3052,10 +3052,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     };
     // An export is a job the user started: leaving the app must not cancel
     // it. Frames do not arrive while the page is hidden, so a timer drives the
-    // same pump then, and the watchdog below never cancels a hidden export.
+    // same pump then; the system may still suspend a hidden WebView.
     let bgFrameTimer = 0;
     exportCleanup = () => {
-      cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
+      cancelAnimationFrame(raf); clearTimeout(bgFrameTimer); clearInterval(audioTick);
       exportCutHold = false;
       exportTail = null; exportMusicEnd = null;
       cancelOpeningExportAudio();
@@ -3309,20 +3309,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (!offlinePlan) await prepareOpeningExportAudio();
       if (exportCancelled || !isExporting) return;
       video.playbackRate = project.playbackSpeed;
-      const armExportWatchdog = () => {
-        const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
-        const armedVisible = exportVisibleNow();
-        timeout = setTimeout(() => {
-          // The budget counts only time the page could actually run. Hidden
-          // pages have their timers throttled or frozen, so a slow hidden
-          // export is healthy, not hung: if the visible clock says the job
-          // has not had its full budget yet, wait for it instead of
-          // cancelling the job the user comes back to.
-          if (exportVisibleNow() - armedVisible < budgetMs) { armExportWatchdog(); return; }
-          cancelExport();
-        }, budgetMs);
-      };
-      armExportWatchdog();
+      // A deadline based on video duration is not a progress test: a slow
+      // device can legitimately take longer. Never cancel the user's export
+      // simply because that budget elapsed; the Cancel button remains available.
       await video.play();
       syncDirectAudio();
       // Independent audio has no playback/worklet startup to wait for.
@@ -3756,7 +3745,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       };
       const canvasStream = exportCanvas.captureStream(Number(project.fps));
       const stream = new MediaStream([...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
-      let raf, timeout, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
+      let raf, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
       let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
       let tailStartAudio = null, tailPicture = null;
       // Same percent-only DOM writes as the direct path: frame-rate writes
@@ -3774,7 +3763,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // pump down, it never stops or cancels the export.
       let bgFrameTimer = 0;
       exportCleanup = () => {
-        cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
+        cancelAnimationFrame(raf); clearTimeout(bgFrameTimer); clearInterval(audioTick);
         exportCutHold = false;
         exportTail = null; exportMusicEnd = null;
         cancelOpeningExportAudio();
@@ -3846,17 +3835,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       await video.play();
       syncAudioPlayback(true);
       recorder.start(250);
-      const armExportWatchdog = () => {
-        const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
-        const armedVisible = exportVisibleNow();
-        timeout = setTimeout(() => {
-          // Same visible-time budget as the direct path: hidden time froze
-          // this page's timers, so it must not count against the recording.
-          if (exportVisibleNow() - armedVisible < budgetMs) { armExportWatchdog(); return; }
-          cancelExport();
-        }, budgetMs);
-      };
-      armExportWatchdog();
+      // Recording may take longer than the video on a busy device. Do not
+      // discard it solely because a duration-based deadline has elapsed.
       const scheduleFrame = () => {
         cancelAnimationFrame(raf); clearTimeout(bgFrameTimer);
         if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
