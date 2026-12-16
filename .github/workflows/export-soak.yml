@@ -231,6 +231,14 @@ jobs:
         run: node tests/export-offline-offset.browser.cjs
       - name: Reject a stalled picture and test cancellation during preparation
         run: node tests/export-offline-safety.browser.cjs
+      - name: Check finishing, cancellation and a real short-file fallback
+        run: node tests/export-finish.browser.cjs
+      - name: Check 1080p extended export with eight overlay tracks
+        run: node tests/export-many-tracks-tail.browser.cjs
+      - name: Check the same extended export with live audio
+        env:
+          MANY_LIVE: '1'
+        run: node tests/export-many-tracks-tail.browser.cjs
       - name: Repeat extension off and on with output audio suspended
         env:
           EXTENSION_TRIALS: '2'

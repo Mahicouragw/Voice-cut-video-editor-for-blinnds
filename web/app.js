@@ -2844,7 +2844,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     return `Noise reduction ${nr}. Ducking ${dk}.${nz} ${tr}.`;
   }
   async function doExportWebCodecs() {
-    const failover = (why) => { throw new Error(why || 'WebCodecs export failed.'); };
+    const failover = (why) => { const error = new Error(why || 'WebCodecs export failed.'); error.retryRecording = true; throw error; };
     // Clear any older file behind the Save button before starting.
     exportedBlob = null;
     exportedVideoEl.removeAttribute('src');
@@ -2891,6 +2891,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#exportProgressContainer').classList.remove('hidden');
     $('#exportProgressContainer').removeAttribute('aria-hidden');
     $('#exportStatus').textContent = 'Exporting. Background continuation depends on your device; keep the app open if possible.';
+    $('#exportProgressBar').style.width = '0%'; $('#exportProgressBar').setAttribute('aria-valuenow', '0');
     setExportProgressText(0);
     announce('Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('direct')) + ' Background continuation depends on your device; keep the app open if possible.');
     // Try a sample-clock mix only for the subset whose source timestamps and
@@ -3033,9 +3034,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
     let tailStartUs = null, tailPicture = null;
     let lastEmitUs = -frameIntervalUs, requestKey = true, audioDone = false, finished = false;
-    let doneResolve = null;
-    const donePromise = new Promise((resolve) => { doneResolve = resolve; });
-    const finishPump = () => { if (!finished) { finished = true; doneResolve(); } };
+    let doneResolve = null, doneReject = null, pumpError = null;
+    const donePromise = new Promise((resolve, reject) => { doneResolve = resolve; doneReject = reject; });
+    const finishPump = () => { if (!finished) { finished = true; if (pumpError) doneReject(pumpError); else doneResolve(); } };
     // This runs on every animation frame. Writing the bar width (a CSS
     // transition restarts on every write), aria-valuenow and the progress
     // text at frame rate churns the accessibility tree TalkBack is walking
@@ -3077,6 +3078,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       exportCleanup = null;
       finishPump();
     };
+    const activeSessionCleanup = exportCleanup;
     try {
       audioSampleRate = audioContext.sampleRate;
       audioChannels = 2;
@@ -3308,6 +3310,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (exportCancelled) { exportCleanup?.(); return; }
       if (!offlinePlan) await prepareOpeningExportAudio();
       if (exportCancelled || !isExporting) return;
+      $('#exportStatus').textContent = 'Exporting video and audio. Keep the app open.';
       video.playbackRate = project.playbackSpeed;
       // A deadline based on video duration is not a progress test: a slow
       // device can legitimately take longer. Never cancel the user's export
@@ -3525,7 +3528,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           reportProgress(clockNowUs() / 1000000);
           scheduleFrame();
         } catch (e) {
-          if (!exportCancelled) { exportCancelled = true; exportCleanup?.(); $('#exportStatus').textContent = 'Export failed: ' + e.message; announce($('#exportStatus').textContent, true); }
+          // A cancelled encoder may reject after a new export has started.
+          // Its errors must not cancel or overwrite the newer export.
+          if (exportCleanup !== activeSessionCleanup) return;
+          if (!exportCancelled && e.retryRecording) { pumpError = e; exportCleanup?.(); }
+          else if (!exportCancelled) { exportCancelled = true; exportCleanup?.(); $('#exportStatus').textContent = 'Export failed: ' + e.message; announce($('#exportStatus').textContent, true); }
         } finally { frameBusy = false; }
       }
       function emitVideo(force) {
@@ -3543,6 +3550,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         } catch (e) { if (offlinePlan) offlineEncoderFailure = e; } finally { try { vf?.close(); } catch (err) {} }
       }
       async function finishExport() {
+        $('#exportStatus').textContent = 'Finishing export. Encoding and checking the file; please keep the app open.';
         clockPause();
         video.pause();
         for (const node of audioNodes.values()) node.element.pause();
@@ -3551,13 +3559,14 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         try { if (pendingVideo) { mux.addVideoSample(pendingVideo.ts, frameIntervalUs, pendingVideo.key, pendingVideo.data); pendingVideo = null; drainMuxer(); } } catch (e) { if (offlinePlan) throw e; }
         try { await venc.flush(); } catch (e) { if (offlinePlan) throw e; }
         try { await aenc.flush(); } catch (e) { if (offlinePlan) throw e; }
+        if (exportCleanup !== activeSessionCleanup) return;
         if (offlinePlan && offlineEncoderFailure) throw new Error('Audio or video encoding failed.');
         // Flush delivers any outputs still queued; drain them into the file.
         try { if (pendingVideo) { mux.addVideoSample(pendingVideo.ts, frameIntervalUs, pendingVideo.key, pendingVideo.data); pendingVideo = null; } } catch (e) { if (offlinePlan) throw e; }
         drainMuxer();
         if (exportCancelled || !isExporting) { exportCleanup?.(); return; }
         let boxes = [];
-        try { boxes = mux.finish(); } catch (e) { exportCleanup?.(); failover('Direct recording produced no file.'); }
+        try { boxes = mux.finish(); } catch (e) { failover('Direct recording produced no file.'); }
         for (const b of boxes) fileParts.push(b);
         // Instagram reads the total length from the file header: patch the
         // real muxed durations in before handing the file over.
@@ -3565,26 +3574,28 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           const moovPart = fileParts.find(b => b.length > 8 && b[4] === 0x6d && b[5] === 0x6f && b[6] === 0x6f && b[7] === 0x76);
           if (moovPart) window.VoiceCutMuxer.patchMoovDurations(moovPart, mux.totalDurations());
         } catch (e) { console.warn('VoiceCut export: the header length patch failed.', e); }
-        exportedBlob = new Blob(fileParts, { type: 'video/mp4' });
+        const completedBlob = new Blob(fileParts, { type: 'video/mp4' });
+        const thisExportCleanup = activeSessionCleanup;
         fileParts.length = 0;
-        const measuredLength = await measureBlobDuration(exportedBlob);
-        // The direct file must prove itself measurable: an unmeasurable
-        // file means this browser cannot play what was just written, so
-        // fall back to the recording path instead of handing it over.
-        const cameOutShort = !exportedBlob.size || !Number.isFinite(measuredLength) || VoiceCutCore.exportLooksShort(measuredLength, exportDuration);
+        const measuredLength = await measureBlobDuration(completedBlob);
+        // A cancelled export may be followed by a new one while this probe
+        // finishes. Never publish or change the newer attempt's file.
+        if (exportCancelled || !isExporting || exportCleanup !== thisExportCleanup) return;
+        // The direct file must prove itself measurable before being offered.
+        const cameOutShort = !completedBlob.size || !Number.isFinite(measuredLength) || VoiceCutCore.exportLooksShort(measuredLength, exportDuration);
         if (cameOutShort) {
-          exportedBlob = null;
-          exportCleanup?.();
           $('#exportStatus').textContent = 'That recording came out short. Trying another way.';
           announce('That recording came out short. Trying another way.');
           failover('WebCodecs file came out short.');
         }
+        const lengthWords = Number.isFinite(measuredLength) ? ' ' + formatExportLength(measuredLength) + '.' : '';
+        const measuredSize = await measureBlobSize(completedBlob);
+        if (exportCancelled || !isExporting || exportCleanup !== thisExportCleanup) return;
+        exportedBlob = completedBlob;
         if (exportUrl) URL.revokeObjectURL(exportUrl);
         exportUrl = URL.createObjectURL(exportedBlob); exportedVideoEl.src = exportUrl;
         for (const id of ['exportedVideo', 'btnPlayExported', 'btnDownloadExported', 'btnShareExported']) $('#' + id).classList.remove('hidden');
         $('#exportProgressBar').style.width = '100%'; $('#exportProgressBar').setAttribute('aria-valuenow', '100'); setExportProgressText(100);
-        const lengthWords = Number.isFinite(measuredLength) ? ' ' + formatExportLength(measuredLength) + '.' : '';
-        const measuredSize = await measureBlobSize(exportedBlob);
         // WebM duration tags often read back as unmeasurable: fall back to
         // the planned length so the Shorts verdict still speaks.
         const verdictDur = Number.isFinite(measuredLength) ? measuredLength : exportDuration;
@@ -3700,6 +3711,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       $('#exportProgressContainer').classList.remove('hidden');
       $('#exportProgressContainer').removeAttribute('aria-hidden');
       $('#exportStatus').textContent = 'Exporting. Background continuation depends on your device; keep the app open if possible.';
+      $('#exportProgressBar').style.width = '0%'; $('#exportProgressBar').setAttribute('aria-valuenow', '0');
       setExportProgressText(0);
       announce(audioOnly ? 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' This file has sound but no picture, so a still background is used. Background continuation depends on your device; keep the app open if possible.' : 'Export started. ' + exportShapeWords() + exportAudioWords(exportAudioSnapshot('recording')) + ' Background continuation depends on your device; keep the app open if possible.');
       await ensureAudioContext().resume();
@@ -3828,6 +3840,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (exportCancelled) { exportCleanup?.(); return; }
       await prepareOpeningExportAudio();
       if (exportCancelled || !isExporting) return;
+      $('#exportStatus').textContent = 'Exporting video and audio. Keep the app open.';
       video.playbackRate = project.playbackSpeed;
       drawFrame();
       if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
@@ -3856,7 +3869,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           if (tailStartAudio !== null) {
             const elapsed = Math.max(0, (audioContext.currentTime - tailStartAudio) * project.playbackSpeed);
             exportTail.position = Math.min(duration + tailLength, duration + elapsed);
-            if (elapsed >= tailLength) { recorder.stop(); return; }
+            if (elapsed >= tailLength) { $('#exportStatus').textContent = 'Finishing export. Checking the file; please keep the app open.'; recorder.stop(); return; }
             syncAudioPlayback(true);
             ctx.drawImage(tailPicture, 0, 0);
             reportProgress(duration + holdsDone + elapsed);
@@ -3899,7 +3912,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             completed += VoiceCutCore.keptRangeLen(range, VoiceCutCore.speedRangesOf(project));
             rangeIndex++;
             if (rangeIndex === ranges.length) {
-              if (!tailLength) { recorder.stop(); return; }
+              if (!tailLength) { $('#exportStatus').textContent = 'Finishing export. Checking the file; please keep the app open.'; recorder.stop(); return; }
               // Capture the last decoded picture at the endpoint, rather than
               // reusing the previous animation-frame sample.
               drawFrame();
@@ -7084,7 +7097,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#btnReadExportProgress').addEventListener('click', () => {
       if (!isExporting) { announce('No export is running.'); return; }
       const pct = Number($('#exportProgressBar').getAttribute('aria-valuenow')) || 0;
-      announce('Export ' + pct + ' percent complete.');
+      const stage = $('#exportStatus').textContent || '';
+      announce('Export ' + pct + ' percent complete. ' + stage);
     });
     $('#btnReadAudioMethod').addEventListener('click', () => {
       const snapshot = window.VoiceCutDebug?.lastExport;
