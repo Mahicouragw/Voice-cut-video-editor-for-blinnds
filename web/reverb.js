@@ -12,6 +12,8 @@
     enabled: true,
     decay: 4.2,       // seconds (RT60)
     preDelayMs: 42,   // milliseconds before reflections begin
+    delayMs: 42,      // milliseconds discrete hall slapback/echo delay
+    delayMix: 0,      // percent discrete delay level (0-100%)
     wet: 19,          // percent (18-20%)
     dry: 81,          // percent (80-82%)
     spaceSize: 100,   // percent (scales reflection spacing & diffusion)
@@ -19,10 +21,38 @@
     lowCutHz: 130,    // Hz high-pass on wet tail to prevent muddy vocals
   });
 
+  const HALL_REVERB_98_PRESET = Object.freeze({
+    enabled: true,
+    decay: 4.8,
+    preDelayMs: 42,
+    delayMs: 42,
+    delayMix: 18,
+    wet: 98,
+    dry: 70,
+    spaceSize: 100,
+    stereoWidth: 100,
+    lowCutHz: 120,
+  });
+
+  const HALL_REVERB_100_PRESET = Object.freeze({
+    enabled: true,
+    decay: 5.5,
+    preDelayMs: 42,
+    delayMs: 42,
+    delayMix: 22,
+    wet: 100,
+    dry: 65,
+    spaceSize: 100,
+    stereoWidth: 100,
+    lowCutHz: 120,
+  });
+
   const DEFAULT_SETTINGS = Object.freeze({
     enabled: false,
     decay: GRAND_HALL_PRESET.decay,
     preDelayMs: GRAND_HALL_PRESET.preDelayMs,
+    delayMs: GRAND_HALL_PRESET.delayMs,
+    delayMix: GRAND_HALL_PRESET.delayMix,
     wet: GRAND_HALL_PRESET.wet,
     dry: GRAND_HALL_PRESET.dry,
     spaceSize: GRAND_HALL_PRESET.spaceSize,
@@ -36,12 +66,22 @@
     return Math.min(hi, Math.max(lo, n));
   }
 
+  function softLimitSample(x) {
+    const ax = Math.abs(x);
+    if (ax <= 0.85) return x;
+    const sign = x < 0 ? -1 : 1;
+    // Smooth knee above 0.85 asymptotically capped below 0.99 without crushing quiet tails.
+    return sign * (0.85 + 0.14 * Math.tanh((ax - 0.85) / 0.14));
+  }
+
   function normalizeSettings(raw) {
     const s = raw || {};
     return {
       enabled: s.enabled === true,
       decay: Math.round(clamp(s.decay, 0.3, 10.0, DEFAULT_SETTINGS.decay) * 100) / 100,
       preDelayMs: Math.round(clamp(s.preDelayMs, 0, 200, DEFAULT_SETTINGS.preDelayMs)),
+      delayMs: Math.round(clamp(s.delayMs, 0, 500, DEFAULT_SETTINGS.delayMs)),
+      delayMix: Math.round(clamp(s.delayMix, 0, 100, DEFAULT_SETTINGS.delayMix)),
       wet: Math.round(clamp(s.wet, 0, 100, DEFAULT_SETTINGS.wet)),
       dry: Math.round(clamp(s.dry, 0, 100, DEFAULT_SETTINGS.dry)),
       spaceSize: Math.round(clamp(s.spaceSize, 10, 100, DEFAULT_SETTINGS.spaceSize)),
@@ -146,11 +186,11 @@
       right[i] = mid - side;
     }
 
-    // Normalize IR RMS energy so changing Decay or Space Size keeps wet level predictable.
+    // Normalize IR RMS energy so 0%..100% scales smoothly without clipping or squashing tails.
     let energy = 0;
     for (let i = 0; i < length; i++) energy += left[i] * left[i] + right[i] * right[i];
     const rms = Math.sqrt(energy / (2 * length));
-    const targetRms = 0.018;
+    const targetRms = 0.0085;
     const norm = rms > 1e-9 ? Math.min(4.0, targetRms / rms) : 1;
     // Also guard against peak > 0.95.
     let peak = 0;
@@ -297,21 +337,28 @@
     const wetR = convolveChannel(mono, ir.right, blockSize, outLen);
     const dryGain = p.dry / 100;
     const wetGain = p.wet / 100;
+    const delaySamples = Math.max(0, Math.round((p.delayMs / 1000) * sampleRate));
+    const delayGain = p.delayMix / 100;
+    const delayFb = 0.28;
+    const dBufL = delaySamples > 0 && delayGain > 0 ? new Float32Array(delaySamples) : null;
+    const dBufR = delaySamples > 0 && delayGain > 0 ? new Float32Array(delaySamples) : null;
+    let dIdx = 0;
     const outL = new Float32Array(outLen);
     const outR = new Float32Array(outLen);
-    let peak = 0;
     for (let i = 0; i < outLen; i++) {
-      const dl = i < inL.length ? inL[i] * dryGain : 0;
-      const dr = i < inR.length ? inR[i] * dryGain : 0;
-      outL[i] = dl + wetL[i] * wetGain;
-      outR[i] = dr + wetR[i] * wetGain;
-      const pk = Math.max(Math.abs(outL[i]), Math.abs(outR[i]));
-      if (pk > peak) peak = pk;
-    }
-    // Soft protection only if wet+dry pushes past 0.99 (prevents clipping).
-    if (peak > 0.99) {
-      const trim = 0.99 / peak;
-      for (let i = 0; i < outLen; i++) { outL[i] *= trim; outR[i] *= trim; }
+      const inLS = i < inL.length ? inL[i] : 0;
+      const inRS = i < inR.length ? inR[i] : 0;
+      let delayedL = 0, delayedR = 0;
+      if (dBufL && dBufR) {
+        delayedL = dBufL[dIdx];
+        delayedR = dBufR[dIdx];
+        dBufL[dIdx] = inLS + delayedL * delayFb;
+        dBufR[dIdx] = inRS + delayedR * delayFb;
+        dIdx++;
+        if (dIdx >= delaySamples) dIdx = 0;
+      }
+      outL[i] = softLimitSample(inLS * dryGain + wetL[i] * wetGain + delayedL * delayGain);
+      outR[i] = softLimitSample(inRS * dryGain + wetR[i] * wetGain + delayedR * delayGain);
     }
     return { channels: [outL, outR], length: outLen };
   }
@@ -324,7 +371,16 @@
     return buf;
   }
 
-  // Build reusable wet/dry Convolver graph node pair in Web Audio.
+  function makeSoftClipCurve(samples = 2048) {
+    const curve = new Float32Array(samples);
+    for (let i = 0; i < samples; i++) {
+      const x = (i * 2) / (samples - 1) - 1;
+      curve[i] = softLimitSample(x * 1.0);
+    }
+    return curve;
+  }
+
+  // Build reusable wet/dry Convolver + Delay graph node pair in Web Audio (matches applyStereo()).
   function createWebAudioNode(audioContext, rawParams) {
     const p = normalizeSettings(rawParams);
     const input = audioContext.createGain();
@@ -333,12 +389,21 @@
     const wetGain = audioContext.createGain();
     const convolver = audioContext.createConvolver();
     convolver.normalize = false; // Normalization is handled identically in generateImpulseResponse.
+    const delayNode = audioContext.createDelay(0.6);
+    const delayFeedback = audioContext.createGain();
+    delayFeedback.gain.value = 0.28;
+    const delayGain = audioContext.createGain();
+    const limiter = audioContext.createWaveShaper();
+    limiter.curve = makeSoftClipCurve(2048);
+    limiter.oversample = 'none';
     let cachedKey = '';
     function update(nextParams) {
       const np = normalizeSettings(nextParams);
+      const now = audioContext.currentTime;
       if (!np.enabled) {
-        dryGain.gain.setValueAtTime(1, audioContext.currentTime);
-        wetGain.gain.setValueAtTime(0, audioContext.currentTime);
+        dryGain.gain.setTargetAtTime(1, now, 0.015);
+        wetGain.gain.setTargetAtTime(0, now, 0.015);
+        delayGain.gain.setTargetAtTime(0, now, 0.015);
         return np;
       }
       const key = settingsKey(np);
@@ -346,15 +411,23 @@
         convolver.buffer = createWebAudioBuffer(audioContext, np);
         cachedKey = key;
       }
-      dryGain.gain.setValueAtTime(np.dry / 100, audioContext.currentTime);
-      wetGain.gain.setValueAtTime(np.wet / 100, audioContext.currentTime);
+      dryGain.gain.setTargetAtTime(np.dry / 100, now, 0.015);
+      wetGain.gain.setTargetAtTime(np.wet / 100, now, 0.015);
+      delayNode.delayTime.setTargetAtTime(Math.max(0.001, np.delayMs / 1000), now, 0.015);
+      delayGain.gain.setTargetAtTime(np.delayMix / 100, now, 0.015);
       return np;
     }
     input.connect(dryGain);
-    dryGain.connect(output);
+    dryGain.connect(limiter);
     input.connect(convolver);
     convolver.connect(wetGain);
-    wetGain.connect(output);
+    wetGain.connect(limiter);
+    input.connect(delayNode);
+    delayNode.connect(delayFeedback);
+    delayFeedback.connect(delayNode);
+    delayNode.connect(delayGain);
+    delayGain.connect(limiter);
+    limiter.connect(output);
     update(p);
     return {
       input,
@@ -365,6 +438,10 @@
         try { dryGain.disconnect(); } catch (e) {}
         try { convolver.disconnect(); } catch (e) {}
         try { wetGain.disconnect(); } catch (e) {}
+        try { delayNode.disconnect(); } catch (e) {}
+        try { delayFeedback.disconnect(); } catch (e) {}
+        try { delayGain.disconnect(); } catch (e) {}
+        try { limiter.disconnect(); } catch (e) {}
         try { output.disconnect(); } catch (e) {}
       },
     };
@@ -372,14 +449,17 @@
 
   const api = {
     GRAND_HALL_PRESET,
+    HALL_REVERB_98_PRESET,
+    HALL_REVERB_100_PRESET,
     DEFAULT_SETTINGS,
+    softLimitSample,
     normalizeSettings,
     settingsKey,
     generateImpulseResponse,
     applyStereo,
     createWebAudioBuffer,
     createWebAudioNode,
-    version: '1.0.0',
+    version: '1.1.0',
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutReverb = api;

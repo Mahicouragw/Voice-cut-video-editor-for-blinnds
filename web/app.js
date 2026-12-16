@@ -768,17 +768,25 @@
     if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
     syncReverbUI();
   }
+  function readReverbNum(id, fallback) {
+    const el = $('#' + id);
+    if (!el || el.value === '') return fallback;
+    const n = Number(el.value);
+    return Number.isFinite(n) ? n : fallback;
+  }
   function readReverbSettingsFromUI() {
     if (!window.VoiceCutReverb) return null;
     return window.VoiceCutReverb.normalizeSettings({
       enabled: Boolean($('#reverbEnabled')?.checked),
-      decay: Number($('#reverbDecay')?.value || 4.2),
-      preDelayMs: Number($('#reverbPreDelay')?.value || 42),
-      wet: Number($('#reverbWet')?.value || 19),
-      dry: Number($('#reverbDry')?.value || 81),
-      spaceSize: Number($('#reverbSpaceSize')?.value || 100),
-      stereoWidth: Number($('#reverbStereoWidth')?.value || 99),
-      lowCutHz: Number($('#reverbLowCut')?.value || 130),
+      decay: readReverbNum('reverbDecay', 4.2),
+      preDelayMs: readReverbNum('reverbPreDelay', 42),
+      delayMs: readReverbNum('reverbDelayMs', 42),
+      delayMix: readReverbNum('reverbDelayMix', 0),
+      wet: readReverbNum('reverbWet', 19),
+      dry: readReverbNum('reverbDry', 81),
+      spaceSize: readReverbNum('reverbSpaceSize', 100),
+      stereoWidth: readReverbNum('reverbStereoWidth', 99),
+      lowCutHz: readReverbNum('reverbLowCut', 130),
     });
   }
   function syncReverbUI() {
@@ -787,24 +795,32 @@
     const s = window.VoiceCutReverb.normalizeSettings(target?.reverb || null);
     const chk = $('#reverbEnabled'); if (chk) chk.checked = s.enabled;
     const set = (id, v) => { const el = $('#' + id); if (el) el.value = String(v); };
-    const txt = (id, v) => { const el = $('#' + id); if (el) el.textContent = String(v); };
+    const txt = (id, v) => { const el = $('#' + id); if (el && el.textContent !== String(v)) el.textContent = String(v); };
+    set('reverbHallAmount', s.wet); set('reverbHallAmountNumber', s.wet); txt('reverbHallAmountVal', s.wet);
     set('reverbDecay', s.decay); txt('reverbDecayVal', s.decay);
-    set('reverbPreDelay', s.preDelayMs); txt('reverbPreDelayVal', s.preDelayMs);
-    set('reverbWet', s.wet); txt('reverbWetVal', s.wet);
-    set('reverbDry', s.dry); txt('reverbDryVal', s.dry);
+    set('reverbPreDelay', s.preDelayMs); set('reverbPreDelayNumber', s.preDelayMs); txt('reverbPreDelayVal', s.preDelayMs);
+    set('reverbDelayMs', s.delayMs); set('reverbDelayMsNumber', s.delayMs); txt('reverbDelayMsVal', s.delayMs);
+    set('reverbDelayMix', s.delayMix); set('reverbDelayMixNumber', s.delayMix); txt('reverbDelayMixVal', s.delayMix);
+    set('reverbWet', s.wet); set('reverbWetNumber', s.wet); txt('reverbWetVal', s.wet);
+    set('reverbDry', s.dry); set('reverbDryNumber', s.dry); txt('reverbDryVal', s.dry);
     set('reverbSpaceSize', s.spaceSize); txt('reverbSpaceSizeVal', s.spaceSize);
     set('reverbStereoWidth', s.stereoWidth); txt('reverbStereoWidthVal', s.stereoWidth);
     set('reverbLowCut', s.lowCutHz); txt('reverbLowCutVal', s.lowCutHz);
     const st = $('#reverbStatus');
-    if (st) st.textContent = s.enabled
-      ? 'Grand Hall Reverb active: decay ' + s.decay + 's, pre-delay ' + s.preDelayMs + 'ms, wet ' + s.wet + '%, dry ' + s.dry + '%, space ' + s.spaceSize + '%, width ' + s.stereoWidth + '%, low-cut ' + s.lowCutHz + ' Hz.'
+    const nextText = s.enabled
+      ? 'Hall Reverb active: ' + s.wet + '% wet, ' + s.dry + '% dry, pre-delay ' + s.preDelayMs + 'ms, delay ' + s.delayMs + 'ms (' + s.delayMix + '% mix), decay ' + s.decay + 's, space ' + s.spaceSize + '%, width ' + s.stereoWidth + '%, low-cut ' + s.lowCutHz + ' Hz.'
       : 'Reverb is off for the selected track.';
+    if (st && st.textContent !== nextText) st.textContent = nextText;
   }
-  function applyReverbSettingsToTarget(targetId, nextSettings) {
+  function applyReverbSettingsToTarget(targetId, nextSettings, recordHistory = true) {
     const obj = getReverbTargetObject(targetId);
     if (!obj || !window.VoiceCutReverb) return;
     obj.reverb = window.VoiceCutReverb.normalizeSettings(nextSettings);
     if (targetId === 'original') {
+      // Ensure the Web Audio ConvolverNode graph is wired immediately during live preview!
+      if (obj.reverb.enabled || originalSource) {
+        try { ensureOriginalGraph(); } catch (e) {}
+      }
       applyOriginalNR();
       const enhanced = project.clips.find(c => c.isEnhancedOriginal);
       if (enhanced) { enhanced.reverb = obj.reverb; createAudioNodeForClip(enhanced); }
@@ -812,44 +828,129 @@
       createAudioNodeForClip(obj);
     }
     syncReverbUI();
-    pushHistory();
+    if (recordHistory) pushHistory();
   }
   function initVocalReverb() {
     refreshReverbTrackList();
     $('#reverbTrackSelect')?.addEventListener('change', syncReverbUI);
-    const sliders = [
+
+    // Master Hall Reverb slider & exact numeric box (0%..100%, auto-enables when > 0)
+    const applyHallAmount = (rawVal, recordHistory) => {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(rawVal) || 0)));
+      const wetEl = $('#reverbWet'); if (wetEl) wetEl.value = String(pct);
+      const wetNum = $('#reverbWetNumber'); if (wetNum) wetNum.value = String(pct);
+      const hallEl = $('#reverbHallAmount'); if (hallEl) hallEl.value = String(pct);
+      const hallNum = $('#reverbHallAmountNumber'); if (hallNum) hallNum.value = String(pct);
+      const chk = $('#reverbEnabled'); if (chk && pct > 0) chk.checked = true;
+      const cur = readReverbSettingsFromUI();
+      if (cur) {
+        cur.wet = pct;
+        if (pct > 0) cur.enabled = true;
+        applyReverbSettingsToTarget(getReverbTargetId(), cur, recordHistory);
+      }
+    };
+    $('#reverbHallAmount')?.addEventListener('input', (e) => applyHallAmount(e.target.value, false));
+    $('#reverbHallAmount')?.addEventListener('change', (e) => { applyHallAmount(e.target.value, true); announce('Hall Reverb set to ' + e.target.value + ' percent.'); });
+    $('#reverbHallAmountNumber')?.addEventListener('change', (e) => { applyHallAmount(e.target.value, true); announce('Hall Reverb set to ' + e.target.value + ' percent.'); });
+
+    // Paired slider + exact number box controls
+    const paired = [
+      ['reverbPreDelay', 'reverbPreDelayNumber', 'reverbPreDelayVal'],
+      ['reverbDelayMs', 'reverbDelayMsNumber', 'reverbDelayMsVal'],
+      ['reverbDelayMix', 'reverbDelayMixNumber', 'reverbDelayMixVal'],
+      ['reverbWet', 'reverbWetNumber', 'reverbWetVal'],
+      ['reverbDry', 'reverbDryNumber', 'reverbDryVal'],
+    ];
+    for (const [sliderId, numId, valId] of paired) {
+      $('#' + sliderId)?.addEventListener('input', (e) => {
+        const nEl = $('#' + numId); if (nEl) nEl.value = e.target.value;
+        const out = $('#' + valId); if (out) out.textContent = e.target.value;
+        if (sliderId === 'reverbWet') {
+          const hEl = $('#reverbHallAmount'); if (hEl) hEl.value = e.target.value;
+          const hNum = $('#reverbHallAmountNumber'); if (hNum) hNum.value = e.target.value;
+          const hVal = $('#reverbHallAmountVal'); if (hVal) hVal.textContent = e.target.value;
+        }
+        applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), false);
+      });
+      $('#' + sliderId)?.addEventListener('change', () => {
+        applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), true);
+      });
+      $('#' + numId)?.addEventListener('change', (e) => {
+        const sEl = $('#' + sliderId); if (sEl) sEl.value = e.target.value;
+        const out = $('#' + valId); if (out) out.textContent = e.target.value;
+        applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), true);
+      });
+    }
+
+    const singles = [
       ['reverbDecay', 'reverbDecayVal'],
-      ['reverbPreDelay', 'reverbPreDelayVal'],
-      ['reverbWet', 'reverbWetVal'],
-      ['reverbDry', 'reverbDryVal'],
       ['reverbSpaceSize', 'reverbSpaceSizeVal'],
       ['reverbStereoWidth', 'reverbStereoWidthVal'],
       ['reverbLowCut', 'reverbLowCutVal'],
     ];
-    for (const [inputId, valId] of sliders) {
+    for (const [inputId, valId] of singles) {
       $('#' + inputId)?.addEventListener('input', (e) => {
         const out = $('#' + valId); if (out) out.textContent = e.target.value;
-        applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI());
+        applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), false);
+      });
+      $('#' + inputId)?.addEventListener('change', () => {
+        applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), true);
       });
     }
+
     $('#reverbEnabled')?.addEventListener('change', () => {
-      applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI());
+      applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), true);
       const enabled = Boolean($('#reverbEnabled')?.checked);
-      announce('Grand Hall Reverb ' + (enabled ? 'enabled' : 'disabled') + ' for ' + (getReverbTargetId() === 'original' ? 'original video audio' : 'selected voice-over') + '.');
+      announce('Hall Reverb ' + (enabled ? 'enabled' : 'disabled') + ' for ' + (getReverbTargetId() === 'original' ? 'original video audio' : 'selected voice-over') + '.');
     });
     $('#btnPresetGrandHall')?.addEventListener('click', () => {
       if (!window.VoiceCutReverb) return;
-      applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.GRAND_HALL_PRESET });
-      announce('Applied Grand Hall Vocal preset (4.2s decay, 42ms pre-delay, 19% wet, 81% dry, 100% space, 99% width, 130 Hz low-cut).');
+      applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.GRAND_HALL_PRESET }, true);
+      announce('Applied Grand Hall Vocal preset (19% hall reverb, 42ms pre-delay, 4.2s decay).');
     });
-    $('#btnPreviewReverb')?.addEventListener('click', () => {
-      if (!project.videoFile) { announce('Load a video first.', true); return; }
-      if (video.paused) { video.play().catch(() => {}); announce('Previewing vocal reverb.'); }
-      else { video.pause(); announce('Preview paused.'); }
+    $('#btnPresetRichHall')?.addEventListener('click', () => {
+      if (!window.VoiceCutReverb) return;
+      applyReverbSettingsToTarget(getReverbTargetId(), {
+        ...window.VoiceCutReverb.GRAND_HALL_PRESET,
+        wet: 50, dry: 75, preDelayMs: 42, delayMs: 42, delayMix: 10, decay: 4.5, spaceSize: 100, stereoWidth: 100,
+      }, true);
+      announce('Applied Rich Hall preset (50% hall reverb, 42ms pre-delay, 42ms delay).');
+    });
+    $('#btnPresetHall98')?.addEventListener('click', () => {
+      if (!window.VoiceCutReverb) return;
+      applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.HALL_REVERB_98_PRESET }, true);
+      announce('Applied Hall Reverb 98% preset (98% wet, 42ms pre-delay, 42ms delay).');
+    });
+    $('#btnPresetHall100')?.addEventListener('click', () => {
+      if (!window.VoiceCutReverb) return;
+      applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.HALL_REVERB_100_PRESET }, true);
+      announce('Applied Full Hall Reverb 100% preset (100% wet, 42ms pre-delay, 42ms delay).');
+    });
+    $('#btnPreviewReverb')?.addEventListener('click', async () => {
+      const targetId = getReverbTargetId();
+      if (targetId === 'original' && !project.videoFile) { announce('Load a video first.', true); return; }
+      try {
+        const ctx = ensureAudioContext();
+        if (ctx.state === 'suspended') await ctx.resume();
+        if (targetId === 'original') {
+          ensureOriginalGraph();
+          applyOriginalNR();
+        } else {
+          const voClip = getReverbTargetObject(targetId);
+          if (voClip && !audioNodes.get(voClip.id)) createAudioNodeForClip(voClip);
+        }
+      } catch (e) {}
+      if (video.paused) {
+        try { await video.play(); syncAudioPlayback(); announce('Previewing Hall Reverb live.'); }
+        catch { announce('Press Play to preview Hall Reverb.', true); }
+      } else {
+        video.pause();
+        announce('Preview paused.');
+      }
     });
     $('#btnResetReverb')?.addEventListener('click', () => {
       if (!window.VoiceCutReverb) return;
-      applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.DEFAULT_SETTINGS });
+      applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.DEFAULT_SETTINGS }, true);
       announce('Vocal reverb reset to off.');
     });
   }
@@ -3150,6 +3251,9 @@
       catch(e){announce(e.message,true);return;}
     }
     ensureAudioContext();
+    if (project.originalAudio?.reverb?.enabled === true) {
+      try { ensureOriginalGraph(); applyOriginalNR(); } catch (e) {}
+    }
     video.playbackRate = project.playbackSpeed;
     video.play();
     announce('Playing video.');
