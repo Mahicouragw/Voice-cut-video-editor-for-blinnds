@@ -2552,7 +2552,7 @@
   let exportCleanup = null;
   let lockedExportControls = [];
   function lockExportControls(lock) {
-    if(lock) { lockedExportControls = [...document.querySelectorAll('button,input,select,textarea')].filter(el=>el.id!=='btnCancelExport' && el.id!=='btnReadExportProgress' && !el.disabled); lockedExportControls.forEach(el=>el.disabled=true); }
+    if(lock) { lockedExportControls = [...document.querySelectorAll('button,input,select,textarea')].filter(el=>el.id!=='btnCancelExport' && el.id!=='btnReadExportProgress' && el.id!=='btnReadAudioMethod' && !el.disabled); lockedExportControls.forEach(el=>el.disabled=true); }
     else { lockedExportControls.forEach(el=>el.disabled=false); lockedExportControls=[]; }
   }
   let exportCancelled = false;
@@ -2915,9 +2915,22 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           hasOriginalAudio: true, sourceTimelineAlignmentVerified: true,
           maxInputBytes: 192 * 1024 * 1024, maxDecodedBytes: 192 * 1024 * 1024,
           isCancelled: () => preparationCancelled || exportCancelled || !isExporting,
-          decode: (file, sampleRate) => window.VoiceCutOfflineMp4Decoder.decode(file, sampleRate, {
-            isCancelled: () => preparationCancelled || exportCancelled || !isExporting, maxPcmBytes: 192 * 1024 * 1024,
-          }),
+          decode: async (file, sampleRate, {role}) => {
+            const options = {isCancelled: () => preparationCancelled || exportCancelled || !isExporting, maxPcmBytes: 192 * 1024 * 1024};
+            // Checked WAVE and MP3 overlays have no MP4 edit list. Identify
+            // their formats by bytes, never the extension. Original video requires the
+            // strict MP4 timestamp mapping.
+            if (role === 'overlay') {
+              const head = new Uint8Array(await file.slice(0,12).arrayBuffer());
+              if (window.VoiceCutOfflineWaveDecoder && head.length === 12 && String.fromCharCode(...head.subarray(0,4)) === 'RIFF' &&
+                  String.fromCharCode(...head.subarray(8,12)) === 'WAVE')
+                return window.VoiceCutOfflineWaveDecoder.decode(file, sampleRate, options);
+              if (window.VoiceCutOfflineMp3Decoder && head.length >= 3 &&
+                  ((head[0] === 73 && head[1] === 68 && head[2] === 51) || (head[0] === 255 && (head[1] & 0xe0) === 0xe0)))
+                return window.VoiceCutOfflineMp3Decoder.decode(file, sampleRate, options);
+            }
+            return window.VoiceCutOfflineMp4Decoder.decode(file, sampleRate, options);
+          },
         });
         if (preparationCancelled || exportCancelled || !isExporting) return;
         offlinePlan = prepared.plan;
@@ -3016,7 +3029,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       videoFrames: 0, driftUs: 0, lifecycle: { hidden: 0, visible: 0 }, finalDuration: NaN,
     };
     let pendingVideo = null; // duration chaining: each output's length is the gap to the next stamp
-    let raf = 0, timeout = 0, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
+    let raf = 0, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
     let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
     let tailStartUs = null, tailPicture = null;
     let lastEmitUs = -frameIntervalUs, requestKey = true, audioDone = false, finished = false;
@@ -3039,10 +3052,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     };
     // An export is a job the user started: leaving the app must not cancel
     // it. Frames do not arrive while the page is hidden, so a timer drives the
-    // same pump then, and the watchdog below never cancels a hidden export.
+    // same pump then; the system may still suspend a hidden WebView.
     let bgFrameTimer = 0;
     exportCleanup = () => {
-      cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
+      cancelAnimationFrame(raf); clearTimeout(bgFrameTimer); clearInterval(audioTick);
       exportCutHold = false;
       exportTail = null; exportMusicEnd = null;
       cancelOpeningExportAudio();
@@ -3296,20 +3309,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (!offlinePlan) await prepareOpeningExportAudio();
       if (exportCancelled || !isExporting) return;
       video.playbackRate = project.playbackSpeed;
-      const armExportWatchdog = () => {
-        const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
-        const armedVisible = exportVisibleNow();
-        timeout = setTimeout(() => {
-          // The budget counts only time the page could actually run. Hidden
-          // pages have their timers throttled or frozen, so a slow hidden
-          // export is healthy, not hung: if the visible clock says the job
-          // has not had its full budget yet, wait for it instead of
-          // cancelling the job the user comes back to.
-          if (exportVisibleNow() - armedVisible < budgetMs) { armExportWatchdog(); return; }
-          cancelExport();
-        }, budgetMs);
-      };
-      armExportWatchdog();
+      // A deadline based on video duration is not a progress test: a slow
+      // device can legitimately take longer. Never cancel the user's export
+      // simply because that budget elapsed; the Cancel button remains available.
       await video.play();
       syncDirectAudio();
       // Independent audio has no playback/worklet startup to wait for.
@@ -3620,6 +3622,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       announce('The video file is no longer attached to this project. Your edits are safe. Reconnect the same video file, then export again.', true);
       return;
     }
+    // Do not report an earlier project's audio method while this attempt is
+    // still choosing its exporter. Retries set a fresh snapshot themselves.
+    if (exportAttempt === 0 && window.VoiceCutDebug) window.VoiceCutDebug.lastExport = null;
     let recorder;
     try {
       // Direct MP4 first: deterministic H.264 + AAC that plays everywhere,
@@ -3740,7 +3745,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       };
       const canvasStream = exportCanvas.captureStream(Number(project.fps));
       const stream = new MediaStream([...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
-      let raf, timeout, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
+      let raf, completed = 0, rangeIndex = 0, lastAnnouncement = -1, lastCt = null, lastCtWall = 0;
       let freezeIndex = 0, holdsDone = 0, freezeHoldUntil = 0, frozenTime = 0, currentHold = 0, holdStart = 0;
       let tailStartAudio = null, tailPicture = null;
       // Same percent-only DOM writes as the direct path: frame-rate writes
@@ -3758,7 +3763,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // pump down, it never stops or cancels the export.
       let bgFrameTimer = 0;
       exportCleanup = () => {
-        cancelAnimationFrame(raf); clearTimeout(timeout); clearTimeout(bgFrameTimer); clearInterval(audioTick);
+        cancelAnimationFrame(raf); clearTimeout(bgFrameTimer); clearInterval(audioTick);
         exportCutHold = false;
         exportTail = null; exportMusicEnd = null;
         cancelOpeningExportAudio();
@@ -3830,17 +3835,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       await video.play();
       syncAudioPlayback(true);
       recorder.start(250);
-      const armExportWatchdog = () => {
-        const budgetMs = (exportDuration / project.playbackSpeed + 60) * 1000;
-        const armedVisible = exportVisibleNow();
-        timeout = setTimeout(() => {
-          // Same visible-time budget as the direct path: hidden time froze
-          // this page's timers, so it must not count against the recording.
-          if (exportVisibleNow() - armedVisible < budgetMs) { armExportWatchdog(); return; }
-          cancelExport();
-        }, budgetMs);
-      };
-      armExportWatchdog();
+      // Recording may take longer than the video on a busy device. Do not
+      // discard it solely because a duration-based deadline has elapsed.
       const scheduleFrame = () => {
         cancelAnimationFrame(raf); clearTimeout(bgFrameTimer);
         if (document.hidden) bgFrameTimer = setTimeout(frame, 33);
@@ -7089,6 +7085,18 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (!isExporting) { announce('No export is running.'); return; }
       const pct = Number($('#exportProgressBar').getAttribute('aria-valuenow')) || 0;
       announce('Export ' + pct + ' percent complete.');
+    });
+    $('#btnReadAudioMethod').addEventListener('click', () => {
+      const snapshot = window.VoiceCutDebug?.lastExport;
+      if (!snapshot) { announce('No export audio method is available yet. Start an export or try again after audio preparation.'); return; }
+      const label = isExporting ? 'Export audio method: ' : 'Last export attempt audio method: ';
+      if (snapshot.audioMode === 'offline') {
+        announce(label + 'independent mixing. The sound does not use the live playback audio graph.');
+      } else if (snapshot.audioMode === 'live-capture' || snapshot.path === 'recording') {
+        announce(label + 'live recording. Device audio focus may affect the recorded sound.');
+      } else {
+        announce('The export audio method is not available yet. Try again after audio preparation.');
+      }
     });
     $('#btnPlayExported').addEventListener('click', ()=>{ exportedVideoEl.play(); });
     $('#btnDownloadExported').addEventListener('click', async ()=>{

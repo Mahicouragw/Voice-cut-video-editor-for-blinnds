@@ -9,6 +9,8 @@ const path = require('node:path');
 const duration = Number(process.env.SOAK_DURATION || 127);
 const cut = process.env.SOAK_CUT === '1';
 const reopen = process.env.SOAK_REOPEN === '1';
+const mixedAudio = process.env.SOAK_MIXED_AUDIO === '1';
+const secondIsSfx = process.env.SOAK_SECOND_SFX === '1';
 const sourceDuration = duration + (cut ? 5 : 0);
 const trials = Number(process.env.SOAK_TRIALS || 3);
 const format = process.env.SOAK_FORMAT || 'mp4';
@@ -27,9 +29,9 @@ const skews = (process.env.SOAK_SKEW || '0').split(',').map(Number);
 const dir = path.resolve('artifacts/multitrack-soak');
 fs.mkdirSync(dir,{recursive:true});
 const ff = args => execFileSync('ffmpeg',['-v','error',...args]);
-const video = path.join(dir,'original.mp4'), music1=path.join(dir,'music1.m4a'), music2=path.join(dir,'music2.m4a');
+const video = path.join(dir,'original.mp4'), music1=path.join(dir,mixedAudio?'music1.mp3':'music1.m4a'), music2=path.join(dir,mixedAudio?'effect.wav':'music2.m4a');
 ff(['-f','lavfi','-i',moving ? `testsrc2=size=320x180:rate=24:duration=${sourceDuration}` : `color=c=blue:s=320x180:r=24:d=${sourceDuration}`,'-f','lavfi','-i',`sine=frequency=440:duration=${sourceDuration}`,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',video]);
-for (const [file,freq] of [[music1,660],[music2,880]]) ff(['-f','lavfi','-i',`sine=frequency=${freq}:duration=${sourceDuration}`,'-c:a','aac','-b:a','128k','-y',file]);
+for (const [file,freq,codec] of [[music1,660,mixedAudio?'libmp3lame':'aac'],[music2,880,mixedAudio?'pcm_s16le':'aac']]) ff(['-f','lavfi','-i',`sine=frequency=${freq}:duration=${sourceDuration}`,'-c:a',codec,'-y',file]);
 function frequencyPower(pcm, start, length, hz) {
   const w=2*Math.PI*hz/48000; let re=0,im=0;
   for(let i=0;i<length;i++){const x=pcm[start+i];re+=x*Math.cos(w*i);im+=x*Math.sin(w*i);}
@@ -57,14 +59,20 @@ function frequencyPower(pcm, start, length, hz) {
         await page.locator('#mainVideo').evaluate(v=>v.currentTime=0);
       }
       for (const [idx,file] of [[1,music1],[2,music2]]) {
-        await page.setInputFiles('#fileAudio',file);
-        await page.waitForFunction(n=>document.querySelector('#statusText').textContent.includes(`Music Track ${n} added`),idx,{timeout:30000});
+        if (idx===2 && secondIsSfx) {
+          await page.locator('#tab-audio').click();await page.locator('#subSfx').click();
+          const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(file);
+          await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Sound effect Track 1 added'),{},{timeout:30000});
+        } else {
+          await page.setInputFiles('#fileAudio',file);
+          await page.waitForFunction(n=>document.querySelector('#statusText').textContent.includes(`Music Track ${n} added`),idx,{timeout:30000});
+        }
       }
       if(levels) {
         await page.locator('#tab-clips').click();
         await page.locator('#origVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));},configured[0]);
         for(const [track,value] of [[1,configured[1]],[2,configured[2]]]) {
-          await page.locator(`#timelineContainer .clip[data-clip-id][aria-label^="Music Track ${track}."]`).click();
+          await page.locator(`#timelineContainer .clip[data-clip-id][aria-label^="${track===2 && secondIsSfx ? 'Sound effect Track 1' : 'Music Track '+track}."]`).click();
           await page.locator('#selVolumeSlider').evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));},value);
         }
       }

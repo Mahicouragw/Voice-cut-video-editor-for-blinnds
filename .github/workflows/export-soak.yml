@@ -1,7 +1,7 @@
 name: Repeated multitrack audio export
 on:
   pull_request:
-    paths: ['index.html', 'web/**', 'tests/export-*.browser.cjs', 'tests/track-*.browser.cjs', 'tests/replace-*.browser.cjs', 'tests/cleanup-*.browser.cjs', 'tests/cleanup-*.test.js', 'tests/track-*.test.js', 'tests/offline-*.test.js', 'tests/offline-*.browser.cjs', '.github/workflows/export-soak.yml']
+    paths: ['index.html', 'web/**', 'tests/export-*.browser.cjs', 'tests/track-*.browser.cjs', 'tests/replace-*.browser.cjs', 'tests/cleanup-*.browser.cjs', 'tests/cleanup-*.test.js', 'tests/track-*.test.js', 'tests/offline-*.test.js', 'tests/offline-*.browser.cjs', 'tests/grand-hall-*.test.js', 'tests/grand-hall-*.browser.cjs', 'tests/experimental/**', '.github/workflows/export-soak.yml']
 permissions:
   contents: read
 jobs:
@@ -382,6 +382,22 @@ jobs:
           node tests/cleanup-chunks.browser.cjs
           node tests/export-enhanced-original.browser.cjs
           node tests/export-offline-cuts.browser.cjs
+          node tests/export-wave-cuts.browser.cjs
+          node tests/offline-mp3-timing.browser.cjs
+      - name: Unintegrated Grand Hall prototypes
+        shell: bash
+        run: |
+          for test in tests/grand-hall-{prototype,stem,windows,project-plan,mixer,encoded,editor-experiment,preview,preview-live,storage}.browser.cjs; do
+            echo "Running $test"
+            if node "$test" > /tmp/voicecut-hall-test.log 2>&1; then
+              cat /tmp/voicecut-hall-test.log
+            else
+              cat /tmp/voicecut-hall-test.log
+              log_output="$(tail -n 60 /tmp/voicecut-hall-test.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+              echo "::error title=Hall test $test::${log_output}"
+              exit 1
+            fi
+          done
       - name: Repeat 127-second reopened cut projects with 5 and 20 percent music
         env:
           SOAK_OFFLINE: '1'
@@ -391,6 +407,33 @@ jobs:
           SOAK_CONFIGURED_LEVELS: '100,5,20'
           SOAK_CUT: '1'
           SOAK_REOPEN: '1'
+          SOAK_DURATION: '127'
+          SOAK_TRIALS: '2'
+        run: node tests/export-multitrack-soak.browser.cjs
+
+  mixed-format-edited-export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npx playwright install --with-deps chromium
+      - name: Reopened 127-second cut with MP3 music and WAVE effect
+        env:
+          SOAK_OFFLINE: '1'
+          SOAK_SUSPEND: '1'
+          SOAK_LEVELS: '1'
+          SOAK_PROGRESS_CONTINUOUS: '1'
+          SOAK_CONFIGURED_LEVELS: '100,5,20'
+          SOAK_CUT: '1'
+          SOAK_REOPEN: '1'
+          SOAK_MIXED_AUDIO: '1'
+          SOAK_SECOND_SFX: '1'
           SOAK_DURATION: '127'
           SOAK_TRIALS: '2'
         run: node tests/export-multitrack-soak.browser.cjs

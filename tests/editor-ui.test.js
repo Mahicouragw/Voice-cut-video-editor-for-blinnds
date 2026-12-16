@@ -487,14 +487,14 @@ test('completion notifications are on by default and asked for when an export st
   assert.match(page, /Background export service is unavailable/);
 });
 
-test('an export keeps running when the app goes to the background', () => {
+test('hiding the app does not directly cancel an export', () => {
   // Hiding the page used to cancel the export outright, so leaving the app
   // killed the job and no completion notification could ever arrive.
   assert.doesNotMatch(page, /document\.addEventListener\('visibilitychange', visibility\)/);
   assert.doesNotMatch(page, /if \(document\.hidden\) cancelExport\(\);/);
   assert.match(page, /const scheduleFrame = \(\) =>/);
   assert.match(page, /bgFrameTimer = setTimeout\(frame, 33\)/);
-  assert.match(page, /never cancels a hidden export/);
+  assert.match(page, /the system may still suspend a hidden WebView/);
 });
 
 test('export deadlines measure visible time only, so leaving the app cannot cancel them', () => {
@@ -517,11 +517,10 @@ test('export deadlines measure visible time only, so leaving the app cannot canc
   assert.match(page, /exportVisibleNow\(\) - lastChunkVisibleAt > 8000/);
 });
 
-test('export watchdog budget counts visible time, never wall-clock hidden time', () => {
-  // The overall watchdog deadline must also pause while hidden: otherwise
-  // leaving the app for a long export makes the watchdog fire on return.
-  assert.match(page, /const armedVisible = exportVisibleNow\(\)/);
-  assert.match(page, /exportVisibleNow\(\) - armedVisible < budgetMs/);
+test('slow exports are not cancelled by a duration-based watchdog', () => {
+  assert.doesNotMatch(page, /armExportWatchdog/);
+  assert.doesNotMatch(page, /exportDuration \/ project.playbackSpeed \+ 60/);
+  assert.match(page, /btnCancelExport.*addEventListener\('click', cancelExport\)/);
 });
 
 test('export progress only touches the page when the percent actually changes', () => {
@@ -609,7 +608,6 @@ test('export checks delivery lag on the audio render clock, and waits for post-h
 test('export stamps video on the audio render clock while deadlines use visible time', () => {
   assert.match(page, /const now = offlinePlan \? performance\.now\(\) \/ 1000 : audioContext\.currentTime;/);
   assert.match(page, /clockAudio = offlinePlan \? performance\.now\(\) \/ 1000 : audioContext\.currentTime/);
-  assert.match(page, /exportVisibleNow\(\) - armedVisible < budgetMs/);
   assert.match(page, /Sound capture stopped during export/);
 });
 
@@ -652,7 +650,7 @@ test('deleted video ranges keep continuous music without jumping', () => {
 });
 
 test('export cancellation is honoured by both engines and leaves no partial file', () => {
-  // Cancel button and watchdog both set exportCancelled; cleanup stops the
+  // The Cancel button sets exportCancelled; cleanup stops the
   // recorder/encoder and reports cancellation instead of a partial file.
   assert.match(page, /exportCancelled = true/);
   assert.match(page, /Export cancelled\. No partial file saved/);

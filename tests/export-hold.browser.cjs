@@ -44,6 +44,9 @@ const assert = require('node:assert/strict');
         };
       });
       await page.goto('http://127.0.0.1:3102');
+      // This regression deliberately exercises live capture and its holds.
+      // WAV is also independently mixable now, so select the intended path.
+      await page.evaluate(()=>{window.VoiceCutOfflineProjectAudio=null;});
       await page.setInputFiles('#fileVideo',video);
       await page.waitForFunction(()=>document.querySelector('#mainVideo').duration > 5,{}, {timeout:30000});
       await page.setInputFiles('#fileAudio',music);
@@ -66,13 +69,18 @@ const assert = require('node:assert/strict');
       await page.locator('#tab-export').click();
       await page.locator('#exportFormat').selectOption(format);
       await page.locator('#btnDoExport').click();
+      await page.waitForFunction(()=>{const s=window.VoiceCutDebug?.lastExport;return s && (s.audioMode==='live-capture' || s.path==='recording');},{},{timeout:30000});
+      await page.locator('#btnReadAudioMethod').click();
+      assert.match(await page.locator('#statusText').innerText(), /Export audio method: live recording/);
       await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{}, {timeout:120000});
+      await page.locator('#btnReadAudioMethod').click();
+      assert.match(await page.locator('#statusText').innerText(), /Last export attempt audio method: live recording/);
       if (format === 'mp4') {
         const state = await page.evaluate(()=>({test:window.testHold, delayed:window.testDelayedBlocks, diag:window.VoiceCutDebug?.lastExport?.diag}));
         if (mode === 'forced') assert.ok(state.test.entered && state.test.resumed, 'forced audio wait must actually be entered and resumed');
         if (mode === 'delayed') assert.ok(state.delayed.started && state.delayed.delivered > 1, 'actual worklet blocks must be delayed and delivered');
         assert.equal(state.diag?.engine, 'direct', 'the test must exercise the direct MP4 path');
-        assert.equal(state.diag?.audioTrack, 'worklet', 'unsupported WAV input must retain the live-capture path');
+        assert.equal(state.diag?.audioTrack, 'worklet', 'the forced live-capture path must use the worklet');
         assert.ok(state.diag.audioHoldCount >= 1, 'direct exporter must register a hold');
       }
       const pending = page.waitForEvent('download');
@@ -96,6 +104,7 @@ const assert = require('node:assert/strict');
     // catch-up and produce a successful file full of silence.
     const failed = await browser.newPage();
     await failed.goto('http://127.0.0.1:3102');
+    await failed.evaluate(()=>{window.VoiceCutOfflineProjectAudio=null;});
     await failed.setInputFiles('#fileVideo', video);
     await failed.waitForFunction(()=>document.querySelector('#mainVideo').duration > 5,{}, {timeout:30000});
     await failed.setInputFiles('#fileAudio', music);
