@@ -147,7 +147,69 @@
     if(first>=last) return null;
     return {sourceOffset:first-blockStart, movieStart:w.movieStart+first-w.mediaStart, frames:last-first};
   }
-  const api={inspect,sampleWindow,mapBlock,UnsupportedTimeline};
+  // Lightweight header-only check using Blob.slice() so silent MP4 videos
+  // (screen recordings, visual renders) do not force live audio capture.
+  // Returns true if a 'soun' track exists, false if a valid moov has tracks
+  // without 'soun', or null if the container cannot be classified safely.
+  async function hasAudioTrack(file) {
+    if (!file || typeof file.slice !== 'function' || !Number.isFinite(file.size) || file.size < 16) return null;
+    const typeOf = (bytes, p) => String.fromCharCode(bytes[p], bytes[p + 1], bytes[p + 2], bytes[p + 3]);
+    let pos = 0, seenFtyp = false, moovStart = -1, moovEnd = -1, hops = 0;
+    while (pos + 8 <= file.size && hops++ < 256) {
+      const head = new Uint8Array(await file.slice(pos, Math.min(file.size, pos + 16)).arrayBuffer());
+      if (head.length < 8) return null;
+      const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+      let size = view.getUint32(0), header = 8;
+      const name = typeOf(head, 4);
+      if (size === 1) {
+        if (head.length < 16) return null;
+        const big = view.getBigUint64(8);
+        if (big > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+        size = Number(big); header = 16;
+      } else if (size === 0) size = file.size - pos;
+      if (size < header || pos + size > file.size) return null;
+      if (hops === 1) { if (name !== 'ftyp') return null; seenFtyp = true; }
+      if (name === 'moov') {
+        if (moovStart >= 0) return null;
+        moovStart = pos + header; moovEnd = pos + size;
+      }
+      pos += size;
+    }
+    if (!seenFtyp || moovStart < 0 || moovEnd - moovStart > 32 * 1024 * 1024) return null;
+    const moov = new Uint8Array(await file.slice(moovStart, moovEnd).arrayBuffer());
+    const mv = new DataView(moov.buffer, moov.byteOffset, moov.byteLength);
+    const listBoxes = (start, end) => {
+      const out = []; let p = start;
+      while (p + 8 <= end) {
+        let size = mv.getUint32(p), header = 8;
+        const name = typeOf(moov, p + 4);
+        if (size === 1) {
+          if (p + 16 > end) return null;
+          const big = mv.getBigUint64(p + 8);
+          if (big > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+          size = Number(big); header = 16;
+        } else if (size === 0) size = end - p;
+        if (size < header || p + size > end) return null;
+        out.push({ type: name, start: p + header, end: p + size });
+        p += size;
+      }
+      return out;
+    };
+    const movie = listBoxes(0, moov.length);
+    if (!movie) return null;
+    const traks = movie.filter(x => x.type === 'trak');
+    if (!traks.length) return null;
+    for (const trak of traks) {
+      const children = listBoxes(trak.start, trak.end);
+      const mdia = children && children.find(x => x.type === 'mdia');
+      if (!mdia) continue;
+      const media = listBoxes(mdia.start, mdia.end);
+      const hdlr = media && media.find(x => x.type === 'hdlr');
+      if (hdlr && hdlr.start + 12 <= hdlr.end && typeOf(moov, hdlr.start + 8) === 'soun') return true;
+    }
+    return false;
+  }
+  const api={inspect,sampleWindow,mapBlock,hasAudioTrack,UnsupportedTimeline};
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   else root.VoiceCutOfflineMp4Timeline=api;
 })(globalThis);

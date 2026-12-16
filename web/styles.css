@@ -155,7 +155,9 @@
   .countdown { font-size:48px; font-weight:900; text-align:center; padding:40px; }
   .capture-preview { display:block; width:100%; max-height:52vh; aspect-ratio:16/9; object-fit:contain; background:#000; border-radius:var(--radius-sm); }
   .capture-preview.hidden { display:none; }
+  .export-progress-wrap { margin:12px 0; }
   .export-progress { height:8px; background: var(--bg4); border-radius:4px; overflow:hidden; margin:12px 0; }
+  .export-progress-wrap .export-progress { margin:0 0 8px 0; }
   .export-progress-bar { height:100%; background: var(--accent); width:0%; transition: width 0.3s; }
   .kbd { display:inline-flex; padding:2px 6px; background: var(--bg4); border:1px solid var(--border); border-bottom-width:2px; border-radius:4px; font-family: ui-monospace, monospace; font-size:12px; }
   @media (max-width: 768px) {

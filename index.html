@@ -931,7 +931,7 @@
           <option value="medium">Medium</option>
           <option value="strong">Strong</option>
           <option value="voicefocus">Voice Focus</option>
-          <option value="ultra">Ultra \u2014 strongest</option>
+          <option value="ultra">Ultra — strongest</option>
         </select>
       </div>
     </div>
@@ -1220,8 +1220,121 @@
       <label for="captionText">Caption text</label><textarea id="captionText" rows="3" maxlength="1000"></textarea>
       <button id="btnSaveCaption">Save caption changes</button><button id="btnAddCaption">Add caption at playhead</button><button id="btnDeleteCaption">Delete selected caption</button>
       <div class="divider"></div>
+      <h3 id="aiCaptionHeading">AI Caption Editor</h3>
+      <p id="aiCaptionHelp">Describe how captions should look and behave: which timestamp range, duration per caption, pairs of words (for example, 2 words at a time), progressive streaming reveal, shifting times, single line, uppercase, filler word removal, or rewriting text. You can undo after applying.</p>
+      <label for="aiCaptionInstruction">Describe caption changes</label>
+      <textarea id="aiCaptionInstruction" rows="3" maxlength="2000" aria-describedby="aiCaptionHelp" placeholder="Example: From 0:00 to 0:30 show captions in 2-word pairs with progressive streaming and max 1.5 seconds each."></textarea>
+      <label><input type="checkbox" id="aiCaptionUseCloud" checked> Use cloud AI for free-form rewriting (timing, pairs, and streaming also work with the built-in editor)</label>
+      <div class="flex gap-8 wrap">
+        <button id="btnAiEditCaptions" class="primary">Apply AI Caption Edit</button>
+        <button id="btnCancelAiCaptionEdit" disabled>Cancel AI edit</button>
+      </div>
+      <p id="aiCaptionStatus" role="status" aria-live="polite">Describe a caption edit above to reshape timestamps, durations, pairs, streaming style, or wording.</p>
+      <div class="divider"></div>
       <button id="btnDownloadSRT">Download SRT subtitles</button><button id="btnDownloadVTT">Download VTT subtitles</button><button id="btnClearCaptions">Clear all captions</button>
       <p>Burned-in captions cannot be switched off in the finished video. Leave that option unchecked if you want separate, switchable subtitle files instead. Review all captions before publishing.</p>
+    </section>
+
+    <!-- AI Video Editor Chat -->
+    <section id="section-editor-chat" class="card" aria-labelledby="editorChatHeading">
+      <h2 id="editorChatHeading">AI Video Editor Chat</h2>
+      <p id="editorChatHelp">Speak or type what you want changed in your video: cut unwanted timestamps, set track volumes, remove background voices or door slams and claps, apply Grand Hall Vocal reverb, reshape captions (pairs, streaming, duration), or open music, sound effect, and voice-over prompts. Undo is available for applied edits.</p>
+      <label for="editorChatInput">Describe your edit</label>
+      <textarea id="editorChatInput" rows="3" maxlength="2000" aria-describedby="editorChatHelp" placeholder="Example: Cut from 0:10 to 0:15, set music volume to 15%, apply Clear Foreground Voice, and show captions in 2-word pairs."></textarea>
+      <label><input type="checkbox" id="editorChatUseCloud" checked> Use cloud AI for free-form spoken requests (cuts, volumes, cleanup, reverb, and caption timing also work with built-in commands)</label>
+      <div class="flex gap-8 wrap">
+        <button id="btnRunEditorChat" class="primary">Apply Chat Edit</button>
+        <button id="btnCancelEditorChat" disabled>Cancel chat edit</button>
+      </div>
+      <p id="editorChatStatus" role="status" aria-live="polite">Tell me what to change in your video and I will apply it step by step.</p>
+    </section>
+
+    <!-- Dialogue Cleanup & Background Voice Removal -->
+    <section id="section-dialogue-cleanup" class="card" aria-labelledby="dialogueCleanupHeading">
+      <h2 id="dialogueCleanupHeading">Dialogue Cleanup — Clear Foreground Voice</h2>
+      <p>Separates your main speaking voice from unwanted background noise, quieter background conversations, door closing sounds, knocks, and clapping. Original audio is always preserved so you can compare or restore it at any time. Note: when two people speak at equal loudness simultaneously on one microphone, complete separation is not guaranteed.</p>
+      <div class="flex gap-8 wrap">
+        <button id="btnPresetClearVoice" class="primary">Apply Clear Foreground Voice Preset</button>
+        <button id="btnRunDialogueCleanup">Process Original Audio</button>
+        <button id="btnToggleDialogueAB" disabled>Compare: Original / Cleaned</button>
+        <button id="btnPreviewDialogue">Preview</button>
+        <button id="btnResetDialogueCleanup">Reset to Original</button>
+      </div>
+      <label class="mt-8"><input type="checkbox" id="dialogueIsolationToggle"> Dialogue Isolation: On/Off</label>
+      <div class="grid grid-2 mt-8">
+        <div>
+          <label for="dialogueBgVoice">Background Voice Reduction (<span id="dialogueBgVoiceVal">0</span>%)</label>
+          <input id="dialogueBgVoice" type="range" min="0" max="100" value="0" aria-label="Background voice reduction percentage">
+        </div>
+        <div>
+          <label for="dialogueTransient">Door Slam &amp; Clap Reduction (<span id="dialogueTransientVal">0</span>%)</label>
+          <input id="dialogueTransient" type="range" min="0" max="100" value="0" aria-label="Door closing and clapping transient reduction percentage">
+        </div>
+        <div>
+          <label for="dialogueNoise">Noise Reduction (<span id="dialogueNoiseVal">0</span>%)</label>
+          <input id="dialogueNoise" type="range" min="0" max="100" value="0" aria-label="Stationary noise reduction percentage">
+        </div>
+        <div>
+          <label for="dialoguePreserve">Foreground Voice Preservation (<span id="dialoguePreserveVal">85</span>%)</label>
+          <input id="dialoguePreserve" type="range" min="10" max="100" value="85" aria-label="Foreground voice preservation percentage">
+        </div>
+        <div>
+          <label for="dialogueStrength">Processing Strength (<span id="dialogueStrengthVal">0</span>%)</label>
+          <input id="dialogueStrength" type="range" min="0" max="100" value="0" aria-label="Dialogue cleanup processing strength percentage">
+        </div>
+      </div>
+      <p id="dialogueCleanupStatus" role="status" aria-live="polite">Original audio active. Choose Clear Foreground Voice to reduce background voices, noise, door slams, and claps.</p>
+    </section>
+
+    <!-- Grand Hall Vocal Reverb -->
+    <section id="section-reverb" class="card" aria-labelledby="reverbHeading">
+      <h2 id="reverbHeading">Grand Hall Vocal Reverb</h2>
+      <p>Spacious vocal reverb for original video audio and recorded or imported voice-over tracks only. Music and sound effects are never given reverb automatically. Preview and final export use the exact same impulse response.</p>
+      <div class="grid grid-2">
+        <div>
+          <label for="reverbTrackSelect">Vocal track</label>
+          <select id="reverbTrackSelect" aria-label="Select original audio or voice-over track for reverb">
+            <option value="original">Original Video Audio</option>
+          </select>
+        </div>
+        <div class="flex gap-8 wrap items-center">
+          <button id="btnPresetGrandHall" class="primary">Apply Grand Hall Vocal</button>
+          <button id="btnPreviewReverb">Preview</button>
+          <button id="btnResetReverb">Reset</button>
+        </div>
+      </div>
+      <label class="mt-8"><input type="checkbox" id="reverbEnabled"> Grand Hall Reverb: On/Off</label>
+      <div class="grid grid-2 mt-8">
+        <div>
+          <label for="reverbDecay">Reverb Decay (<span id="reverbDecayVal">4.2</span> s)</label>
+          <input id="reverbDecay" type="range" min="0.3" max="10" step="0.1" value="4.2" aria-label="Reverb decay time in seconds">
+        </div>
+        <div>
+          <label for="reverbPreDelay">Pre-Delay (<span id="reverbPreDelayVal">42</span> ms)</label>
+          <input id="reverbPreDelay" type="range" min="0" max="200" step="1" value="42" aria-label="Reverb pre-delay in milliseconds">
+        </div>
+        <div>
+          <label for="reverbWet">Wet Mix (<span id="reverbWetVal">19</span>%)</label>
+          <input id="reverbWet" type="range" min="0" max="100" step="1" value="19" aria-label="Reverb wet mix percentage">
+        </div>
+        <div>
+          <label for="reverbDry">Dry Mix (<span id="reverbDryVal">81</span>%)</label>
+          <input id="reverbDry" type="range" min="0" max="100" step="1" value="81" aria-label="Reverb dry mix percentage">
+        </div>
+        <div>
+          <label for="reverbSpaceSize">Space Size (<span id="reverbSpaceSizeVal">100</span>%)</label>
+          <input id="reverbSpaceSize" type="range" min="10" max="100" step="1" value="100" aria-label="Reverb hall space size percentage">
+        </div>
+        <div>
+          <label for="reverbStereoWidth">Stereo Width (<span id="reverbStereoWidthVal">99</span>%)</label>
+          <input id="reverbStereoWidth" type="range" min="0" max="100" step="1" value="99" aria-label="Reverb stereo width percentage">
+        </div>
+        <div>
+          <label for="reverbLowCut">Tail Low-Cut (<span id="reverbLowCutVal">130</span> Hz)</label>
+          <input id="reverbLowCut" type="range" min="20" max="600" step="5" value="130" aria-label="Reverb tail low-cut frequency in hertz">
+        </div>
+      </div>
+      <p id="reverbStatus" role="status" aria-live="polite">Reverb is off for the selected track.</p>
     </section>
 
     <!-- Audio TOOLS -->
@@ -1237,7 +1350,7 @@
             <option value="medium">Medium</option>
             <option value="strong">Strong</option>
             <option value="voicefocus">Voice Focus</option>
-            <option value="ultra">Ultra \u2014 strongest</option>
+            <option value="ultra">Ultra — strongest</option>
           </select>
         </div>
         <div>
@@ -1249,7 +1362,7 @@
         </div>
         <div class="flex gap-8 wrap items-center" style="align-self:end;">
           <button id="btnPreviewNoiseReduction" aria-label="Preview noise reduction before and after, button">Preview Before/After</button>
-          <span id="noiseReductionStatus" role="status" aria-live="off" class="badge">Noise reduction enabled. Medium strength.</span>
+          <span id="noiseReductionStatus" role="status" aria-live="off" class="badge">Noise reduction off. Original sound untouched.</span>
         </div>
       </div>
 
@@ -1392,7 +1505,7 @@
               <option value="medium">Medium</option>
               <option value="strong">Strong</option>
               <option value="voicefocus">Voice Focus</option>
-              <option value="ultra">Ultra \u2014 strongest</option>
+              <option value="ultra">Ultra — strongest</option>
             </select>
           </div>
           <div>
@@ -1469,9 +1582,11 @@
       <div id="exportSummary" class="mt-16" role="region" aria-live="polite" style="background:var(--bg3); padding:12px; border-radius:8px; font-family:ui-monospace, monospace; font-size:14px;">
         No video loaded.
       </div>
-      <div class="export-progress hidden" id="exportProgressContainer" aria-hidden="true">
-        <div class="export-progress-bar" id="exportProgressBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Export progress"></div>
-        <span id="exportProgressText" aria-live="off" style="font-size:14px; color:var(--text2);">Export progress: 0 percent.</span>
+      <div id="exportProgressContainer" class="export-progress-wrap hidden" aria-hidden="true">
+        <div class="export-progress">
+          <div class="export-progress-bar" id="exportProgressBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Export progress"></div>
+        </div>
+        <span id="exportProgressText" aria-live="off" style="display:block; font-size:14px; line-height:1.4; color:var(--text2);">Export progress: 0 percent.</span>
       </div>
       <div id="exportStatus" role="status" aria-live="assertive" class="mt-16"></div>
       <div class="flex gap-8 wrap mt-16">
@@ -1599,7 +1714,7 @@
       <span class="badge warning" aria-hidden="true">Audio Processing</span>
     </div>
     <div class="dialog-body">
-      <p id="aiProcessingDesc" style="color:var(--text2);">[STRING_PLACEHOLDER_1]</p>
+      <p id="aiProcessingDesc" style="color:var(--text2);">Cleaning background noise while keeping speech clear. Listen to the before and after preview before applying.</p>
 
       <div style="background:var(--bg3); padding:12px; border-radius:8px; margin:16px 0;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -1672,6 +1787,9 @@
 <script src="web/offline-mp4-decoder.js" defer></script>
 <script src="web/offline-wave-decoder.js" defer></script>
 <script src="web/offline-mp3-decoder.js" defer></script>
+<script src="web/reverb.js" defer></script>
+<script src="web/dialogue-cleanup.js" defer></script>
+<script src="web/editor-chat.js" defer></script>
 <script src="web/studio.js" defer></script>
 <script src="web/app.js" defer></script>
 </body>

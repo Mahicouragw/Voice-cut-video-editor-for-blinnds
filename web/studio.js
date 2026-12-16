@@ -241,74 +241,78 @@
           },
           error: onEncodeError,
         });
-        venc.configure({ codec: vCodec, width: dims.width, height: dims.height, bitrate: 4500000, framerate: fps, avc: { format: 'avc' } });
+        let aenc = null;
+        try {
+          venc.configure({ codec: vCodec, width: dims.width, height: dims.height, bitrate: 4500000, framerate: fps, avc: { format: 'avc' } });
 
-        const aenc = new root.AudioEncoder({
-          output: (chunk, meta) => {
-            if (!mux.audioCfg) {
-              const desc = meta?.decoderConfig?.description;
-              mux.setAudioConfig({
-                codec: aCodec === 'mp4a.40.2' ? 'aac' : 'opus',
-                sampleRate, channels: 2, bitrate: 128000,
-                asc: desc ? new Uint8Array(desc) : null,
-              });
+          aenc = new root.AudioEncoder({
+            output: (chunk, meta) => {
+              if (!mux.audioCfg) {
+                const desc = meta?.decoderConfig?.description;
+                mux.setAudioConfig({
+                  codec: aCodec === 'mp4a.40.2' ? 'aac' : 'opus',
+                  sampleRate, channels: 2, bitrate: 128000,
+                  asc: desc ? new Uint8Array(desc) : null,
+                });
+              }
+              const data = new Uint8Array(chunk.byteLength);
+              chunk.copyTo(data);
+              mux.addAudioSample(chunk.timestamp, chunk.duration || Math.round(1024 / sampleRate * 1000000), data);
+              drain();
+            },
+            error: onEncodeError,
+          });
+          aenc.configure({ codec: aCodec, sampleRate, numberOfChannels: 2, bitrate: 128000 });
+
+          for (let fi = 0; fi < totalFrames; fi++) {
+            const t = fi / fps;
+            const img = images.length ? images[Math.min(images.length - 1, Math.floor((fi / totalFrames) * images.length))] : null;
+            const segProgress = images.length > 1
+              ? ((fi / totalFrames) * images.length) % 1
+              : fi / Math.max(1, totalFrames - 1);
+            const waveStart = Math.floor(t * sampleRate);
+            const waveSlice = showWaveform ? ch0.subarray(waveStart, Math.min(ch0.length, waveStart + Math.floor(sampleRate / fps))) : null;
+            const cap = cues.length && root.VoiceCutCaptions?.active ? root.VoiceCutCaptions.active(cues, t) : '';
+            const motions = ['zoomIn', 'zoomOut', 'panRight'];
+            const curMotion = motion === 'auto' ? motions[Math.floor((fi / totalFrames) * images.length) % motions.length] : motion;
+
+            drawStudioFrame(ctx, dims.width, dims.height, {
+              image: img, progress: segProgress, motion: curMotion,
+              title, subtitle, waveform: waveSlice, captionText: cap,
+            });
+            const vf = new root.VideoFrame(canvas, { timestamp: fi * frameUs, duration: frameUs });
+            venc.encode(vf, { keyFrame: fi % fps === 0 });
+            vf.close();
+            if (encodeError) throw encodeError;
+            if (venc.encodeQueueSize > 30) await new Promise(r => setTimeout(r, 0));
+            if (typeof onProgress === 'function' && (fi % 6 === 0 || fi === totalFrames - 1)) {
+              onProgress(Math.round(((fi + 1) / totalFrames) * 85));
             }
-            const data = new Uint8Array(chunk.byteLength);
-            chunk.copyTo(data);
-            mux.addAudioSample(chunk.timestamp, chunk.duration || Math.round(1024 / sampleRate * 1000000), data);
-            drain();
-          },
-          error: onEncodeError,
-        });
-        aenc.configure({ codec: aCodec, sampleRate, numberOfChannels: 2, bitrate: 128000 });
-
-        for (let fi = 0; fi < totalFrames; fi++) {
-          const t = fi / fps;
-          const img = images.length ? images[Math.min(images.length - 1, Math.floor((fi / totalFrames) * images.length))] : null;
-          const segProgress = images.length > 1
-            ? ((fi / totalFrames) * images.length) % 1
-            : fi / Math.max(1, totalFrames - 1);
-          const waveStart = Math.floor(t * sampleRate);
-          const waveSlice = showWaveform ? ch0.subarray(waveStart, Math.min(ch0.length, waveStart + Math.floor(sampleRate / fps))) : null;
-          const cap = cues.length && root.VoiceCutCaptions?.active ? root.VoiceCutCaptions.active(cues, t) : '';
-          const motions = ['zoomIn', 'zoomOut', 'panRight'];
-          const curMotion = motion === 'auto' ? motions[Math.floor((fi / totalFrames) * images.length) % motions.length] : motion;
-
-          drawStudioFrame(ctx, dims.width, dims.height, {
-            image: img, progress: segProgress, motion: curMotion,
-            title, subtitle, waveform: waveSlice, captionText: cap,
-          });
-          const vf = new root.VideoFrame(canvas, { timestamp: fi * frameUs, duration: frameUs });
-          venc.encode(vf, { keyFrame: fi % fps === 0 });
-          vf.close();
-          if (encodeError) throw encodeError;
-          if (venc.encodeQueueSize > 30) await new Promise(r => setTimeout(r, 0));
-          if (typeof onProgress === 'function' && (fi % 6 === 0 || fi === totalFrames - 1)) {
-            onProgress(Math.round(((fi + 1) / totalFrames) * 85));
           }
-        }
 
-        const BLOCK = 1024;
-        for (let off = 0, b = 0; off < totalAudioFrames; off += BLOCK, b++) {
-          const buf = new Float32Array(BLOCK * 2);
-          const take = Math.min(BLOCK, totalAudioFrames - off);
-          buf.set(ch0.subarray(off, off + take), 0);
-          buf.set(ch1.subarray(off, off + take), BLOCK);
-          const ad = new root.AudioData({
-            format: 'f32-planar', sampleRate, numberOfFrames: BLOCK,
-            numberOfChannels: 2, timestamp: Math.round((b * BLOCK * 1000000) / sampleRate), data: buf.buffer,
-          });
-          aenc.encode(ad);
-          ad.close();
+          const BLOCK = 1024;
+          for (let off = 0, b = 0; off < totalAudioFrames; off += BLOCK, b++) {
+            const buf = new Float32Array(BLOCK * 2);
+            const take = Math.min(BLOCK, totalAudioFrames - off);
+            buf.set(ch0.subarray(off, off + take), 0);
+            buf.set(ch1.subarray(off, off + take), BLOCK);
+            const ad = new root.AudioData({
+              format: 'f32-planar', sampleRate, numberOfFrames: BLOCK,
+              numberOfChannels: 2, timestamp: Math.round((b * BLOCK * 1000000) / sampleRate), data: buf.buffer,
+            });
+            aenc.encode(ad);
+            ad.close();
+            if (encodeError) throw encodeError;
+            if (aenc.encodeQueueSize > 60) await new Promise(r => setTimeout(r, 0));
+          }
+
+          await venc.flush();
+          await aenc.flush();
           if (encodeError) throw encodeError;
-          if (aenc.encodeQueueSize > 60) await new Promise(r => setTimeout(r, 0));
+        } finally {
+          try { if (venc.state !== 'closed') venc.close(); } catch {}
+          try { if (aenc && aenc.state !== 'closed') aenc.close(); } catch {}
         }
-
-        await venc.flush();
-        await aenc.flush();
-        if (encodeError) { venc.close(); aenc.close(); throw encodeError; }
-        venc.close();
-        aenc.close();
         if (pendingV) {
           mux.addVideoSample(pendingV.ts, frameUs, pendingV.key, pendingV.data);
           pendingV = null;
@@ -350,7 +354,9 @@
       const p = Math.min(1, elapsed / totalSec);
       const img = images.length ? images[Math.min(images.length - 1, Math.floor(p * images.length))] : null;
       const cap = cues.length && root.VoiceCutCaptions?.active ? root.VoiceCutCaptions.active(cues, elapsed) : '';
-      drawStudioFrame(ctx, dims.width, dims.height, { image: img, progress: p, motion, title, subtitle, captionText: cap });
+      const waveStart = Math.floor(elapsed * sampleRate);
+      const waveSlice = showWaveform ? ch0.subarray(waveStart, Math.min(ch0.length, waveStart + Math.floor(sampleRate / fps))) : null;
+      drawStudioFrame(ctx, dims.width, dims.height, { image: img, progress: p, motion, title, subtitle, waveform: waveSlice, captionText: cap });
       if (typeof onProgress === 'function') onProgress(Math.min(99, Math.round(p * 100)));
       await new Promise(r => setTimeout(r, Math.round(1000 / fps)));
     }

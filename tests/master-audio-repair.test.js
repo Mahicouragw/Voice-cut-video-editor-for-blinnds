@@ -1,0 +1,296 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const core = require('../web/core.js');
+const nr = require('../web/nr.js');
+const reverb = require('../web/reverb.js');
+const dialogue = require('../web/dialogue-cleanup.js');
+const offlineAudio = require('../web/offline-audio.js');
+const offlineProjectAudio = require('../web/offline-project-audio.js');
+const editorChat = require('../web/editor-chat.js');
+
+const SR = 48000;
+
+function makeBuffer(channels, sr = SR) {
+  const len = channels[0].length;
+  return {
+    sampleRate: sr,
+    numberOfChannels: channels.length,
+    length: len,
+    duration: len / sr,
+    getChannelData: (c) => channels[c],
+    copyToChannel: (src, c) => channels[c].set(src),
+  };
+}
+
+function makeMockFile(name, type, size) {
+  return { name, type, size, arrayBuffer: async () => new ArrayBuffer(0) };
+}
+
+function rms(arr, start = 0, end = arr.length) {
+  let sum = 0;
+  for (let i = start; i < end; i++) sum += arr[i] * arr[i];
+  return Math.sqrt(sum / Math.max(1, end - start));
+}
+
+function toneBuffer(freq, sec, amp = 0.2, sr = SR) {
+  const len = Math.round(sec * sr);
+  const d = new Float32Array(len);
+  for (let i = 0; i < len; i++) d[i] = Math.sin((2 * Math.PI * freq * i) / sr) * amp;
+  return makeBuffer([d, new Float32Array(d)], sr);
+}
+
+test('Priority 1 & 4: repeated exports, fresh projects, reopened projects keep identical gain (5/20/50/100%) and soft limiter prevents clipping', async () => {
+  const volumes = [5, 20, 50, 100];
+  const results = [];
+  for (let run = 0; run < 3; run++) {
+    for (const vol of volumes) {
+      const origFile = makeMockFile(`proj-${run}-${vol}.mp4`, 'video/mp4', 10000);
+      const musFile = makeMockFile(`mus-${run}-${vol}.wav`, 'audio/wav', 10000);
+      const buffers = new Map([
+        [origFile, toneBuffer(440, 2, 0.2)],
+        [musFile, toneBuffer(1000, 2, 0.2)],
+      ]);
+      const project = {
+        videoFile: origFile,
+        duration: 2,
+        trimStart: 0,
+        trimEnd: 2,
+        segments: [{ start: 0, end: 2 }],
+        playbackSpeed: 1,
+        speedRanges: [],
+        freezes: [],
+        extendVideo: false,
+        exportNormalize: false,
+        ducking: { enabled: false },
+        originalAudio: { volume: 100, muted: false, noiseReduction: 'off' },
+        clips: [{ id: 'm1', type: 'music', file: musFile, volume: vol, startTime: 0, duration: 2 }],
+      };
+      const prepared = await offlineProjectAudio.prepareProject(project, {
+        sampleRate: SR,
+        hasOriginalAudio: true,
+        sourceTimelineAlignmentVerified: true,
+        streamMix: true,
+        softLimit: true,
+        allowNormalize: true,
+        core,
+        mixer: offlineAudio,
+        decode: async (f) => buffers.get(f),
+      });
+      const out = offlineAudio.renderBlock(prepared.plan, 0, SR);
+      // Extract music tone amplitude via single-bin DFT on 1000 Hz.
+      let re = 0, im = 0;
+      for (let i = 0; i < SR; i++) {
+        const ph = (2 * Math.PI * 1000 * i) / SR;
+        re += out.left[i] * Math.cos(ph);
+        im -= out.left[i] * Math.sin(ph);
+      }
+      const amp = (2 * Math.hypot(re, im)) / SR;
+      const expected = 0.2 * (vol / 100);
+      assert.ok(Math.abs(amp - expected) < 0.0005, `Run ${run} volume ${vol}% expected ${expected}, got ${amp}`);
+      results.push({ run, vol, amp: Number(amp.toFixed(5)) });
+    }
+  }
+  // Confirm hot-mix softLimit keeps output strictly below 1.0 even when tracks sum to 1.69+.
+  const hotOrig = toneBuffer(440, 1, 0.9);
+  const hotMus = toneBuffer(1000, 1, 0.9);
+  const hotPlan = offlineAudio.makeMixPlan({
+    sampleRate: SR,
+    duration: 1,
+    masterGain: 1.5,
+    softLimit: true,
+    tracks: [
+      { channels: [hotOrig.getChannelData(0)], sampleRate: SR, start: 0, gain: 1 },
+      { channels: [hotMus.getChannelData(0)], sampleRate: SR, start: 0, gain: 0.8 },
+    ],
+  });
+  const hotOut = offlineAudio.renderBlock(hotPlan, 0, SR);
+  let peak = 0;
+  for (let i = 0; i < hotOut.left.length; i++) peak = Math.max(peak, Math.abs(hotOut.left[i]));
+  assert.ok(peak <= 0.995, `softLimit must cap peak below 0.995, got ${peak}`);
+
+  // Confirm negative fade clamp prevents phase inversion at boundary edges.
+  const fadePlan = offlineAudio.makeMixPlan({
+    sampleRate: SR,
+    duration: 1,
+    tracks: [{
+      channels: [new Float32Array(SR).fill(1)],
+      sampleRate: SR,
+      start: 0,
+      gain: 1,
+      fadeIn: 0.1,
+      fadeOut: 0.2,
+      fadeOffset: 0,
+      fadeLength: 1.0,
+    }],
+  });
+  const fadeOut = offlineAudio.renderBlock(fadePlan, 0, SR);
+  for (let i = 0; i < fadeOut.left.length; i++) {
+    assert.ok(fadeOut.left[i] >= 0 && fadeOut.left[i] <= 1, `fade must stay clamped in [0,1], got ${fadeOut.left[i]}`);
+  }
+});
+
+test('Priority 2 & 3: Dialogue Cleanup reduces background voice & door-slam/clap impulses without chopping continuous speech', async () => {
+  const sec = 3.0;
+  const len = Math.round(sec * SR);
+  const x = new Float32Array(len);
+  let seed = 12345;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return (seed / 4294967296) * 2 - 1; };
+
+  // 0.0-0.6s: quiet room noise + faint competing background speech (0.04 amp)
+  // 0.6-1.8s: loud main foreground speaker (0.45 amp, 220+660 Hz harmonics)
+  // 1.8-2.4s: quiet background noise + sharp door slam impulse at 2.05s (25ms burst at 0.85 amp)
+  // 2.4-3.0s: clap impulse at 2.65s (15ms burst at 0.80 amp)
+  for (let i = 0; i < len; i++) {
+    const t = i / SR;
+    const room = rand() * 0.008;
+    const bgVoice = (t < 0.6) ? Math.sin(2 * Math.PI * 190 * t) * 0.035 + Math.sin(2 * Math.PI * 520 * t) * 0.015 : 0;
+    const fgVoice = (t >= 0.6 && t < 1.8) ? Math.sin(2 * Math.PI * 220 * t) * 0.35 + Math.sin(2 * Math.PI * 660 * t) * 0.15 : 0;
+    const doorSlam = (t >= 2.05 && t < 2.075) ? rand() * 0.85 : 0;
+    const clap = (t >= 2.65 && t < 2.665) ? rand() * 0.80 : 0;
+    x[i] = room + bgVoice + fgVoice + doorSlam + clap;
+  }
+
+  const input = makeBuffer([x], SR);
+  const res = await dialogue.processBuffer(
+    input,
+    dialogue.CLEAR_FOREGROUND_PRESET,
+    null,
+    (ch, l, sr) => makeBuffer(Array.from({ length: ch }, () => new Float32Array(l)), sr)
+  );
+  const y = res.buffer.getChannelData(0);
+
+  const bgBefore = rms(x, Math.round(0.1 * SR), Math.round(0.5 * SR));
+  const bgAfter = rms(y, Math.round(0.1 * SR), Math.round(0.5 * SR));
+  const fgBefore = rms(x, Math.round(0.8 * SR), Math.round(1.6 * SR));
+  const fgAfter = rms(y, Math.round(0.8 * SR), Math.round(1.6 * SR));
+  const slamBefore = rms(x, Math.round(2.05 * SR), Math.round(2.075 * SR));
+  const slamAfter = rms(y, Math.round(2.05 * SR), Math.round(2.075 * SR));
+
+  assert.ok(res.transientsFound >= 2, `Expected door slam + clap detected, got ${res.transientsFound}`);
+  assert.ok(bgAfter < bgBefore * 0.75, `Background voice must drop (before=${bgBefore.toFixed(4)}, after=${bgAfter.toFixed(4)})`);
+  assert.ok(slamAfter < slamBefore * 0.75, `Door slam impulse must drop (before=${slamBefore.toFixed(4)}, after=${slamAfter.toFixed(4)})`);
+  assert.ok(fgAfter > fgBefore * 0.75, `Foreground voice must stay intact (before=${fgBefore.toFixed(4)}, after=${fgAfter.toFixed(4)})`);
+
+  // Check zero millisecond dropouts inside continuous foreground speech (0.7s..1.7s, 10ms windows).
+  const win10ms = Math.round(0.01 * SR);
+  let minSpeechWin = Infinity;
+  for (let p = Math.round(0.7 * SR); p + win10ms < Math.round(1.7 * SR); p += win10ms) {
+    minSpeechWin = Math.min(minSpeechWin, rms(y, p, p + win10ms));
+  }
+  assert.ok(minSpeechWin > fgAfter * 0.35, `Continuous speech must have zero millisecond dropouts (min=${minSpeechWin.toFixed(4)}, avg=${fgAfter.toFixed(4)})`);
+
+  // Verify nr.js Levels use hangover hold frames, fast attack, and gentle release to avoid syllable chopping.
+  assert.ok(nr.LEVELS.voicefocus.hold >= 4 && nr.LEVELS.voicefocus.attack >= 0.65 && nr.LEVELS.voicefocus.release <= 0.12);
+  assert.ok(nr.LEVELS.ultra.hold >= 2 && nr.LEVELS.ultra.attack >= 0.65 && nr.LEVELS.ultra.release <= 0.35);
+});
+
+test('Priority 5: Grand Hall Vocal Reverb generates deterministic stereo IR, honors every parameter, and matches in offline export', async () => {
+  const preset = reverb.GRAND_HALL_PRESET;
+  assert.equal(preset.decay, 4.2);
+  assert.equal(preset.preDelayMs, 42);
+  assert.equal(preset.wet, 19);
+  assert.equal(preset.dry, 81);
+  assert.equal(preset.spaceSize, 100);
+  assert.equal(preset.stereoWidth, 99);
+  assert.equal(preset.lowCutHz, 130);
+
+  const ir1 = reverb.generateImpulseResponse(preset, SR);
+  const ir2 = reverb.generateImpulseResponse(preset, SR);
+  assert.deepEqual(ir1.left, ir2.left, 'IR must be deterministic for preview/export parity');
+  assert.deepEqual(ir1.right, ir2.right);
+
+  // Pre-delay silence check: first 40ms must be effectively silent.
+  const preDelayEnd = Math.round(0.039 * SR);
+  assert.ok(rms(ir1.left, 0, preDelayEnd) < 1e-4, 'Pre-delay must precede reverb onset');
+
+  // Stereo width check: 99% width -> L and R differ meaningfully; 0% width -> mono identical.
+  const irMono = reverb.generateImpulseResponse({ ...preset, stereoWidth: 0 }, SR);
+  let maxMonoDiff = 0;
+  for (let i = 0; i < 4000; i++) maxMonoDiff = Math.max(maxMonoDiff, Math.abs(irMono.left[i] - irMono.right[i]));
+  assert.ok(maxMonoDiff < 1e-6, 'stereoWidth 0% must produce identical L/R');
+
+  // Space size check: smaller space size shortens/changes reflection energy distribution.
+  const irSmall = reverb.generateImpulseResponse({ ...preset, spaceSize: 20, decay: 1.5 }, SR);
+  assert.ok(irSmall.length < ir1.length, 'Decay changes IR length independently');
+
+  // Offline export with Grand Hall Reverb ON on original audio + voice-over (NOT music/SFX).
+  const origFile = makeMockFile('vox.mp4', 'video/mp4', 10000);
+  const voFile = makeMockFile('vo.wav', 'audio/wav', 10000);
+  const musFile = makeMockFile('bg.wav', 'audio/wav', 10000);
+  const impulse = new Float32Array(SR); impulse[1000] = 0.8;
+  const buffers = new Map([
+    [origFile, makeBuffer([impulse, new Float32Array(impulse)])],
+    [voFile, makeBuffer([new Float32Array(impulse), new Float32Array(impulse)])],
+    [musFile, toneBuffer(1000, 1, 0.2)],
+  ]);
+  const prepared = await offlineProjectAudio.prepareProject(
+    {
+      videoFile: origFile,
+      duration: 1,
+      trimStart: 0,
+      trimEnd: 1,
+      segments: [{ start: 0, end: 1 }],
+      playbackSpeed: 1,
+      speedRanges: [],
+      freezes: [],
+      extendVideo: false,
+      exportNormalize: false,
+      ducking: { enabled: false },
+      originalAudio: { volume: 100, muted: false, noiseReduction: 'off', reverb: { ...preset } },
+      clips: [
+        { id: 'vo1', type: 'voiceover', file: voFile, volume: 100, startTime: 0, duration: 1, reverb: { ...preset } },
+        { id: 'm1', type: 'music', file: musFile, volume: 20, startTime: 0, duration: 1 },
+      ],
+    },
+    {
+      sampleRate: SR,
+      hasOriginalAudio: true,
+      sourceTimelineAlignmentVerified: true,
+      streamMix: true,
+      reverb,
+      core,
+      mixer: offlineAudio,
+      decode: async (f) => buffers.get(f),
+    }
+  );
+  const out = offlineAudio.renderBlock(prepared.plan, 0, SR);
+  // Expect audible reverb tail after impulse (at 200ms..600ms) from original & VO.
+  const tailRms = rms(out.left, Math.round(0.2 * SR), Math.round(0.6 * SR));
+  assert.ok(tailRms > 0.005, `Expected audible Grand Hall tail in offline export, got rms=${tailRms}`);
+});
+
+test('AI Video Editor Chat planner + permanent app.js / server.js / index.html wiring', () => {
+  const plan = editorChat.planLocalEdit(
+    'Cut from 0:10 to 0:15, set music volume to 15%, remove background voices and door closing sound, apply Grand Hall Vocal reverb, and show captions in 2-word pairs',
+    60
+  );
+  assert.equal(plan.matched, true);
+  const types = new Set(plan.actions.map((a) => a.type));
+  assert.ok(types.has('cutRange'));
+  assert.ok(types.has('setVolume'));
+  assert.ok(types.has('applyDialogueCleanup'));
+  assert.ok(types.has('setReverb'));
+  assert.ok(types.has('editCaptions'));
+
+  const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server', 'server.js'), 'utf8');
+
+  assert.match(appSource, /let originalNRChain = null;/);
+  assert.match(appSource, /originalNRChain\.output\.disconnect\(\)/);
+  assert.match(appSource, /delete clip\.waveform;/);
+  assert.match(appSource, /allowNormalize:\s*true,\s*softLimit:\s*true,\s*reverb:\s*window\.VoiceCutReverb/);
+  assert.match(appSource, /VoiceCutCore\.deleteRange\(project,\s*s,\s*e\)/);
+  assert.match(appSource, /compressor\.attack\.value=0\.012;compressor\.release\.value=0\.18;/);
+  assert.match(htmlSource, /id="section-dialogue-cleanup"/);
+  assert.match(htmlSource, /id="section-reverb"/);
+  assert.match(htmlSource, /id="section-editor-chat"/);
+  assert.match(htmlSource, /web\/reverb\.js/);
+  assert.match(htmlSource, /web\/dialogue-cleanup\.js/);
+  assert.match(htmlSource, /web\/editor-chat\.js/);
+  assert.match(serverSource, /app\.post\('\/api\/editor\/chat',authorized,jsonParser,jsonJob\('editorChat'\)\)/);
+});

@@ -2,6 +2,10 @@
  * Unsupported decoding, edits and effects must be rejected by the project
  * planner; this module does not implement them or choose the export path.
  *
+ * Gain mapping (exact preview/export parity):
+ *   linearAmplitude = percent / 100   (5% = 0.05 / -26.0 dB, 20% = 0.20 / -14.0 dB,
+ *                                      50% = 0.50 / -6.0 dB, 100% = 1.00 / 0.0 dB)
+ *
  * Inputs are already-decoded mono/stereo Float32 PCM at a shared sample rate.
  * Call renderBlock in ascending or arbitrary sample ranges; no audio device,
  * wall clock, media element, background timer or AudioContext is consulted.
@@ -72,7 +76,17 @@
       }
       return {channels: track.channels, start, trimStart, frames, gain, fadeIn, fadeOut, fadeOffset, fadeLength, stopAt, silence, points, muted: track.muted === true};
     });
-    return {sampleRate: rate, length, tracks};
+    const masterGain = number(options.masterGain ?? 1, 'master gain');
+    const softLimit = options.softLimit === true;
+    return {sampleRate: rate, length, tracks, masterGain, softLimit};
+  }
+  // Transparent soft knee above 0.95 prevents harsh digital clipping when
+  // overlapping loud tracks sum > 1.0, while remaining bit-exact below 0.95.
+  function softClipSample(x) {
+    const a = Math.abs(x);
+    if (a <= 0.95) return x;
+    const knee = 0.95 + 0.04 * Math.tanh((a - 0.95) / 0.04);
+    return x < 0 ? -knee : knee;
   }
   function renderBlock(plan, firstFrame, count) {
     if (!plan || !Array.isArray(plan.tracks) || !Number.isSafeInteger(firstFrame) || !Number.isSafeInteger(count) ||
@@ -91,6 +105,7 @@
         let fade = 1;
         if (t.fadeIn > 0) fade = Math.min(fade, (t.fadeOffset + pos) / t.fadeIn);
         if (t.fadeOut > 0) fade = Math.min(fade, (t.fadeLength - t.fadeOffset - pos) / t.fadeOut);
+        fade = Math.max(0, Math.min(1, fade));
         let automationGain = 1;
         if (t.points.length) {
           while (pointIndex + 1 < t.points.length && t.points[pointIndex + 1].frame <= pos) pointIndex++;
@@ -103,10 +118,18 @@
         right[dest] += t.channels[t.channels.length - 1][source] * gain;
       }
     }
-    // No per-track limiting or hidden gain: the encoder receives the true mix.
+    const mg = plan.masterGain == null ? 1 : plan.masterGain;
+    if (mg !== 1 || plan.softLimit) {
+      for (let i = 0; i < count; i++) {
+        const l = left[i] * mg;
+        const r = right[i] * mg;
+        left[i] = plan.softLimit ? softClipSample(l) : l;
+        right[i] = plan.softLimit ? softClipSample(r) : r;
+      }
+    }
     return {left, right};
   }
-  const api = {makeMixPlan, renderBlock};
+  const api = {makeMixPlan, renderBlock, softClipSample};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutOfflineAudio = api;
 })(globalThis);
