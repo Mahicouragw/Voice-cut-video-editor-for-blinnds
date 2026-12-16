@@ -11,7 +11,8 @@ function context(sampleRate=48000) {
 test('Grand Hall preset is opt-in and settings reject invalid values',()=>{
   assert.equal(hall.settings().enabled,false);
   assert.equal(hall.settings({enabled:true}).enabled,true);
-  for(const [key,value] of [['decay',0],['decay',9],['preDelay',201],['wet',NaN],['dry',-1],['width',101],['size',-1],['lowCut',401]])
+  for(const value of [null,[],true,{enabled:'true'},{enabled:1}]) assert.throws(()=>hall.settings(value),/Invalid Grand Hall/);
+  for(const [key,value] of [['decay',0],['decay',9],['preDelay',201],['wet',NaN],['wet',null],['wet',''],['wet',true],['dry',-1],['width',101],['size',-1],['lowCut',401]])
     assert.throws(()=>hall.settings({[key]:value}),/Invalid Grand Hall/);
   assert.throws(()=>hall.impulse(context(192000),{}),/Unsupported/);
 });

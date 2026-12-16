@@ -5,8 +5,12 @@
   'use strict';
   const PRESET=Object.freeze({enabled:false,decay:2.8,preDelay:35,dry:100,wet:25,size:75,width:80,lowCut:120});
   function settings(value={}) {
+    if(!value || typeof value!=='object' || Array.isArray(value) ||
+       (value.enabled !== undefined && typeof value.enabled !== 'boolean')) throw Error('Invalid Grand Hall settings.');
     const number=(key,min,max)=>{
-      const n=value[key] == null ? PRESET[key] : Number(value[key]);
+      const raw=value[key];
+      if(raw===null || typeof raw==='boolean' || typeof raw==='object' || (typeof raw==='string' && !raw.trim())) throw Error('Invalid Grand Hall '+key+'.');
+      const n=raw===undefined ? PRESET[key] : Number(raw);
       if(!Number.isFinite(n) || n<min || n>max)throw Error('Invalid Grand Hall '+key+'.');
       return n;
     };
