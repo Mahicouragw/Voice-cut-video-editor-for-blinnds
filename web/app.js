@@ -535,7 +535,7 @@
     }catch(e){
       if(epoch!==mediaEpoch||id!==project.id)return;
       if(e?.name==='AbortError'||aiCaptionAbort?.signal?.aborted){setStatus('AI caption edit cancelled. Your captions were not changed.');announce('AI caption edit cancelled.');return;}
-      const errNote=e?.status===503?'Cloud AI key is not configured yet.':`Cloud AI unavailable (${e?.message||'error'}).`;
+      const errNote=describeCloudAIError(e);
       runBuiltIn(errNote);
     }finally{
       aiCaptionAbort=null;
@@ -633,10 +633,16 @@
       const rawBuf = await project.videoFile.arrayBuffer();
       const decoded = await audioContext.decodeAudioData(rawBuf.slice(0));
       if (epoch !== mediaEpoch || id !== project.id) return;
+      let lastDlgPct = -100;
       const result = await window.VoiceCutDialogueCleanup.processBuffer(
         decoded,
         settings,
-        (pct, label) => setStatus((label || 'Processing…') + ' (' + pct + '%)'),
+        (pct, label) => {
+          if (pct === 100 || pct === 0 || pct >= lastDlgPct + 15) {
+            lastDlgPct = pct;
+            setStatus((label || 'Processing…') + ' (' + pct + '%)');
+          }
+        },
         (ch, len, sr) => audioContext.createBuffer(ch, len, sr),
         () => epoch !== mediaEpoch || id !== project.id
       );
@@ -784,6 +790,7 @@
       delayMix: readReverbNum('reverbDelayMix', 0),
       wet: readReverbNum('reverbWet', 19),
       dry: readReverbNum('reverbDry', 81),
+      ducking: readReverbNum('reverbDucking', 60),
       spaceSize: readReverbNum('reverbSpaceSize', 100),
       stereoWidth: readReverbNum('reverbStereoWidth', 99),
       lowCutHz: readReverbNum('reverbLowCut', 130),
@@ -803,32 +810,53 @@
     set('reverbDelayMix', s.delayMix); set('reverbDelayMixNumber', s.delayMix); txt('reverbDelayMixVal', s.delayMix);
     set('reverbWet', s.wet); set('reverbWetNumber', s.wet); txt('reverbWetVal', s.wet);
     set('reverbDry', s.dry); set('reverbDryNumber', s.dry); txt('reverbDryVal', s.dry);
+    set('reverbDucking', s.ducking); set('reverbDuckingNumber', s.ducking); txt('reverbDuckingVal', s.ducking);
     set('reverbSpaceSize', s.spaceSize); txt('reverbSpaceSizeVal', s.spaceSize);
     set('reverbStereoWidth', s.stereoWidth); txt('reverbStereoWidthVal', s.stereoWidth);
     set('reverbLowCut', s.lowCutHz); txt('reverbLowCutVal', s.lowCutHz);
     const st = $('#reverbStatus');
     const nextText = s.enabled
-      ? 'Hall Reverb active: ' + s.wet + '% wet, ' + s.dry + '% dry, pre-delay ' + s.preDelayMs + 'ms, delay ' + s.delayMs + 'ms (' + s.delayMix + '% mix), decay ' + s.decay + 's, space ' + s.spaceSize + '%, width ' + s.stereoWidth + '%, low-cut ' + s.lowCutHz + ' Hz.'
+      ? 'Hall Reverb active: ' + s.wet + '% wet, ' + s.dry + '% dry, ducking ' + s.ducking + '% (voice first), pre-delay ' + s.preDelayMs + 'ms, delay ' + s.delayMs + 'ms (' + s.delayMix + '% mix), decay ' + s.decay + 's, space ' + s.spaceSize + '%, width ' + s.stereoWidth + '%, low-cut ' + s.lowCutHz + ' Hz.'
       : 'Reverb is off for the selected track.';
     if (st && st.textContent !== nextText) st.textContent = nextText;
+  }
+  function updateClipReverbNodeInPlace(clip, immediate) {
+    if (!clip || !window.VoiceCutReverb) return false;
+    const entry = audioNodes.get(clip.id);
+    if (entry?.reverb) {
+      entry.reverb.update(clip.reverb, { immediate });
+      entry.reverb.setPlaying(!entry.element.paused);
+      return true;
+    }
+    return false;
   }
   function applyReverbSettingsToTarget(targetId, nextSettings, recordHistory = true) {
     const obj = getReverbTargetObject(targetId);
     if (!obj || !window.VoiceCutReverb) return;
     obj.reverb = window.VoiceCutReverb.normalizeSettings(nextSettings);
+    const immediate = recordHistory === true;
     if (targetId === 'original') {
       // Ensure the Web Audio ConvolverNode graph is wired immediately during live preview!
       if (obj.reverb.enabled || originalSource) {
         try { ensureOriginalGraph(); } catch (e) {}
       }
-      applyOriginalNR();
+      applyOriginalNR({ immediate });
       const enhanced = project.clips.find(c => c.isEnhancedOriginal);
-      if (enhanced) { enhanced.reverb = obj.reverb; createAudioNodeForClip(enhanced); }
+      if (enhanced) {
+        enhanced.reverb = obj.reverb;
+        if (!updateClipReverbNodeInPlace(enhanced, immediate)) {
+          createAudioNodeForClip(enhanced);
+        }
+      }
     } else {
-      createAudioNodeForClip(obj);
+      if (!updateClipReverbNodeInPlace(obj, immediate)) {
+        createAudioNodeForClip(obj);
+      }
     }
-    syncReverbUI();
-    if (recordHistory) pushHistory();
+    if (recordHistory) {
+      syncReverbUI();
+      pushHistory();
+    }
   }
   function initVocalReverb() {
     refreshReverbTrackList();
@@ -860,6 +888,7 @@
       ['reverbDelayMix', 'reverbDelayMixNumber', 'reverbDelayMixVal'],
       ['reverbWet', 'reverbWetNumber', 'reverbWetVal'],
       ['reverbDry', 'reverbDryNumber', 'reverbDryVal'],
+      ['reverbDucking', 'reverbDuckingNumber', 'reverbDuckingVal'],
     ];
     for (const [sliderId, numId, valId] of paired) {
       $('#' + sliderId)?.addEventListener('input', (e) => {
@@ -903,6 +932,11 @@
       const enabled = Boolean($('#reverbEnabled')?.checked);
       announce('Hall Reverb ' + (enabled ? 'enabled' : 'disabled') + ' for ' + (getReverbTargetId() === 'original' ? 'original video audio' : 'selected voice-over') + '.');
     });
+    $('#btnPresetVocalFront')?.addEventListener('click', () => {
+      if (!window.VoiceCutReverb) return;
+      applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.VOCAL_FRONT_HALL_PRESET }, true);
+      announce('Applied Voice First plus Hall Behind preset: dry voice 100%, 65ms delay, 55ms pre-delay, 75% hall tail with 72% vocal ducking.');
+    });
     $('#btnPresetGrandHall')?.addEventListener('click', () => {
       if (!window.VoiceCutReverb) return;
       applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.GRAND_HALL_PRESET }, true);
@@ -919,12 +953,12 @@
     $('#btnPresetHall98')?.addEventListener('click', () => {
       if (!window.VoiceCutReverb) return;
       applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.HALL_REVERB_98_PRESET }, true);
-      announce('Applied Hall Reverb 98% preset (98% wet, 42ms pre-delay, 42ms delay).');
+      announce('Applied Hall Reverb 98% preset (voice 100% upfront, 98% hall behind, 42ms pre-delay and delay, 70% vocal ducking).');
     });
     $('#btnPresetHall100')?.addEventListener('click', () => {
       if (!window.VoiceCutReverb) return;
       applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.HALL_REVERB_100_PRESET }, true);
-      announce('Applied Full Hall Reverb 100% preset (100% wet, 42ms pre-delay, 42ms delay).');
+      announce('Applied Full Hall Reverb 100% preset (voice 100% upfront, 100% hall behind, 42ms pre-delay and delay, 75% vocal ducking).');
     });
     $('#btnPreviewReverb')?.addEventListener('click', async () => {
       const targetId = getReverbTargetId();
@@ -1673,7 +1707,7 @@
         announce('Agent workflow stopped.');
         return;
       }
-      const note = e?.status === 503 ? 'Cloud AI key (GROQ_API_KEY) is not configured yet.' : ('Cloud AI unavailable (' + (e?.message || 'network issue') + '). Switched to built-in planner.');
+      const note = describeCloudAIError(e) + ' Switched to built-in planner.';
       await runLocalFallback(note);
     } finally {
       editorAgentBusy = false;
@@ -1693,6 +1727,7 @@
     });
     renderAgentAttachments();
     $('#btnRunEditorChat')?.addEventListener('click', runEditorChat);
+    $('#btnCheckCloudAI')?.addEventListener('click', checkCloudAIStatus);
     $('#btnCancelEditorChat')?.addEventListener('click', () => editorChatAbort?.abort());
     $('#btnUndoAgentEdit')?.addEventListener('click', () => { undo(); renderTextOverlayList(); });
     $('#btnClearAgentFeed')?.addEventListener('click', () => {
@@ -1732,28 +1767,94 @@
   // Track whether TalkBack is actively speaking so announcements never cut it
   // off mid-sentence. The live region is only overwritten when it is silent
   // or when the new message is urgent (assertive).
-  let lastAnnounceTime = 0;
-  const ANNOUNCE_MIN_GAP = 700; // ms between polite announcements
-  // TalkBack must not be interrupted mid-sentence by export progress. Percent
-  // updates stay in a non-live element and are spoken only when the user asks,
-  // through the Read Progress button.
-  function announce(msg, assertive=false, long=false) {
-    const now = performance.now();
-    const el = assertive ? $('#aria-live-assertive') : $('#aria-live-polite');
-    // Never interrupt an in-progress polite announcement. Export progress and
-    // non-urgent status wait until the previous polite message has aired.
-    if (!assertive && now - lastAnnounceTime < ANNOUNCE_MIN_GAP && el.textContent.trim().length > 0) {
-      $('#statusText').textContent = msg;
+  function describeCloudAIError(e) {
+    const code = String(e?.code || '');
+    const status = Number(e?.status || 0);
+    const msg = String(e?.message || '');
+    if (code === 'KEY_NOT_CONFIGURED' || (status === 503 && /not configured|missing/i.test(msg))) {
+      return 'Cloud AI key (GROQ_API_KEY) is not loaded on the live Render server yet. Confirm Render finished redeploying after saving GROQ_API_KEY.';
+    }
+    if (code === 'ACCESS_KEY_REJECTED' || status === 401) {
+      return 'Backend rejected access (401 ACCESS_KEY_REJECTED). Set PUBLIC_MODE=true in Render Environment (or open with #dev-key).';
+    }
+    if (code === 'ORIGIN_DENIED' || status === 403) {
+      return 'Backend blocked this website origin (403 ORIGIN_DENIED). Verify ALLOWED_ORIGIN in Render Environment.';
+    }
+    if (code === 'PROVIDER_QUOTA' || status === 429) {
+      return 'Cloud AI rate limit reached (Groq/OpenAI quota). Wait a moment and retry.';
+    }
+    if (code === 'PROVIDER_BILLING' || status === 402) {
+      return 'Cloud AI provider requires billing or credits.';
+    }
+    if (code === 'PROVIDER_AUTH') {
+      return 'Cloud AI provider rejected GROQ_API_KEY (check for extra spaces, quotes, or revoked key in Render).';
+    }
+    return 'Cloud AI unavailable (' + (msg || 'network issue') + ').';
+  }
+  async function checkCloudAIStatus() {
+    const statusEl = $('#editorChatStatus');
+    const btn = $('#btnCheckCloudAI');
+    const backend = backendConfig();
+    if (!backend) {
+      const m = 'No backend URL configured.';
+      if (statusEl) statusEl.textContent = m;
+      announce(m, true);
       return;
     }
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Checking live backend /capabilities…';
+    try {
+      const headers = backend.key ? { Authorization: 'Bearer ' + backend.key } : {};
+      const resp = await fetch(new URL('/capabilities', backend.url), { headers, cache: 'no-store' });
+      let data = {};
+      try { data = await resp.json(); } catch {}
+      if (!resp.ok) {
+        const err = new Error(data?.error || ('HTTP ' + resp.status));
+        err.status = resp.status;
+        err.code = data?.code || '';
+        throw err;
+      }
+      cachedCapabilities = data;
+      const lp = data.llmProviders || { groq: Boolean(data.captionProviders?.groq), openai: Boolean(data.captionProviders?.openai), hf: Boolean(data.imageProviders?.hfTokenConfigured) };
+      const active = [lp.groq ? 'GROQ_API_KEY' : '', lp.openai ? 'OPENAI_API_KEY' : '', lp.hf ? 'HF_TOKEN' : ''].filter(Boolean);
+      const msg = active.length
+        ? 'Live backend connected! Cloud AI keys detected: ' + active.join(', ') + '. Natural AI replies are ready.'
+        : 'Backend is reachable, but it reports NO cloud AI key (GROQ_API_KEY / OPENAI_API_KEY / HF_TOKEN) loaded yet. Save GROQ_API_KEY in Render Environment and trigger Manual Deploy.';
+      if (statusEl) statusEl.textContent = msg;
+      announce(msg);
+    } catch (e) {
+      const msg = describeCloudAIError(e);
+      if (statusEl) statusEl.textContent = msg;
+      announce(msg, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  let lastAnnounceTime = 0;
+  let lastAnnounceMsg = '';
+  let pendingAnnounceTimer = null;
+  const ANNOUNCE_MIN_GAP = 900; // ms between polite announcements
+  // TalkBack must not be interrupted mid-sentence by export progress, slider drags,
+  // auto-saves, or duplicate live regions. #aria-live-polite/#assertive is the ONE
+  // live channel; #statusArea stays aria-live="off" so TalkBack reads messages ONCE.
+  function announce(msg, assertive=false, long=false) {
+    const text = String(msg ?? '');
+    const statusEl = $('#statusText');
+    if (statusEl && statusEl.textContent !== text) statusEl.textContent = text;
+    const now = performance.now();
+    if (!assertive && text === lastAnnounceMsg && now - lastAnnounceTime < 2500) return;
+    const el = assertive ? $('#aria-live-assertive') : $('#aria-live-polite');
+    if (!el) return;
+    if (!assertive && now - lastAnnounceTime < ANNOUNCE_MIN_GAP && el.textContent.trim().length > 0) return;
     lastAnnounceTime = now;
+    lastAnnounceMsg = text;
+    if (pendingAnnounceTimer) { clearTimeout(pendingAnnounceTimer); pendingAnnounceTimer = null; }
     el.textContent = '';
-    setTimeout(()=>{ el.textContent = msg; }, 50);
-    $('#statusText').textContent = msg;
+    pendingAnnounceTimer = setTimeout(() => { pendingAnnounceTimer = null; el.textContent = text; }, 60);
     if (long || $('#settingLongAnnouncements')?.checked) {
       // keep longer
     }
-    console.log('[Announce]', msg);
+    console.log('[Announce]', text);
   }
   function formatTime(seconds, withMs=false) {
     if (isNaN(seconds) || seconds <0) seconds = 0;
@@ -3941,24 +4042,32 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   }
   let originalNRChain = null;
   let originalReverbNode = null;
-  function applyOriginalNR() {
+  let lastAppliedOriginalNR = null;
+  function applyOriginalNR(opts = {}) {
     if (!originalSource || !originalGain) return;
+    const nrLevel = project.originalAudio?.noiseReduction || 'off';
+    if (!originalReverbNode && window.VoiceCutReverb) {
+      originalReverbNode = window.VoiceCutReverb.createWebAudioNode(audioContext, project.originalAudio?.reverb || null);
+      originalReverbNode.output.connect(originalGain);
+      originalReverbNode.setPlaying(video && !video.paused);
+      lastAppliedOriginalNR = null;
+    } else if (originalReverbNode && window.VoiceCutReverb) {
+      originalReverbNode.update(project.originalAudio?.reverb || null, { immediate: opts.immediate !== false });
+      originalReverbNode.setPlaying(video && !video.paused);
+    }
+    // Avoid disconnecting/reconnecting MediaElementSource when only reverb sliders move (prevents Android/TalkBack audio chopping).
+    if (lastAppliedOriginalNR === nrLevel) return;
+    lastAppliedOriginalNR = nrLevel;
     try { originalSource.disconnect(); } catch {}
     if (originalNRChain) {
       try { originalNRChain.input.disconnect(); originalNRChain.output.disconnect(); } catch {}
       originalNRChain = null;
     }
-    if (!originalReverbNode && window.VoiceCutReverb) {
-      originalReverbNode = window.VoiceCutReverb.createWebAudioNode(audioContext, project.originalAudio?.reverb || null);
-      originalReverbNode.output.connect(originalGain);
-    } else if (originalReverbNode && window.VoiceCutReverb) {
-      originalReverbNode.update(project.originalAudio?.reverb || null);
-    }
     const targetNode = originalReverbNode ? originalReverbNode.input : originalGain;
-    if (!project.originalAudio || project.originalAudio.noiseReduction==='off') {
+    if (nrLevel === 'off') {
       originalSource.connect(targetNode);
     } else {
-      originalNRChain = buildNRChain(project.originalAudio.noiseReduction);
+      originalNRChain = buildNRChain(nrLevel);
       originalSource.connect(originalNRChain.input);
       originalNRChain.output.connect(targetNode);
     }
@@ -6477,10 +6586,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       });
       lastResponseHeaders = response.headers;
       if (!response.ok) {
-        let detail = '';
-        try { const j = await response.json(); detail = j?.error || ''; } catch {}
+        let detail = '', code = '';
+        try { const j = await response.json(); detail = j?.error || ''; code = j?.code || ''; } catch {}
         const err = new Error(detail || 'SERVICE_UNAVAILABLE');
         err.status = response.status;
+        err.code = code;
         throw err;
       }
       return response.headers.get('content-type')?.includes('application/json') ? await response.json() : await response.blob();
@@ -7759,7 +7869,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     if (!dirty) return saveQueue;
     dirty = false;
     const snapshot = structuredClone(project);
-    saveQueue = saveQueue.catch(() => {}).then(() => VoiceCutStorage.save(snapshot)).then(()=>{announce('Project saved.');}).catch(e => {
+    saveQueue = saveQueue.catch(() => {}).then(() => VoiceCutStorage.save(snapshot)).then(()=>{
+      const st = $('#statusText'); if (st) st.textContent = 'Project saved.';
+      const badge = $('#projectSavedStatus');
+      if (badge) { badge.classList.remove('hidden'); clearTimeout(badge._hideT); badge._hideT = setTimeout(() => badge.classList.add('hidden'), 2000); }
+    }).catch(e => {
       dirty = true;
       $('#statusText').textContent = 'Could not save project: ' + e.message + '. Keep this tab open.';
       throw e;
@@ -7773,7 +7887,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   }
   async function saveProject() {
     dirty = true;
-    try { await silentSave(); }
+    try { await silentSave(); announce('Project saved.'); }
     catch (e) { announce('Save failed. Storage may be full. ' + e.message, true); }
   }
   async function reloadApplication() {
@@ -8597,10 +8711,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     });
     video.addEventListener('play', ()=>{
       $('#btnPlay').setAttribute('aria-pressed','true');
+      try { originalReverbNode?.setPlaying(true); for (const n of audioNodes.values()) n.reverb?.setPlaying(true); } catch {}
       if (!isExporting && !previewCutRaf) previewCutRaf = requestAnimationFrame(stepPreviewCutMonitor);
     });
     video.addEventListener('pause', ()=>{
       $('#btnPlay').setAttribute('aria-pressed','false');
+      try { originalReverbNode?.setPlaying(false); for (const n of audioNodes.values()) n.reverb?.setPlaying(false); } catch {}
       if (previewCutRaf) { cancelAnimationFrame(previewCutRaf); previewCutRaf = 0; }
       previewSeekingCut = false; previewCutHold = false; previewDeclickUntil = 0;
       syncAudioPlayback();

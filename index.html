@@ -1252,13 +1252,14 @@
       <label class="mt-8"><input type="checkbox" id="editorChatUseCloud" checked> Use cloud AI (Groq Llama 3.3 / OpenAI / Hugging Face) for natural replies and complex multi-agent plans</label>
       <div class="flex gap-8 wrap mt-8">
         <button id="btnRunEditorChat" class="primary">Send to AI Team</button>
+        <button id="btnCheckCloudAI" type="button">Check Cloud AI Status</button>
         <button id="btnCancelEditorChat" disabled>Stop Agents</button>
         <button id="btnUndoAgentEdit">Undo Last Edit</button>
         <button id="btnClearAgentFeed">Clear Chat</button>
       </div>
-      <p id="editorChatStatus" role="status" aria-live="polite">Ready. Choose a preset below or send any editing command.</p>
-      <p id="editorAgentProgress" class="agent-progress-pill" aria-hidden="false"></p>
-      <div id="editorAgentFeed" class="agent-feed" role="log" aria-live="polite" aria-label="Multi-agent live chat feed"></div>
+      <p id="editorChatStatus" aria-live="off">Ready. Choose a preset below or send any editing command.</p>
+      <p id="editorAgentProgress" class="agent-progress-pill" aria-live="off"></p>
+      <div id="editorAgentFeed" class="agent-feed" role="log" aria-live="off" aria-label="Multi-agent live chat feed"></div>
       <div class="divider"></div>
       <div class="flex gap-8 wrap items-center">
         <h3 id="agentPresetsHeading" style="margin:0;">Smart Presets</h3>
@@ -1272,8 +1273,8 @@
           <li>Open <strong>https://console.groq.com</strong> and sign in (free tier supports Llama 3.3 70B).</li>
           <li>Go to <strong>API Keys</strong> &rarr; <strong>Create API Key</strong>, and copy the key starting with <code>gsk_</code>.</li>
           <li>In your Render dashboard, open service <strong>voicecut-processing</strong> &rarr; <strong>Environment</strong>.</li>
-          <li>Add variable <code>GROQ_API_KEY</code> with your <code>gsk_...</code> value and click <strong>Save Changes</strong>.</li>
-          <li>Wait ~1 minute for Render to redeploy. (Locally, add <code>GROQ_API_KEY=gsk_...</code> to <code>server/.env</code> and restart.)</li>
+          <li>Add variable <code>GROQ_API_KEY</code> with your <code>gsk_...</code> value (and set <code>PUBLIC_MODE=true</code> if you want the public website to call Render without a <code>#dev-key</code>), then click <strong>Save Changes</strong> and wait ~1 minute for Render to redeploy.</li>
+          <li>Click <strong>Check Cloud AI Status</strong> above to verify directly whether Render reports <code>GROQ_API_KEY</code> connected.</li>
           <li>Keep &ldquo;Use cloud AI&rdquo; checked above and send any sentence &mdash; real Groq Llama 3.3 70B will coordinate every specialist agent and speak back in chat.</li>
         </ol>
       </details>
@@ -1364,13 +1365,13 @@
           <input id="dialogueStrength" type="range" min="0" max="100" value="0" aria-label="Dialogue cleanup processing strength percentage">
         </div>
       </div>
-      <p id="dialogueCleanupStatus" role="status" aria-live="polite">Original audio active. Choose Clear Foreground Voice to reduce background voices, noise, door slams, and claps.</p>
+      <p id="dialogueCleanupStatus" aria-live="off">Original audio active. Choose Clear Foreground Voice to isolate foreground speech and reduce background interviews, room noise, door slams, and claps.</p>
     </section>
 
     <!-- Grand Hall Vocal Reverb -->
     <section id="section-reverb" class="card" aria-labelledby="reverbHeading">
       <h2 id="reverbHeading">Grand Hall &amp; Hall Reverb</h2>
-      <p>Spacious hall reverb and delay for original video audio and recorded or imported voice-over tracks only. Music and sound effects are never given reverb automatically. Preview and final export use the exact same impulse response, soft limiter, and 42 ms delay/pre-delay engine.</p>
+      <p>Dry voice stays FIRST and in front, discrete delay enters behind it, and Grand Hall reverb blooms wide behind every spoken phrase using dynamic vocal ducking. Applies only to original video audio and voice-over tracks — never music or sound effects. Preview and final export share the exact same impulse response, EQ, ducking, and soft limiter.</p>
       <div class="grid grid-2">
         <div>
           <label for="reverbTrackSelect">Vocal track</label>
@@ -1379,7 +1380,8 @@
           </select>
         </div>
         <div class="flex gap-8 wrap items-center">
-          <button id="btnPresetGrandHall" class="primary">Apply Grand Hall Vocal (19% / 42ms)</button>
+          <button id="btnPresetVocalFront" class="primary">Voice First + Hall Behind (75% / 55ms / 65ms)</button>
+          <button id="btnPresetGrandHall">Grand Hall Vocal (19% / 42ms)</button>
           <button id="btnPresetRichHall">Rich Hall (50%)</button>
           <button id="btnPresetHall98">Hall Reverb 98% (42ms)</button>
           <button id="btnPresetHall100">Full Hall 100% (42ms)</button>
@@ -1447,8 +1449,15 @@
           <label for="reverbLowCut">Tail Low-Cut (<span id="reverbLowCutVal">130</span> Hz)</label>
           <input id="reverbLowCut" type="range" min="20" max="600" step="5" value="130" aria-label="Reverb tail low-cut frequency in hertz">
         </div>
+        <div>
+          <label for="reverbDucking">Vocal Ducking — Voice First (<span id="reverbDuckingVal">60</span>%)</label>
+          <div class="flex gap-8 items-center">
+            <input id="reverbDucking" type="range" min="0" max="100" step="1" value="60" aria-label="Vocal ducking percentage keeping speaking voice in front of reverb" style="flex:1;">
+            <input id="reverbDuckingNumber" type="number" min="0" max="100" step="1" value="60" aria-label="Exact vocal ducking percentage" style="width:84px;">
+          </div>
+        </div>
       </div>
-      <p id="reverbStatus" role="status" aria-live="polite">Reverb is off for the selected track.</p>
+      <p id="reverbStatus" aria-live="off">Reverb is off for the selected track.</p>
     </section>
 
     <!-- Audio TOOLS -->
@@ -1879,7 +1888,7 @@
 
 </main>
 
-<div class="status-area" role="status" aria-live="polite" aria-atomic="true" id="statusArea">
+<div class="status-area" id="statusArea" aria-live="off">
   <div style="width:40px; height:40px; background:var(--accent); border-radius:50%; display:grid; place-items:center; flex-shrink:0;" aria-hidden="true">♿</div>
   <div class="status-text" id="statusText">Welcome to VoiceCut Studio. Upload a video to begin editing. Screen reader optimized.</div>
   <button id="btnClearStatus" aria-label="Clear status message, button" class="ghost">Clear</button>
