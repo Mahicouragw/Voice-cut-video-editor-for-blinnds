@@ -622,8 +622,15 @@ function createApp(options={}) {
           throw new ServiceError(503,'KEY_NOT_CONFIGURED','No AI key configured. Paste GROQ_API_KEY, OPENAI_API_KEY, or HF_TOKEN in Render Environment settings.');
         }
         const systemPrompt=[
-          'You are VoiceCut Studio AI Video Editor assistant for blind and sighted creators.',
-          'Convert the user request (which may be speech-dictated) into a list of safe, explicit editing actions.',
+          'You are the Director Orchestrator of VoiceCut Studio, a real multi-agent AI video editor for blind and sighted creators.',
+          'Read the user request (which may be speech-dictated) and delegate work across specialist agents:',
+          '- "timeline": cuts timestamp ranges, adjusts playback speed.',
+          '- "audio": track volumes, mute/unmute, Clear Foreground Voice dialogue cleanup (background voices/noise/door slams/claps), Grand Hall Vocal reverb (ONLY original or voiceover).',
+          '- "captions": edit timed subtitles/captions (ranges, durations, word pairs, progressive streaming, casing, filler cleanup, rewriting).',
+          '- "text": add, remove, or clear styled timed text overlays on screen at specific timestamps/durations.',
+          '- "music": generate new AI background music tracks (and audio edits are handled via audio agent).',
+          '- "sfx": generate new AI sound effects.',
+          '- "media": generate AI video clips/B-roll, AI images/thumbnails, and AI voice-over narration.',
           'Allowed action types ONLY:',
           '{"type":"cutRange","start":number,"end":number}',
           '{"type":"setVolume","target":"original"|"music"|"voiceover"|"sfx","volume":0..100}',
@@ -633,12 +640,25 @@ function createApp(options={}) {
           '{"type":"setReverb","target":"original"|"voiceover","preset":"grand_hall_vocal","enabled":boolean}',
           '{"type":"setSpeed","speed":0.25..4}',
           '{"type":"editCaptions","instruction":string}',
-          '{"type":"requestMusic","prompt":string}',
-          '{"type":"requestSfx","prompt":string}',
-          '{"type":"requestVoiceover","prompt":string}',
-          'Return STRICT JSON ONLY: {"actions":[...],"summary":string}. Stay within [0, duration]. Never invent actions outside the allowed schema.',
+          '{"type":"addTextOverlay","text":string,"start":number,"end":number,"position":"top"|"center"|"bottom"|"top-left"|"top-right"|"bottom-left"|"bottom-right","style":"clean"|"title"|"lower-third"|"badge"|"neon"|"outline"}',
+          '{"type":"removeTextOverlay","query":string}',
+          '{"type":"clearTextOverlays"}',
+          '{"type":"generateMusic","prompt":string,"duration":5..60,"start":number}',
+          '{"type":"generateSfx","prompt":string,"duration":2..30,"start":number}',
+          '{"type":"generateVoiceover","text":string,"start":number,"language":"auto"|"en"|"hi"|"te"|"ta"|"kn"|"ml"|"bn"}',
+          '{"type":"generateImage","prompt":string,"aspectRatio":"16:9"|"9:16"|"1:1"}',
+          '{"type":"generateVideo","prompt":string,"aspectRatio":"16:9"|"9:16"|"1:1","duration":3..10}',
+          'If the user only asks a question (e.g. how to use a feature or what preset fits best), return actions:[] with a helpful conversational reply.',
+          'Return STRICT JSON ONLY: {"reply":string,"agentPlan":[{"agent":"timeline|audio|captions|text|music|sfx|media","task":string,"say":string}],"actions":[...],"summary":string}. Stay within [0, duration]. Never invent actions outside the allowed schema.',
         ].join(' ');
-        const userPrompt=JSON.stringify({duration:safeDuration,message,clips:Array.isArray(body.clips)?body.clips.slice(0,50):[],captionCount:Number(body.captionCount)||0});
+        const userPrompt=JSON.stringify({
+          duration:safeDuration,
+          currentTime:Number.isFinite(Number(body.currentTime))?Math.max(0,Number(body.currentTime)):0,
+          message,
+          clips:Array.isArray(body.clips)?body.clips.slice(0,50):[],
+          captionCount:Number(body.captionCount)||0,
+          textOverlayCount:Number(body.textOverlayCount)||0,
+        });
         const completion=await providers.completeChat({systemPrompt,userPrompt,jsonMode:true},signal);
         signal.throwIfAborted();
         let parsed;
@@ -648,11 +668,31 @@ function createApp(options={}) {
         } catch {
           throw new ServiceError(502,'BAD_CHAT_PLAN','AI returned an unreadable edit plan.');
         }
-        const allowed=new Set(['cutRange','setVolume','setMute','applyDialogueCleanup','resetDialogueCleanup','setReverb','setSpeed','editCaptions','requestMusic','requestSfx','requestVoiceover']);
-        const actions=Array.isArray(parsed?.actions)?parsed.actions.filter(a=>a&&allowed.has(a.type)).slice(0,12):[];
-        if(!actions.length) throw new ServiceError(502,'EMPTY_CHAT_PLAN','AI could not map that request to supported editor actions.');
+        const allowed=new Set([
+          'cutRange','setVolume','setMute','applyDialogueCleanup','resetDialogueCleanup','setReverb','setSpeed','editCaptions',
+          'addTextOverlay','removeTextOverlay','clearTextOverlays',
+          'generateMusic','generateSfx','generateVoiceover','generateImage','generateVideo',
+          'requestMusic','requestSfx','requestVoiceover',
+        ]);
+        const allowedAgents=new Set(['timeline','audio','captions','text','music','sfx','media']);
+        const actions=Array.isArray(parsed?.actions)?parsed.actions.filter(a=>a&&allowed.has(a.type)).slice(0,16):[];
+        const agentPlan=Array.isArray(parsed?.agentPlan)
+          ? parsed.agentPlan.filter(p=>p&&allowedAgents.has(p.agent)).slice(0,10).map(p=>({
+              agent:p.agent,
+              task:String(p.task||'').slice(0,280),
+              say:String(p.say||'').slice(0,320),
+            }))
+          : [];
+        const reply=String(parsed?.reply||parsed?.summary||'').slice(0,1200);
+        if(!actions.length && !reply) throw new ServiceError(502,'EMPTY_CHAT_PLAN','AI could not map that request to supported editor actions.');
         res.set('X-Processing-Method',completion.provider||'AI-Editor-Chat');
-        res.json({actions,summary:String(parsed?.summary||`Planned ${actions.length} edit action${actions.length===1?'':'s'}.`).slice(0,400),provider:completion.provider||'AI-Editor-Chat'});
+        res.json({
+          reply,
+          agentPlan,
+          actions,
+          summary:String(parsed?.summary||(actions.length?`Planned ${actions.length} edit action${actions.length===1?'':'s'}.`:'Replied in chat.')).slice(0,400),
+          provider:completion.provider||'AI-Editor-Chat',
+        });
         cleanup();return;
       }
       if(kind==='studioPlan') {

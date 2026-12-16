@@ -690,6 +690,7 @@
       <div class="video-wrapper" id="videoWrapper">
         <video id="mainVideo" playsinline preload="metadata" aria-label="Video preview player"></video>
         <div id="captionOverlay" class="caption-overlay" aria-hidden="true" hidden></div>
+        <div id="textOverlayLayer" class="text-overlay-layer" aria-hidden="true"></div>
         <canvas id="exportCanvas" aria-hidden="true"></canvas>
         <div id="videoPlaceholder" style="color:var(--text2); text-align:center; padding:40px;" aria-hidden="true">
           <div style="font-size:48px;">🎬</div>
@@ -1235,18 +1236,92 @@
       <p>Burned-in captions cannot be switched off in the finished video. Leave that option unchecked if you want separate, switchable subtitle files instead. Review all captions before publishing.</p>
     </section>
 
-    <!-- AI Video Editor Chat -->
+    <!-- Multi-Agent AI Video Editor Orchestrator -->
     <section id="section-editor-chat" class="card" aria-labelledby="editorChatHeading">
-      <h2 id="editorChatHeading">AI Video Editor Chat</h2>
-      <p id="editorChatHelp">Speak or type what you want changed in your video: cut unwanted timestamps, set track volumes, remove background voices or door slams and claps, apply Grand Hall Vocal reverb, reshape captions (pairs, streaming, duration), or open music, sound effect, and voice-over prompts. Undo is available for applied edits.</p>
-      <label for="editorChatInput">Describe your edit</label>
-      <textarea id="editorChatInput" rows="3" maxlength="2000" aria-describedby="editorChatHelp" placeholder="Example: Cut from 0:10 to 0:15, set music volume to 15%, apply Clear Foreground Voice, and show captions in 2-word pairs."></textarea>
-      <label><input type="checkbox" id="editorChatUseCloud" checked> Use cloud AI for free-form spoken requests (cuts, volumes, cleanup, reverb, and caption timing also work with built-in commands)</label>
-      <div class="flex gap-8 wrap">
-        <button id="btnRunEditorChat" class="primary">Apply Chat Edit</button>
-        <button id="btnCancelEditorChat" disabled>Cancel chat edit</button>
+      <h2 id="editorChatHeading">Multi-Agent AI Video Editor</h2>
+      <p id="editorChatHelp">Send one message to the Director Orchestrator. It coordinates specialist agents for cuts, audio cleanup and Grand Hall Vocal reverb, captions, timed text overlays, music generation and mixing, sound effects, voice-overs, AI images, and AI video clips. Every agent reports its live progress below.</p>
+      <div id="agentTeamStrip" class="agent-team-strip" role="list" aria-label="Available specialist agents"></div>
+      <label for="editorChatInput">Tell your AI editing team what to do</label>
+      <textarea id="editorChatInput" rows="3" maxlength="2000" aria-describedby="editorChatHelp" placeholder='Example: Cut from 0:05 to 0:08, remove background voices and claps, set music volume to 15%, add text "WATCH TILL END" from 0:00 to 0:04 at top with badge style, and format captions in 2-word pairs.'></textarea>
+      <label><input type="checkbox" id="editorChatUseCloud" checked> Use cloud AI (Groq Llama 3.3 / OpenAI / Hugging Face) for natural replies and complex multi-agent plans</label>
+      <div class="flex gap-8 wrap mt-8">
+        <button id="btnRunEditorChat" class="primary">Send to AI Team</button>
+        <button id="btnCancelEditorChat" disabled>Stop Agents</button>
+        <button id="btnUndoAgentEdit">Undo Last Edit</button>
+        <button id="btnClearAgentFeed">Clear Chat</button>
       </div>
-      <p id="editorChatStatus" role="status" aria-live="polite">Tell me what to change in your video and I will apply it step by step.</p>
+      <p id="editorChatStatus" role="status" aria-live="polite">Ready. Choose a preset below or send any editing command.</p>
+      <p id="editorAgentProgress" class="agent-progress-pill" aria-hidden="false"></p>
+      <div id="editorAgentFeed" class="agent-feed" role="log" aria-live="polite" aria-label="Multi-agent live chat feed"></div>
+      <div class="divider"></div>
+      <div class="flex gap-8 wrap items-center">
+        <h3 id="agentPresetsHeading" style="margin:0;">Smart Presets</h3>
+        <input id="agentPresetFilter" type="search" placeholder="Filter presets (e.g. captions, music, vlog, text, b-roll)" aria-label="Filter AI editor presets" style="flex:1; min-width:200px;">
+      </div>
+      <p style="margin:6px 0 0; color:var(--text2); font-size:13px;">Presets update automatically as you type to match your prompt. Click any preset to load it into the chat box.</p>
+      <div id="agentPresetGrid" class="agent-preset-grid" aria-labelledby="agentPresetsHeading"></div>
+      <details class="agent-setup-details">
+        <summary>How to connect Groq (GROQ_API_KEY) for real AI replies</summary>
+        <ol id="groqSetupStepsList">
+          <li>Open <strong>https://console.groq.com</strong> and sign in (free tier supports Llama 3.3 70B).</li>
+          <li>Go to <strong>API Keys</strong> &rarr; <strong>Create API Key</strong>, and copy the key starting with <code>gsk_</code>.</li>
+          <li>In your Render dashboard, open service <strong>voicecut-processing</strong> &rarr; <strong>Environment</strong>.</li>
+          <li>Add variable <code>GROQ_API_KEY</code> with your <code>gsk_...</code> value and click <strong>Save Changes</strong>.</li>
+          <li>Wait ~1 minute for Render to redeploy. (Locally, add <code>GROQ_API_KEY=gsk_...</code> to <code>server/.env</code> and restart.)</li>
+          <li>Keep &ldquo;Use cloud AI&rdquo; checked above and send any sentence &mdash; real Groq Llama 3.3 70B will coordinate every specialist agent and speak back in chat.</li>
+        </ol>
+      </details>
+    </section>
+
+    <!-- Timed Text Overlays -->
+    <section id="section-text-overlays" class="card" aria-labelledby="textOverlaysHeading">
+      <h2 id="textOverlaysHeading">Timed Text Overlays</h2>
+      <p>Place styled titles, badges, callouts, or lower-thirds at exact timestamps and durations. Text overlays appear in live preview and are burned directly into exported MP4 and WebM videos. You can also ask the AI Text Overlay Agent above.</p>
+      <div class="grid grid-2">
+        <div>
+          <label for="overlayTextInput">Overlay text</label>
+          <input id="overlayTextInput" type="text" maxlength="240" placeholder="Subscribe for More!">
+        </div>
+        <div class="grid grid-2">
+          <div>
+            <label for="overlayStartInput">Start (seconds)</label>
+            <input id="overlayStartInput" type="number" min="0" step="0.1" value="0">
+          </div>
+          <div>
+            <label for="overlayEndInput">End (seconds)</label>
+            <input id="overlayEndInput" type="number" min="0.1" step="0.1" value="4">
+          </div>
+        </div>
+        <div>
+          <label for="overlayPositionSelect">Position</label>
+          <select id="overlayPositionSelect">
+            <option value="top">Top Center</option>
+            <option value="center">Center</option>
+            <option value="bottom">Bottom Center</option>
+            <option value="top-left">Top Left</option>
+            <option value="top-right">Top Right</option>
+            <option value="bottom-left">Bottom Left</option>
+            <option value="bottom-right">Bottom Right</option>
+          </select>
+        </div>
+        <div>
+          <label for="overlayStyleSelect">Style</label>
+          <select id="overlayStyleSelect">
+            <option value="title">Title Card</option>
+            <option value="badge">Highlight Badge</option>
+            <option value="lower-third">Lower-Third Nameplate</option>
+            <option value="neon">Neon Glow</option>
+            <option value="outline">Bold Outline</option>
+            <option value="clean">Clean Translucent</option>
+          </select>
+        </div>
+      </div>
+      <div class="flex gap-8 wrap mt-8">
+        <button id="btnAddTextOverlay" class="primary">Add Text Overlay</button>
+        <button id="btnClearTextOverlays">Clear All Overlays</button>
+      </div>
+      <ul id="textOverlayList" class="text-overlay-list" aria-label="Timed text overlays on timeline"></ul>
+      <p id="textOverlayStatus" role="status" aria-live="polite">No text overlays added yet.</p>
     </section>
 
     <!-- Dialogue Cleanup & Background Voice Removal -->
@@ -1789,7 +1864,9 @@
 <script src="web/offline-mp3-decoder.js" defer></script>
 <script src="web/reverb.js" defer></script>
 <script src="web/dialogue-cleanup.js" defer></script>
+<script src="web/text-overlays.js" defer></script>
 <script src="web/editor-chat.js" defer></script>
+<script src="web/editor-agents.js" defer></script>
 <script src="web/studio.js" defer></script>
 <script src="web/app.js" defer></script>
 </body>
