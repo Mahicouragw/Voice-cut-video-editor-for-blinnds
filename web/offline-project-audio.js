@@ -40,12 +40,16 @@
     if (core.speedRangesOf(project).length) unsupported('Speed edits need an offline time-stretch renderer.');
     if ((project.freezes || []).length) unsupported('Freeze edits need offline timeline mapping.');
     if (project.ducking?.enabled) unsupported('Voice ducking needs offline speech analysis.');
-    if (project.exportNormalize === true) unsupported('Normalization needs offline mastering.');
+    const allowNormalize = options.allowNormalize === true;
+    if (project.exportNormalize === true && !allowNormalize) unsupported('Normalization needs offline mastering.');
+    const reverbEngine = options.reverb || root.VoiceCutReverb || null;
     const original = project.originalAudio || {};
     if (original.enhanced || (original.noiseReduction && original.noiseReduction !== 'off')) unsupported('Original audio processing needs offline effects.');
+    if (original.reverb?.enabled === true && !reverbEngine) unsupported('Grand Hall reverb engine is unavailable for offline export.');
     for (const clip of project.clips) {
       if (!clip) unsupported('Invalid audio clip.');
       if (clip.isEnhancedOriginal || (clip.noiseReduction && clip.noiseReduction !== 'off')) unsupported('Audio clip processing needs offline effects.');
+      if (clip.type === 'voiceover' && clip.reverb?.enabled === true && !reverbEngine) unsupported('Grand Hall reverb engine is unavailable for offline export.');
     }
     const ranges = core.ranges(project);
     // Round each retained boundary once on the sample grid, so cut positions
@@ -57,22 +61,60 @@
     const videoDuration = videoFrames / rate;
     const durationPlan = core.individualAudioDurationPlan(videoDuration, project.clips.filter(c=>!c.isEnhancedOriginal), project.extendVideo === true);
     if (durationPlan.invalidClips) unsupported('An audio clip has invalid timing.');
-    let usedInput=0, usedPcm=0;
+    const streamMix=options.streamMix === true;
+    const outputFrames=Math.round(durationPlan.outputDuration*rate);
+    if(!Number.isSafeInteger(outputFrames) || outputFrames<=0) unsupported('Invalid output audio duration.');
+    const outputBytes=streamMix ? outputFrames*2*4 : 0;
+    if(streamMix && outputBytes > maxDecoded) unsupported('Output audio exceeds the offline memory limit.');
+    let outLeft=null, outRight=null;
+    if(streamMix) { outLeft=new Float32Array(outputFrames); outRight=new Float32Array(outputFrames); }
+    let usedInput=0, usedPcm=outputBytes, trackCount=0;
+    function accumulateTrack(singlePlan) {
+      const sTrack=singlePlan.tracks[0];
+      if(!sTrack || sTrack.muted || !sTrack.frames || !sTrack.gain) return;
+      const total=singlePlan.length;
+      const begin=Math.max(0,Math.min(total,sTrack.start));
+      const end=Math.max(begin,Math.min(total,sTrack.start+sTrack.frames,sTrack.stopAt));
+      const CHUNK=65536;
+      for(let off=begin; off<end; off+=CHUNK) {
+        const count=Math.min(CHUNK,end-off);
+        const block=mixer.renderBlock(singlePlan,off,count);
+        const bl=block.left, br=block.right;
+        for(let i=0;i<count;i++) { outLeft[off+i]+=bl[i]; outRight[off+i]+=br[i]; }
+      }
+    }
     async function read(file, label, declaredDuration, role) {
       checkCancelled(options.isCancelled);
       if (!file || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size <= 0) unsupported(label + ' must be reconnected.');
-      usedInput += file.size;
-      if (usedInput > maxInput) unsupported('Source files exceed the offline memory limit.');
+      if (streamMix) {
+        if (file.size > maxInput) unsupported(label + ' exceeds the offline input file size limit.');
+        if (file.size > usedInput) usedInput = file.size;
+      } else {
+        usedInput += file.size;
+        if (usedInput > maxInput) unsupported('Source files exceed the offline memory limit.');
+      }
       const estimate = Number(declaredDuration) * rate * 2 * 4;
-      if (!Number.isFinite(estimate) || estimate <= 0 || usedPcm + estimate > maxDecoded) unsupported('Decoded audio may exceed the offline memory limit.');
+      const basePcm = streamMix ? outputBytes : usedPcm;
+      if (!Number.isFinite(estimate) || estimate <= 0 || basePcm + estimate > maxDecoded) unsupported('Decoded audio may exceed the offline memory limit.');
+      const maxPcmBytes = Math.max(1, maxDecoded - basePcm);
       let buf;
-      try { buf = await decode(file, rate, {role}); }
-      catch (e) { checkCancelled(options.isCancelled); unsupported(label + ' could not be decoded offline.'); }
+      try { buf = await decode(file, rate, {role, maxPcmBytes, maxInputBytes: maxInput}); }
+      catch (e) {
+        checkCancelled(options.isCancelled);
+        const detail = e && e.message ? ' (' + e.message + ')' : '';
+        unsupported(label + ' could not be decoded offline.' + detail);
+      }
       checkCancelled(options.isCancelled);
       if (!buf || buf.sampleRate !== rate || !Number.isSafeInteger(buf.length) || buf.length <= 0 ||
           !Number.isInteger(buf.numberOfChannels) || buf.numberOfChannels < 1 || buf.numberOfChannels > 2 || typeof buf.getChannelData !== 'function') unsupported(label + ' has an unsupported channel layout or sample rate.');
-      usedPcm += buf.length * buf.numberOfChannels * 4;
-      if (usedPcm > maxDecoded) unsupported('Decoded audio exceeds the offline memory limit.');
+      const pcmBytes = buf.length * buf.numberOfChannels * 4;
+      if (streamMix) {
+        if (outputBytes + pcmBytes > maxDecoded) unsupported('Decoded audio exceeds the offline memory limit.');
+        if (outputBytes + pcmBytes > usedPcm) usedPcm = outputBytes + pcmBytes;
+      } else {
+        usedPcm += pcmBytes;
+        if (usedPcm > maxDecoded) unsupported('Decoded audio exceeds the offline memory limit.');
+      }
       const channels=[];
       for(let c=0;c<buf.numberOfChannels;c++) {
         const channel=buf.getChannelData(c);
@@ -84,6 +126,9 @@
     const tracks=[], trackGroups=[];
     if (options.hasOriginalAudio && !original.muted) {
       const audio=await read(project.videoFile,'Original audio',project.duration,'original');
+      const origChannels = original.reverb?.enabled === true
+        ? reverbEngine.applyStereo(audio.channels, rate, original.reverb).channels
+        : audio.channels;
       let cursor=0;
       const originalIndexes=[];
       for(const w of windows) {
@@ -91,10 +136,12 @@
         // samples are added; natural absence remains absent in the mix.
         const from=Math.min(w.first,audio.length),to=Math.min(w.last,audio.length), count=to-from;
         if (count>0) {
-          originalIndexes.push(tracks.length);
-          tracks.push({channels:audio.channels,sampleRate:rate,start:cursor/rate,trimStart:from/rate,trimEnd:(audio.length-to)/rate,
+          originalIndexes.push(trackCount++);
+          const track={channels:origChannels,sampleRate:rate,start:cursor/rate,trimStart:from/rate,trimEnd:(audio.length-to)/rate,
             gain:Math.min(1,Math.max(0,finite(original.volume,100)/100)),fadeIn:finite(original.fadeIn),fadeOut:finite(original.fadeOut),fadeOffset:cursor/rate,fadeLength:videoDuration,
-            silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)});
+            silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)};
+          if (streamMix) accumulateTrack(mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:[track]}));
+          else tracks.push(track);
         }
         cursor += w.last-w.first;
       }
@@ -115,17 +162,24 @@
       const stopAt=core.clipExtendsVideo(clip,project.extendVideo === true) ? durationPlan.outputDuration : videoDuration;
       const automation=clip.type==='music' && auto?.enabled === true
         ? automationForMusic(start/rate,frames/rate,stopAt,finite(auto.duration),rate) : [];
-      const index=tracks.length;
-      tracks.push({channels:audio.channels,sampleRate:rate,start:start/rate,trimStart:cutStart/rate,trimEnd:(audio.length-cutEnd)/rate,
+      const index=trackCount++;
+      const clipChannels = (clip.type === 'voiceover' && clip.reverb?.enabled === true)
+        ? reverbEngine.applyStereo(audio.channels, rate, clip.reverb).channels
+        : audio.channels;
+      const track={channels:clipChannels,sampleRate:rate,start:start/rate,trimStart:cutStart/rate,trimEnd:(audio.length-cutEnd)/rate,
         gain:Math.max(0,finite(clip.volume,100)/100),fadeIn:finite(clip.fadeIn),fadeOut:finite(clip.fadeOut),automation,stopAt,
-        silenceIntervals:core.replacementIntervals(project.clips,clip.id,videoDuration,project.extendVideo === true)});
+        silenceIntervals:core.replacementIntervals(project.clips,clip.id,videoDuration,project.extendVideo === true)};
+      if (streamMix) accumulateTrack(mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:[track]}));
+      else tracks.push(track);
       trackGroups.push({role:'overlay',clipId:typeof clip.id==='string'?clip.id:null,clipType:typeof clip.type==='string'?clip.type:null,indexes:[index]});
     }
     checkCancelled(options.isCancelled);
-    // Group metadata is informational only; the current mixer and export do
-    // not apply any new effects. Original retained windows share one group,
-    // while each overlay remains independently identifiable.
-    return {plan:mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks}),trackGroups,videoDuration,durationPlan,usedInputBytes:usedInput,usedPcmBytes:usedPcm};
+    // Group metadata is informational only; original retained windows share
+    // one group while each overlay remains independently identifiable.
+    const planTracks=streamMix ? [{channels:[outLeft,outRight],sampleRate:rate,start:0,trimStart:0,trimEnd:0,gain:1,fadeIn:0,fadeOut:0}] : tracks;
+    const masterGain = allowNormalize && project.exportNormalize === true ? 1.5 : 1;
+    const softLimit = options.softLimit === true;
+    return {plan:mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:planTracks,masterGain,softLimit}),trackGroups,videoDuration,durationPlan,usedInputBytes:usedInput,usedPcmBytes:usedPcm};
   }
   // This context is offline: it decodes bytes without creating a live output
   // graph or routing project sound to the Android audio device.

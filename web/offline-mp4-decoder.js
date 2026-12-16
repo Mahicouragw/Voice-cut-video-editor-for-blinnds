@@ -7,7 +7,8 @@
     if(!timeline || !demux || !root.AudioDecoder || !root.EncodedAudioChunk || !root.AudioBuffer || !root.OfflineAudioContext) throw Error('Offline MP4 decoding is unavailable.');
     const cancelled=()=>{if(options.isCancelled?.()){const e=Error('Export cancelled.');e.cancelled=true;throw e;}};
     cancelled();
-    if(!file || typeof file.arrayBuffer!=='function' || file.size<=0 || file.size>192*1024*1024) throw Error('Unsupported offline audio file size.');
+    const maxInput=Number.isFinite(options.maxInputBytes)&&options.maxInputBytes>0?options.maxInputBytes:192*1024*1024;
+    if(!file || typeof file.arrayBuffer!=='function' || file.size<=0 || file.size>maxInput) throw Error('Unsupported offline audio file size.');
     const bytes=new Uint8Array(await file.arrayBuffer());cancelled();
     const edit=timeline.inspect(bytes,{requireSampleTable:true}), parsed=demux.demuxMp4(bytes), track=parsed.audio;
     if(!track || track.codec!=='mp4a.40.2' || !track.asc || track.samples.length!==edit.sampleCount || ![1,2].includes(track.channels) ||

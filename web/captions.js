@@ -288,7 +288,229 @@
     lines.forEach((line,i)=>ctx.fillText(line,width/2,top+padY+i*lineHeight,safeWidth));
     ctx.restore();
   }
-  const api={cleanText,graphemeLength,wrapCueText,splitSegmentToCues,inspectCues,linesFor,validate,fromTranscript,active,forExport,timecode,serialize,draw};
+  // Parse "MM:SS", "HH:MM:SS", "MM:SS.mmm", or plain seconds like "12.5" / "12s".
+  function parseTimestamp(token) {
+    const raw = String(token ?? '').trim().toLowerCase().replace(/s(?:ec(?:onds?)?)?$/, '');
+    if (!raw) return null;
+    if (raw.includes(':')) {
+      const parts = raw.split(':').map(Number);
+      if (parts.some(n => !Number.isFinite(n) || n < 0) || parts.length < 2 || parts.length > 3) return null;
+      return parts.length === 2 ? parts[0] * 60 + parts[1] : parts[0] * 3600 + parts[1] * 60 + parts[2];
+    }
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  function extractScope(text) {
+    const ts = '(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?|\\d+(?:\\.\\d+)?\\s*(?:s|sec|secs|seconds?)?)';
+    const rangeRe = new RegExp(`\\b(?:from|between)\\s+(${ts})\\s+(?:to|and|-)\\s+(${ts})`, 'i');
+    const rm = text.match(rangeRe);
+    if (rm) {
+      const a = parseTimestamp(rm[1]), b = parseTimestamp(rm[2]);
+      if (a != null && b != null && b > a) return { start: a, end: b };
+    }
+    const atRe = new RegExp(`\\bat\\s+(${ts})\\b`, 'i');
+    const am = text.match(atRe);
+    if (am) {
+      const a = parseTimestamp(am[1]);
+      if (a != null) return { at: a };
+    }
+    return null;
+  }
+  function cueInScope(cue, scope) {
+    if (!scope) return true;
+    if (scope.at != null) return scope.at >= cue.start - 0.5 && scope.at <= cue.end + 0.5;
+    return cue.end > scope.start && cue.start < scope.end;
+  }
+  // Deterministic rule-based caption editor (works offline / without LLM keys).
+  // Supports: timestamp-scoped edits, add/delete/replace, shifting times,
+  // setting/capping duration, grouping into pairs or N-word chunks, streaming
+  // word-by-word (or progressive reveal), single-line split, merging short cues,
+  // case changes, and removing filler words.
+  function applyEditInstruction(cues, instruction, maxDuration = 86400) {
+    const inst = String(instruction ?? '').trim();
+    if (!inst) throw new Error('Describe how you want to edit the captions.');
+    const safeMax = Number.isFinite(Number(maxDuration)) && Number(maxDuration) > 0 ? Number(maxDuration) : 86400;
+    let working = validate((cues || []).map(c => ({ start: c.start, end: c.end, text: c.text })), safeMax);
+    const lower = inst.toLowerCase();
+    const scope = extractScope(inst);
+    const actions = [];
+
+    // 1. Add a new caption: "add caption at 0:05 for 3 seconds: Hello everyone"
+    const addMatch = inst.match(/\badd\s+(?:a\s+)?caption\b[\s\S]*?(?::|saying|with\s+text|text)\s*["“]?([^"”\n]+)["”]?$/i);
+    if (addMatch && scope) {
+      const start = scope.start != null ? scope.start : scope.at;
+      const durMatch = inst.match(/\b(?:for|duration|last(?:ing)?)\s+(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)?\b/i);
+      const dur = durMatch ? Math.max(0.2, Number(durMatch[1])) : 3;
+      const end = scope.end != null ? scope.end : Math.min(safeMax, start + dur);
+      if (start < safeMax && end > start) {
+        working.push({ start, end, text: wrapCueText(addMatch[1].trim()) });
+        actions.push(`added caption at ${timecode(start)}`);
+        return { cues: validate(working, safeMax), summary: `Applied: ${actions.join(', ')}.`, matched: true };
+      }
+    }
+
+    // 2. Delete captions in a timestamp/range
+    if (/\b(?:delete|remove)\s+(?:all\s+)?captions?\b/i.test(lower) && scope) {
+      const before = working.length;
+      working = working.filter(c => !cueInScope(c, scope));
+      actions.push(`removed ${before - working.length} caption${before - working.length === 1 ? '' : 's'}`);
+    }
+
+    // 3. Replace text at timestamp or range: 'at 0:10 change caption to "Welcome back"'
+    const replaceMatch = inst.match(/\b(?:change|replace|set|edit|update|make)\b(?:\s+(?:the\s+)?(?:caption|text))?(?:\s+text)?\s+(?:to|with)\s+["“]([^"”]+)["”]/i)
+      || inst.match(/\b(?:change|replace|set|update)\s+(?:the\s+)?(?:caption|text)\s+(?:to|with)\s+([^\n.,;]+)$/i);
+    if (replaceMatch && scope) {
+      let replaced = 0;
+      const replacement = cleanText(replaceMatch[1]);
+      if (replacement) {
+        working = working.map(c => {
+          if (!cueInScope(c, scope)) return c;
+          replaced++;
+          return { ...c, text: wrapCueText(replacement) };
+        });
+        if (replaced) actions.push(`updated text on ${replaced} caption${replaced === 1 ? '' : 's'}`);
+      }
+    }
+
+    // 4. Remove filler words (um, uh, erm, hmm)
+    if (/\b(?:remove|strip|clean)\s+(?:filler|uh|um)\b|\bfiller\s+words?\b/i.test(lower)) {
+      let cleanedCount = 0;
+      working = working.map(c => {
+        if (!cueInScope(c, scope)) return c;
+        const next = cleanText(c.text.replace(/\b(um+|uh+|erm+|hmm+)\b[,\s]*/gi, ' '));
+        if (next && next !== c.text) { cleanedCount++; return { ...c, text: next }; }
+        return c;
+      }).filter(c => c.text.trim().length > 0);
+      if (cleanedCount) actions.push(`removed filler words from ${cleanedCount} caption${cleanedCount === 1 ? '' : 's'}`);
+    }
+
+    // 5. Shift timing earlier / later
+    const shiftMatch = lower.match(/\b(?:shift|move|delay|advance)\b[\s\S]*?(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)\s*(earlier|later|forward|back(?:ward)?|ahead)?/i);
+    if (shiftMatch && /\b(?:shift|move|delay|advance|earlier|later|forward|back)\b/i.test(lower)) {
+      let delta = Number(shiftMatch[1]);
+      const dir = (shiftMatch[2] || '').toLowerCase();
+      if (dir === 'earlier' || dir === 'back' || dir === 'backward' || /\bearlier\b/.test(lower)) delta = -Math.abs(delta);
+      else if (dir === 'later' || dir === 'forward' || dir === 'ahead' || /\b(?:later|delay)\b/.test(lower)) delta = Math.abs(delta);
+      if (Number.isFinite(delta) && delta !== 0) {
+        let shifted = 0;
+        working = working.map(c => {
+          if (!cueInScope(c, scope)) return c;
+          const dur = Math.max(0.1, c.end - c.start);
+          const start = Math.max(0, Math.min(safeMax - 0.1, c.start + delta));
+          const end = Math.min(safeMax, Math.max(start + 0.1, c.end + delta === start + dur ? c.end + delta : start + dur));
+          shifted++;
+          return { ...c, start, end };
+        });
+        if (shifted) actions.push(`shifted ${shifted} caption${shifted === 1 ? '' : 's'} by ${delta > 0 ? '+' : ''}${delta.toFixed(2)}s`);
+      }
+    }
+
+    // 6. Merge short/adjacent captions
+    if (/\b(?:merge|combine|join)\b/i.test(lower) && /\bcaptions?\b|\bshort\b|\blines?\b/i.test(lower)) {
+      const merged = [];
+      for (const c of working) {
+        const prev = merged[merged.length - 1];
+        if (prev && cueInScope(prev, scope) && cueInScope(c, scope) && (c.start - prev.end <= 0.6) && (c.end - prev.start <= 5)) {
+          prev.end = c.end;
+          prev.text = wrapCueText((prev.text + ' ' + c.text).replace(/\n+/g, ' '));
+        } else {
+          merged.push({ ...c });
+        }
+      }
+      actions.push(`merged from ${working.length} to ${merged.length} captions`);
+      working = merged;
+    }
+
+    // 7. Split into pairs / N-word chunks / streaming (progressive reveal or word-by-word)
+    const pairWordsMatch = lower.match(/\b(\d+)\s*(?:words?\s*(?:per\s*(?:caption|cue|line|pair)|at\s+a\s+time)|word\s*(?:pairs?|chunks?|captions?|stream))\b/);
+    const wantsProgressive = /\b(?:progressive|typewriter|build\s*up|reveal|accumulate|karaoke)\b/i.test(lower);
+    const wantsWordByWord = /\b(?:word\s+by\s+word|one\s+word\s+at\s+a\s+time|single\s+word)\b/i.test(lower);
+    const wantsPairs = /\b(?:pairs?|two\s+words?|2\s+words?)\b/i.test(lower);
+    const wantsStream = /\b(?:stream(?:ing)?|more\s+stream|faster\s+captions?|short(?:er)?\s+bursts?)\b/i.test(lower);
+    if (pairWordsMatch || wantsWordByWord || wantsPairs || wantsStream || wantsProgressive) {
+      const wordsPerCue = wantsWordByWord ? 1
+        : pairWordsMatch ? Math.max(1, Math.min(8, Number(pairWordsMatch[1])))
+        : wantsPairs ? 2
+        : wantsStream ? 2 : 3;
+      const expanded = [];
+      let changed = 0;
+      for (const c of working) {
+        if (!cueInScope(c, scope)) { expanded.push(c); continue; }
+        const words = c.text.replace(/\n+/g, ' ').split(/\s+/).filter(Boolean);
+        if (words.length <= (wantsProgressive ? 1 : wordsPerCue)) { expanded.push(c); continue; }
+        const span = Math.max(0.05, c.end - c.start);
+        const chunks = [];
+        for (let i = 0; i < words.length; i += wordsPerCue) {
+          chunks.push(wantsProgressive ? words.slice(0, Math.min(words.length, i + wordsPerCue)) : words.slice(i, i + wordsPerCue));
+        }
+        const weights = wantsProgressive
+          ? chunks.map(() => 1)
+          : chunks.map(g => Math.max(1, g.reduce((s, w) => s + graphemeLength(w), 0)));
+        const totalW = weights.reduce((a, b) => a + b, 0);
+        let cur = c.start;
+        chunks.forEach((g, idx) => {
+          const end = idx === chunks.length - 1 ? c.end : Math.min(c.end, cur + span * (weights[idx] / totalW));
+          expanded.push({ start: cur, end: Math.max(cur + 0.05, end), text: g.join(' ') });
+          cur = end;
+        });
+        changed++;
+      }
+      if (changed) {
+        working = expanded;
+        actions.push(wantsProgressive
+          ? `converted ${changed} caption${changed === 1 ? '' : 's'} to progressive ${wordsPerCue}-word streaming`
+          : `split ${changed} caption${changed === 1 ? '' : 's'} into ${wordsPerCue}-word ${wordsPerCue === 2 ? 'pairs' : 'chunks'}`);
+      }
+    }
+
+    // 8. Duration cap or fixed duration per caption
+    const maxDurMatch = lower.match(/\b(?:max(?:imum)?|at\s+most|no\s+longer\s+than|under)\s+(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)\b/);
+    const exactDurMatch = !maxDurMatch && lower.match(/\b(?:each\s+caption|duration(?:\s+of)?|last(?:ing)?|for)\s+(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)\b/);
+    if ((maxDurMatch || exactDurMatch) && !addMatch && !shiftMatch) {
+      const target = Math.max(0.2, Math.min(30, Number((maxDurMatch || exactDurMatch)[1])));
+      let adjusted = 0;
+      working = working.map(c => {
+        if (!cueInScope(c, scope)) return c;
+        const curDur = c.end - c.start;
+        const nextDur = maxDurMatch ? Math.min(curDur, target) : target;
+        const nextEnd = Math.min(safeMax, c.start + nextDur);
+        if (Math.abs(nextEnd - c.end) > 0.01 && nextEnd > c.start) {
+          adjusted++;
+          return { ...c, end: nextEnd };
+        }
+        return c;
+      });
+      if (adjusted) actions.push(`adjusted duration on ${adjusted} caption${adjusted === 1 ? '' : 's'} (${maxDurMatch ? 'max ' : ''}${target}s)`);
+    }
+
+    // 9. Single-line formatting
+    if (/\b(?:single\s+line|one\s+line|1\s+line)\b/i.test(lower)) {
+      working = working.map(c => cueInScope(c, scope) ? { ...c, text: c.text.replace(/\n+/g, ' ').trim() } : c);
+      actions.push('converted captions to single line');
+    }
+
+    // 10. Casing
+    if (/\b(?:upper\s*case|all\s+caps|capital\s+letters)\b/i.test(lower)) {
+      working = working.map(c => cueInScope(c, scope) ? { ...c, text: c.text.toUpperCase() } : c);
+      actions.push('converted text to uppercase');
+    } else if (/\b(?:lower\s*case)\b/i.test(lower)) {
+      working = working.map(c => cueInScope(c, scope) ? { ...c, text: c.text.toLowerCase() } : c);
+      actions.push('converted text to lowercase');
+    }
+
+    // Resolve accidental overlaps created by fixed-duration expansions.
+    working.sort((a, b) => a.start - b.start || a.end - b.end);
+    for (let i = 0; i + 1 < working.length; i++) {
+      if (working[i].end > working[i + 1].start) {
+        const clamped = Math.max(working[i].start + 0.05, working[i + 1].start - 0.01);
+        working[i].end = Math.min(working[i].end, clamped);
+      }
+    }
+    const result = validate(working.filter(c => c.end > c.start && c.text.trim()), safeMax);
+    if (!actions.length) return { cues: result, summary: '', matched: false };
+    return { cues: result, summary: `Applied: ${actions.join(', ')}. (${result.length} captions total.)`, matched: true };
+  }
+  const api={cleanText,graphemeLength,wrapCueText,splitSegmentToCues,inspectCues,linesFor,validate,fromTranscript,active,forExport,timecode,serialize,draw,parseTimestamp,applyEditInstruction};
   root.VoiceCutCaptions=api;
   if(typeof module!=='undefined') module.exports=api;
 })(globalThis);

@@ -140,6 +140,7 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
   return {
     configured:{
       captions:Object.values(captionKeys).some(Boolean),
+      captionEdit:Boolean(groqKey||openaiKey||hfToken),
       isolation:!!elevenKey,
       captionProviders:{openai:!!openaiKey,groq:!!groqKey,deepgram:!!deepgramKey,assemblyai:!!assemblyKey},
       imageGen:true,
@@ -850,7 +851,7 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
       throw lastErr||new ServiceError(502,'TTS_UNAVAILABLE','Multilingual voice synthesis is temporarily unavailable. Please try again.');
     },
     async completeChat({systemPrompt,userPrompt,jsonMode=true},signal) {
-      const cleanUser=String(userPrompt||'').trim().slice(0,8000);
+      const cleanUser=String(userPrompt||'').trim().slice(0,32000);
       if(!cleanUser) throw new ServiceError(400,'EMPTY_PROMPT','Enter a creative prompt to analyze.');
       const messages=[
         ...(systemPrompt?[{role:'system',content:String(systemPrompt).slice(0,6000)}]:[]),

@@ -100,16 +100,30 @@ class EditorPage extends StatefulWidget {
   State<EditorPage> createState() => _EditorPageState();
 }
 
-// One large file arriving from the page in small base64 parts.
+// One large file arriving from the page in small base64 parts, streamed
+// straight to a temporary file so large exports (hundreds of MB) do not
+// accumulate in a boxed Dart List<int> and exhaust device memory.
 class _ChunkedTransfer {
-  _ChunkedTransfer({required this.extension, required this.action, required this.total});
+  _ChunkedTransfer({required this.extension, required this.action, required this.total, required this.file, required this.sink});
   final String extension;
   final String action;
   final int total;
-  final List<int> bytes = [];
+  final File file;
+  final IOSink sink;
+  int received = 0;
   int nextIndex = 0;
-  int get received => bytes.length;
+  bool closed = false;
   bool get complete => received >= total;
+  Future<void> finish() async {
+    if (closed) return;
+    closed = true;
+    await sink.flush();
+    await sink.close();
+  }
+  Future<void> discard() async {
+    try { await finish(); } catch (_) {}
+    try { if (await file.exists()) await file.delete(); } catch (_) {}
+  }
 }
 
 class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
@@ -159,6 +173,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     _loadWatchdog?.cancel();
+    for (final transfer in _transfers.values) { transfer.discard(); }
+    _transfers.clear();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -484,10 +500,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   String _transferExt(dynamic value) => value == 'mp4' ? 'mp4' : 'webm';
   // Save into the device gallery (needs no storage permission on modern
   // Android: Gal writes through MediaStore) or open the share sheet.
-  Future<void> _deliverVideoBytes(List<int> bytes, String extension, String action) async {
-    final directory = await getTemporaryDirectory();
-    final file = File('${directory.path}/voicecut_${DateTime.now().millisecondsSinceEpoch}.$extension');
-    await file.writeAsBytes(bytes, flush: true);
+  Future<void> _deliverVideoFile(File file, String extension, String action) async {
     if (action == 'save') {
       try {
         // Gal copies into the gallery through MediaStore, so the temp file
@@ -502,6 +515,12 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       // what made shared videos stop after a few seconds.
       await Share.shareXFiles([XFile(file.path, mimeType: 'video/$extension')], subject: 'VoiceCut export');
     }
+  }
+  Future<void> _deliverVideoBytes(List<int> bytes, String extension, String action) async {
+    final directory = await getTemporaryDirectory();
+    final file = File('${directory.path}/voicecut_${DateTime.now().millisecondsSinceEpoch}.$extension');
+    await file.writeAsBytes(bytes, flush: true);
+    await _deliverVideoFile(file, extension, action);
   }
   void retry() {
     setState(() { loading = true; error = null; });
@@ -637,8 +656,18 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             if (url?.origin != siteOrigin || args.length != 3 || args[0] is! String || args[1] is! String || args[2] is! num) throw StateError('Invalid export request');
             final total = (args[2] as num).toInt();
             if (total <= 0 || total > 2 * 1024 * 1024 * 1024) throw StateError('Export size not supported.');
-            final id = 't${DateTime.now().millisecondsSinceEpoch}_${_transferSeq++}';
-            _transfers[id] = _ChunkedTransfer(extension: _transferExt(args[0]), action: args[1] == 'save' ? 'save' : 'share', total: total);
+            final seq = _transferSeq++;
+            final ext = _transferExt(args[0]);
+            final id = 't${DateTime.now().millisecondsSinceEpoch}_$seq';
+            final directory = await getTemporaryDirectory();
+            final file = File('${directory.path}/voicecut_${DateTime.now().millisecondsSinceEpoch}_$seq.$ext');
+            _transfers[id] = _ChunkedTransfer(
+              extension: ext,
+              action: args[1] == 'save' ? 'save' : 'share',
+              total: total,
+              file: file,
+              sink: file.openWrite(),
+            );
             return id;
           });
           controller.addJavaScriptHandler(handlerName: 'shareExportChunk', callback: (args) async {
@@ -648,9 +677,15 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             if (transfer == null) throw StateError('Unknown export transfer');
             if ((args[1] as num).toInt() != transfer.nextIndex) throw StateError('Export parts arrived out of order');
             final part = base64Decode(args[2] as String);
-            if (transfer.received + part.length > transfer.total) throw StateError('Export larger than announced');
-            transfer.bytes.addAll(part);
+            if (transfer.received + part.length > transfer.total) {
+              _transfers.remove(args[0] as String);
+              await transfer.discard();
+              throw StateError('Export larger than announced');
+            }
+            transfer.sink.add(part);
+            transfer.received += part.length;
             transfer.nextIndex++;
+            if (transfer.nextIndex % 8 == 0) await transfer.sink.flush();
             return transfer.received;
           });
           controller.addJavaScriptHandler(handlerName: 'shareExportFinish', callback: (args) async {
@@ -658,12 +693,19 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             if (url?.origin != siteOrigin || args.length != 1 || args[0] is! String) throw StateError('Invalid export request');
             final transfer = _transfers.remove(args[0] as String);
             if (transfer == null) throw StateError('Unknown export transfer');
-            if (!transfer.complete) throw StateError('Export is incomplete');
-            await _deliverVideoBytes(transfer.bytes, transfer.extension, transfer.action);
+            await transfer.finish();
+            if (!transfer.complete) {
+              await transfer.discard();
+              throw StateError('Export is incomplete');
+            }
+            await _deliverVideoFile(transfer.file, transfer.extension, transfer.action);
             return true;
           });
           controller.addJavaScriptHandler(handlerName: 'shareExportAbort', callback: (args) async {
-            if (args.isNotEmpty && args[0] is String) _transfers.remove(args[0] as String);
+            if (args.isNotEmpty && args[0] is String) {
+              final transfer = _transfers.remove(args[0] as String);
+              if (transfer != null) await transfer.discard();
+            }
             return true;
           });
           controller.addJavaScriptHandler(handlerName: 'requestNotificationPermission', callback: (args) async {

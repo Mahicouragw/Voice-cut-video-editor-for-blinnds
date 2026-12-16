@@ -52,7 +52,7 @@ function createApp(options={}) {
   fs.mkdirSync(root,{recursive:true,mode:0o700});
   for(const name of fs.readdirSync(root)) fs.rmSync(path.join(root,name),{recursive:true,force:true});
   const app=express();app.disable('x-powered-by');
-  let active=false,attempts=[],ipAttempts=new Map();
+  let active=false,activeJobId=null,attempts=[],ipAttempts=new Map();
   app.use((req,res,next)=>{
     res.set('Cache-Control','no-store');res.set('X-Content-Type-Options','nosniff');
     if(req.headers.origin) {
@@ -60,7 +60,7 @@ function createApp(options={}) {
       res.set('Access-Control-Allow-Origin',req.headers.origin);res.set('Vary','Origin');
       res.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Upload-Consent');
       res.set('Access-Control-Allow-Methods','POST, GET, OPTIONS');
-      res.set('Access-Control-Expose-Headers','X-Processing-Method, X-Studio-Plan, X-Silence-Removed, X-Silence-Seconds, X-Silence-Threshold');
+      res.set('Access-Control-Expose-Headers','X-Processing-Method, X-Studio-Plan, X-Silence-Removed, X-Silence-Seconds, X-Silence-Threshold, X-Silence-Gaps');
     }
     if(req.method==='OPTIONS') return res.sendStatus(204);
     next();
@@ -73,7 +73,7 @@ function createApp(options={}) {
     next();
   };
   app.get('/health',(_,res)=>res.json({status:'ok',version:VERSION,temporaryFileTTLSeconds:900}));
-  app.get('/capabilities',authorized,(_,res)=>{const keys=providers.configured.captionProviders||{openai:providers.configured.captions};res.json({publicMode,captions:providers.configured.captions,isolation:providers.configured.isolation,autoProvider:CAPTION_ORDER.find(id=>keys[id])||null,captionProviders:providers.configured.captionProviders||{openai:providers.configured.captions},imageGen:providers.configured.imageGen??true,videoGen:!!providers.configured.videoGen,tts:providers.configured.tts??true,musicGen:providers.configured.musicGen??true,sfxGen:providers.configured.sfxGen??true,imageProviders:providers.configured.imageProviders||{freeFallback:true},videoProviders:providers.configured.videoProviders||{},ttsProviders:providers.configured.ttsProviders||{edgeNeural:true},soundProviders:providers.configured.soundProviders||{},models:providers.configured.models||{},deepFilterNet:deepFilterAvailable(),providerKeys:'Configuration only; not validated with providers',maxUploadMB:100,maxDurationSeconds:600,temporaryFileTTLSeconds:900});});
+  app.get('/capabilities',authorized,(_,res)=>{const keys=providers.configured.captionProviders||{openai:providers.configured.captions};res.json({publicMode,captions:providers.configured.captions,captionEdit:Boolean(providers.configured.captionEdit),isolation:providers.configured.isolation,autoProvider:CAPTION_ORDER.find(id=>keys[id])||null,captionProviders:providers.configured.captionProviders||{openai:providers.configured.captions},imageGen:providers.configured.imageGen??true,videoGen:!!providers.configured.videoGen,tts:providers.configured.tts??true,musicGen:providers.configured.musicGen??true,sfxGen:providers.configured.sfxGen??true,imageProviders:providers.configured.imageProviders||{freeFallback:true},videoProviders:providers.configured.videoProviders||{},ttsProviders:providers.configured.ttsProviders||{edgeNeural:true},soundProviders:providers.configured.soundProviders||{},models:providers.configured.models||{},deepFilterNet:deepFilterAvailable(),providerKeys:'Configuration only; not validated with providers',maxUploadMB:100,maxDurationSeconds:600,temporaryFileTTLSeconds:900});});
   const storage=multer.diskStorage({destination:(req,_,cb)=>cb(null,req.workdir),filename:(_,__,cb)=>cb(null,'input')});
   const upload=multer({storage,limits:{fileSize:100*1024*1024,files:1,fields:0,parts:1}}).single('file');
   const job=(kind)=>async(req,res)=>{
@@ -568,6 +568,144 @@ function createApp(options={}) {
         res.send(result.bytes);
         cleanup();return;
       }
+      if(kind==='captionEdit') {
+        const instruction=String(body.instruction||'').trim().slice(0,2000);
+        if(!instruction) throw new ServiceError(400,'EMPTY_INSTRUCTION','Describe how you want to edit the captions.');
+        const duration=Number(body.duration);
+        const safeDuration=Number.isFinite(duration)&&duration>0&&duration<=86400?duration:86400;
+        let currentCues=[];
+        try { currentCues=Captions.validate(Array.isArray(body.cues)?body.cues:[],safeDuration); }
+        catch(e) { throw new ServiceError(400,'INVALID_CUES',e.message||'Invalid captions payload.'); }
+        if(!providers.completeChat||!providers.configured?.captionEdit) {
+          throw new ServiceError(503,'KEY_NOT_CONFIGURED','No AI key configured. Paste GROQ_API_KEY, OPENAI_API_KEY, or HF_TOKEN in Render Environment settings.');
+        }
+        const systemPrompt=[
+          'You are an expert timed subtitle and caption editor for a video editor used by blind and sighted creators.',
+          'You receive the current captions array ([{start,end,text}]), the video duration in seconds, an optional spoken language hint, and the user editing instruction.',
+          'Edit ONLY what the user asked for: timestamps, duration per cue, word-pair chunking (2 words per cue), N-word streaming, progressive word-by-word reveal (e.g. "Hello" -> "Hello world" -> "Hello world today"), line breaks, wording/grammar cleanup, adding/deleting/shifting captions, casing, or filler removal.',
+          'Keep cues strictly within [0, duration], sorted by start, with start < end, non-empty text, max 2 lines per cue, never break words mid-syllable, and max 2000 cues.',
+          'Preserve any cues outside the requested timestamp range verbatim.',
+          'Return STRICT JSON ONLY with this exact schema: {"cues":[{"start":number,"end":number,"text":string}],"summary":string}.',
+        ].join(' ');
+        const userPrompt=JSON.stringify({
+          duration:safeDuration,
+          language:String(body.language||'auto').slice(0,12),
+          instruction,
+          cues:currentCues,
+        });
+        const completion=await providers.completeChat({systemPrompt,userPrompt,jsonMode:true},signal);
+        signal.throwIfAborted();
+        let parsed;
+        try {
+          const raw=String(completion.text||'').replace(/^```(?:json)?\s*|\s*```$/gi,'').trim();
+          parsed=JSON.parse(raw);
+        } catch {
+          throw new ServiceError(502,'BAD_CAPTION_EDIT','AI returned an unreadable caption edit. Your existing captions were not changed.');
+        }
+        let editedCues;
+        try {
+          editedCues=Captions.validate(parsed?.cues,safeDuration);
+        } catch(e) {
+          throw new ServiceError(502,'INVALID_CAPTION_EDIT','AI returned invalid caption timestamps. Your existing captions were not changed.');
+        }
+        const summary=String(parsed?.summary||`Edited captions (${editedCues.length} cues).`).slice(0,400);
+        res.set('X-Processing-Method',completion.provider||'AI-Caption-Editor');
+        res.json({cues:editedCues,summary,provider:completion.provider||'AI-Caption-Editor'});
+        cleanup();return;
+      }
+      if(kind==='editorChat') {
+        const message=String(body.message||'').trim().slice(0,2000);
+        if(!message) throw new ServiceError(400,'EMPTY_MESSAGE','Describe the edit you want to make.');
+        const duration=Number(body.duration);
+        const safeDuration=Number.isFinite(duration)&&duration>0&&duration<=86400?duration:86400;
+        if(!providers.completeChat||!providers.configured?.captionEdit) {
+          throw new ServiceError(503,'KEY_NOT_CONFIGURED','No AI key configured. Paste GROQ_API_KEY, OPENAI_API_KEY, or HF_TOKEN in Render Environment settings.');
+        }
+        const systemPrompt=[
+          'You are the Director Orchestrator of VoiceCut Studio, a real multi-agent AI video editor for blind and sighted creators.',
+          'Read the user request (which may be speech-dictated) and any attached files metadata (id, name, mime, role) and delegate work across specialist agents:',
+          '- "timeline": loads attached video files, cuts timestamp ranges, adjusts playback speed.',
+          '- "audio": track volumes, mute/unmute, Clear Foreground Voice dialogue cleanup (background voices/noise/door slams/claps), Grand Hall Vocal reverb (ONLY original or voiceover).',
+          '- "captions": edit timed subtitles/captions (ranges, durations, word pairs, progressive streaming, casing, filler cleanup, rewriting).',
+          '- "text": add, remove, or clear styled timed text overlays on screen at specific timestamps/durations.',
+          '- "music": attaches user music files OR generates new AI background music tracks.',
+          '- "sfx": attaches user sound effect files OR generates new AI sound effects.',
+          '- "media": handles attached images, generates AI video clips/B-roll, AI images/thumbnails, and AI voice-over narration.',
+          'Allowed action types ONLY:',
+          '{"type":"useAttachedVideo","attachmentId":string,"name":string}',
+          '{"type":"useAttachedAudio","attachmentId":string,"target":"music"|"sfx"|"voiceover","name":string,"start":number}',
+          '{"type":"useAttachedImage","attachmentId":string,"name":string}',
+          '{"type":"cutRange","start":number,"end":number}',
+          '{"type":"setVolume","target":"original"|"music"|"voiceover"|"sfx","volume":0..100}',
+          '{"type":"setMute","target":"original"|"music"|"voiceover"|"sfx","muted":boolean}',
+          '{"type":"applyDialogueCleanup","preset":"clear_foreground_voice","backgroundVoiceReduction":0..100,"transientReduction":0..100}',
+          '{"type":"resetDialogueCleanup"}',
+          '{"type":"setReverb","target":"original"|"voiceover","preset":"grand_hall_vocal","enabled":boolean}',
+          '{"type":"setSpeed","speed":0.25..4}',
+          '{"type":"editCaptions","instruction":string}',
+          '{"type":"addTextOverlay","text":string,"start":number,"end":number,"position":"top"|"center"|"bottom"|"top-left"|"top-right"|"bottom-left"|"bottom-right","style":"clean"|"title"|"lower-third"|"badge"|"neon"|"outline"}',
+          '{"type":"removeTextOverlay","query":string}',
+          '{"type":"clearTextOverlays"}',
+          '{"type":"generateMusic","prompt":string,"duration":5..60,"start":number}',
+          '{"type":"generateSfx","prompt":string,"duration":2..30,"start":number}',
+          '{"type":"generateVoiceover","text":string,"start":number,"language":"auto"|"en"|"hi"|"te"|"ta"|"kn"|"ml"|"bn"}',
+          '{"type":"generateImage","prompt":string,"aspectRatio":"16:9"|"9:16"|"1:1"}',
+          '{"type":"generateVideo","prompt":string,"aspectRatio":"16:9"|"9:16"|"1:1","duration":3..10}',
+          'If the user attaches a video and asks to add a sound effect or music without attaching that audio, emit useAttachedVideo AND generateSfx/generateMusic so both run cleanly in order.',
+          'If the user only asks a question (e.g. how to use a feature or what preset fits best), return actions:[] with a helpful conversational reply.',
+          'Return STRICT JSON ONLY: {"reply":string,"agentPlan":[{"agent":"timeline|audio|captions|text|music|sfx|media","task":string,"say":string}],"actions":[...],"summary":string}. Stay within [0, duration]. Never invent actions outside the allowed schema.',
+        ].join(' ');
+        const userPrompt=JSON.stringify({
+          duration:safeDuration,
+          currentTime:Number.isFinite(Number(body.currentTime))?Math.max(0,Number(body.currentTime)):0,
+          message,
+          attachments:Array.isArray(body.attachments)?body.attachments.slice(0,20).map(a=>({
+            id:String(a?.id||'').slice(0,80),
+            name:String(a?.name||'').slice(0,160),
+            mime:String(a?.mime||'').slice(0,80),
+            role:String(a?.role||'audio').slice(0,24),
+          })):[],
+          clips:Array.isArray(body.clips)?body.clips.slice(0,50):[],
+          captionCount:Number(body.captionCount)||0,
+          textOverlayCount:Number(body.textOverlayCount)||0,
+        });
+        const completion=await providers.completeChat({systemPrompt,userPrompt,jsonMode:true},signal);
+        signal.throwIfAborted();
+        let parsed;
+        try {
+          const raw=String(completion.text||'').replace(/^```(?:json)?\s*|\s*```$/gi,'').trim();
+          parsed=JSON.parse(raw);
+        } catch {
+          throw new ServiceError(502,'BAD_CHAT_PLAN','AI returned an unreadable edit plan.');
+        }
+        const allowed=new Set([
+          'useAttachedVideo','useAttachedAudio','useAttachedImage',
+          'cutRange','setVolume','setMute','applyDialogueCleanup','resetDialogueCleanup','setReverb','setSpeed','editCaptions',
+          'addTextOverlay','removeTextOverlay','clearTextOverlays',
+          'generateMusic','generateSfx','generateVoiceover','generateImage','generateVideo',
+          'requestMusic','requestSfx','requestVoiceover',
+        ]);
+        const allowedAgents=new Set(['timeline','audio','captions','text','music','sfx','media']);
+        const actions=Array.isArray(parsed?.actions)?parsed.actions.filter(a=>a&&allowed.has(a.type)).slice(0,16):[];
+        const agentPlan=Array.isArray(parsed?.agentPlan)
+          ? parsed.agentPlan.filter(p=>p&&allowedAgents.has(p.agent)).slice(0,10).map(p=>({
+              agent:p.agent,
+              task:String(p.task||'').slice(0,280),
+              say:String(p.say||'').slice(0,320),
+            }))
+          : [];
+        const reply=String(parsed?.reply||parsed?.summary||'').slice(0,1200);
+        if(!actions.length && !reply) throw new ServiceError(502,'EMPTY_CHAT_PLAN','AI could not map that request to supported editor actions.');
+        res.set('X-Processing-Method',completion.provider||'AI-Editor-Chat');
+        res.json({
+          reply,
+          agentPlan,
+          actions,
+          summary:String(parsed?.summary||(actions.length?`Planned ${actions.length} edit action${actions.length===1?'':'s'}.`:'Replied in chat.')).slice(0,400),
+          provider:completion.provider||'AI-Editor-Chat',
+        });
+        cleanup();return;
+      }
       if(kind==='studioPlan') {
         const studio=createStudioPipeline({providers});
         const {analysis,plan}=await studio.analyzeAndPlan({
@@ -667,6 +805,7 @@ function createApp(options={}) {
     const workdir=fs.mkdtempSync(path.join(root,'studio-job-'));
     const controller=new AbortController();
     active=true;
+    activeJobId=jobId;
     const jobState={
       id:jobId,
       createdAt:Date.now(),
@@ -696,7 +835,7 @@ function createApp(options={}) {
         controller.abort();
         fs.rmSync(workdir,{recursive:true,force:true});
         jobState.workdir=null;
-        active=false;
+        if(activeJobId===jobId){active=false;activeJobId=null;}
       }
     },lifetime);
     studioJobs.set(jobId,jobState);
@@ -761,7 +900,7 @@ function createApp(options={}) {
           fs.rmSync(jobState.workdir,{recursive:true,force:true});
           jobState.workdir=null;
         }
-        active=false;
+        if(activeJobId===jobId){active=false;activeJobId=null;}
       }
     })();
 
@@ -834,11 +973,11 @@ function createApp(options={}) {
   app.post('/api/studio/jobs/:id/cancel',authorized,(req,res)=>{
     const st=studioJobs.get(req.params.id);
     if(!st) return res.status(404).json({code:'NOT_FOUND',error:'Studio job not found.'});
-    st.status='cancelled';
+    if(st.status==='running') st.status='cancelled';
     try{st.controller?.abort();}catch{}
     if(st.workdir){fs.rmSync(st.workdir,{recursive:true,force:true});st.workdir=null;}
-    active=false;
-    res.json({jobId:st.id,status:'cancelled'});
+    if(activeJobId===st.id){active=false;activeJobId=null;}
+    res.json({jobId:st.id,status:st.status});
   });
   app.post('/enhance',authorized,job('filter'));
   app.post('/api/captions',authorized,job('captions'));
@@ -851,6 +990,8 @@ function createApp(options={}) {
   app.post('/api/generate-music',authorized,jsonParser,jsonJob('genMusic'));
   app.post('/api/generate-sfx',authorized,jsonParser,jsonJob('genSfx'));
   app.post('/api/tts',authorized,jsonParser,jsonJob('tts'));
+  app.post('/api/captions/edit',authorized,jsonParser,jsonJob('captionEdit'));
+  app.post('/api/editor/chat',authorized,jsonParser,jsonJob('editorChat'));
   app.post('/api/studio/plan',authorized,jsonParser,jsonJob('studioPlan'));
   app.post('/api/studio/generate',authorized,jsonParser,jsonJob('studioGenerate'));
   return app;

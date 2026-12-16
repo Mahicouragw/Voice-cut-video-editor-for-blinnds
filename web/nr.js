@@ -11,11 +11,14 @@
 (function(root){
 'use strict';
 var LEVELS={
-  light:{frame:2048,thresh:1.3,floor:0.30,attack:0.70,release:0.10,smooth:1,hp:60},
-  medium:{frame:2048,thresh:1.8,floor:0.15,attack:0.60,release:0.07,smooth:2,hp:80},
-  strong:{frame:2048,thresh:2.5,floor:0.06,attack:0.50,release:0.05,smooth:3,hp:110},
-  voicefocus:{frame:2048,thresh:4.5,floor:0.01,attack:0.25,release:0.15,smooth:2,hp:140},
-  ultra:{frame:2048,thresh:6.0,floor:0.002,attack:0.10,release:0.35,smooth:3,hp:160}
+  // Tuned with fast attack (preserves consonants/word starts) and hangover hold
+  // frames (~64-107 ms, prevents millisecond syllable chopping) while preserving
+  // full noise-floor suppression during non-speech stretches.
+  light:{frame:2048,thresh:1.3,floor:0.30,attack:0.80,release:0.10,smooth:1,hold:3,hp:60},
+  medium:{frame:2048,thresh:1.8,floor:0.12,attack:0.75,release:0.08,smooth:2,hold:4,hp:80},
+  strong:{frame:2048,thresh:2.5,floor:0.05,attack:0.72,release:0.07,smooth:3,hold:4,hp:100},
+  voicefocus:{frame:2048,thresh:4.5,floor:0.01,attack:0.70,release:0.08,smooth:2,hold:5,hp:115},
+  ultra:{frame:2048,thresh:6.0,floor:0.002,attack:0.68,release:0.35,smooth:3,hold:2,hp:160}
 };
 function makeFFT(n){
   var levels=Math.round(Math.log2(n));
@@ -86,6 +89,8 @@ async function spectralDenoise(buffer,level,onProgress,createBuffer,isCancelled)
   hb0/=ha0;hb1/=ha0;hb2/=ha0;ha1/=ha0;ha2/=ha0;
   var fX1=new Float64Array(ch),fX2=new Float64Array(ch),fY1=new Float64Array(ch),fY2=new Float64Array(ch);
   var gainArr=new Float32Array(bins).fill(1);
+  var holdArr=new Int16Array(bins);
+  var holdFrames=Math.max(0,cfg.hold|0);
   var sm=new Float32Array(bins);
   var reM=new Float32Array(N),imM=new Float32Array(N);var magB=new Float32Array(bins),hotStreak=0;
   var reC=new Float32Array(N),imC=new Float32Array(N);
@@ -120,7 +125,9 @@ async function spectralDenoise(buffer,level,onProgress,createBuffer,isCancelled)
         e=est[bb];
         if(mm<e*cfg.thresh){e+=(mm-e)*0.05;}else{e+=(mm-e)*0.002;above++;}
         est[bb]=e;
-        target=mm>e*cfg.thresh?1:cfg.floor;
+        if(mm>e*cfg.thresh){holdArr[bb]=holdFrames;target=1;}
+        else if(holdArr[bb]>0){holdArr[bb]--;target=1;}
+        else{target=cfg.floor;}
         g=gainArr[bb];
         gainArr[bb]=g+(target-g)*(target>g?cfg.attack:cfg.release);
       }
