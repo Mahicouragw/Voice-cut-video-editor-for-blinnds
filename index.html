@@ -1370,18 +1370,18 @@
 
     <!-- Grand Hall Vocal Reverb -->
     <section id="section-reverb" class="card" aria-labelledby="reverbHeading">
-      <h2 id="reverbHeading">Grand Hall &amp; Hall Reverb</h2>
-      <p>Dry voice stays FIRST and in front, discrete delay enters behind it, and Grand Hall reverb blooms wide behind every spoken phrase using dynamic vocal ducking. Applies only to original video audio and voice-over tracks — never music or sound effects. Preview and final export share the exact same impulse response, EQ, ducking, and soft limiter.</p>
+      <h2 id="reverbHeading">Grand Hall Vocal Chain &amp; Reverb</h2>
+      <p>Complete studio vocal chain in exact order: <strong>1. Compressor</strong> (evens loud/soft vocals) &rarr; <strong>2. De-Esser</strong> (smooths harsh 6&ndash;8 kHz &ldquo;S&rdquo; sounds without dulling voice) &rarr; <strong>3. Pre-Delay &amp; Delay</strong> &rarr; <strong>4. Large Hall Reverb</strong> (wide 100% concert hall, long smooth tail, 160 Hz bass cut, 25% wet / 75% dry so vocals stay upfront). Works identically in live preview and export, only on original audio and voice-over tracks (never music/SFX).</p>
       <div class="grid grid-2">
         <div>
           <label for="reverbTrackSelect">Vocal track</label>
-          <select id="reverbTrackSelect" aria-label="Select original audio or voice-over track for reverb">
+          <select id="reverbTrackSelect" aria-label="Select original audio or voice-over track for vocal chain">
             <option value="original">Original Video Audio</option>
           </select>
         </div>
         <div class="flex gap-8 wrap items-center">
-          <button id="btnPresetVocalFront" class="primary">Voice First + Hall Behind (75% / 55ms / 65ms)</button>
-          <button id="btnPresetGrandHall">Grand Hall Vocal (19% / 42ms)</button>
+          <button id="btnPresetGrandHall" class="primary">Grand Hall Vocal (Comp + De-Esser + 40ms + 4.8s Hall)</button>
+          <button id="btnPresetVocalFront">Voice First + Hall Behind (75% / 55ms / 65ms)</button>
           <button id="btnPresetRichHall">Rich Hall (50%)</button>
           <button id="btnPresetHall98">Hall Reverb 98% (42ms)</button>
           <button id="btnPresetHall100">Full Hall 100% (42ms)</button>
@@ -1389,7 +1389,59 @@
           <button id="btnResetReverb">Reset (Off)</button>
         </div>
       </div>
-      <label class="mt-8"><input type="checkbox" id="reverbEnabled"> Hall Reverb: On/Off</label>
+
+      <h3 style="margin:14px 0 6px; font-size:15px;">1. Vocal Compressor</h3>
+      <label><input type="checkbox" id="vocalCompEnabled"> Compressor: On/Off</label>
+      <div class="grid grid-2 mt-8">
+        <div>
+          <label for="vocalCompThreshold">Threshold (<span id="vocalCompThresholdVal">-18</span> dB)</label>
+          <div class="flex gap-8 items-center">
+            <input id="vocalCompThreshold" type="range" min="-40" max="0" step="0.5" value="-18" aria-label="Compressor threshold in decibels" style="flex:1;">
+            <input id="vocalCompThresholdNumber" type="number" min="-40" max="0" step="0.5" value="-18" aria-label="Exact compressor threshold in decibels" style="width:84px;">
+          </div>
+        </div>
+        <div>
+          <label for="vocalCompRatio">Ratio (<span id="vocalCompRatioVal">3.5</span>:1)</label>
+          <div class="flex gap-8 items-center">
+            <input id="vocalCompRatio" type="range" min="1" max="12" step="0.5" value="3.5" aria-label="Compressor ratio" style="flex:1;">
+            <input id="vocalCompRatioNumber" type="number" min="1" max="12" step="0.5" value="3.5" aria-label="Exact compressor ratio" style="width:84px;">
+          </div>
+        </div>
+        <div>
+          <label for="vocalCompAttack">Attack (<span id="vocalCompAttackVal">12</span> ms)</label>
+          <input id="vocalCompAttack" type="range" min="1" max="80" step="1" value="12" aria-label="Compressor attack time in milliseconds">
+        </div>
+        <div>
+          <label for="vocalCompRelease">Release (<span id="vocalCompReleaseVal">160</span> ms)</label>
+          <input id="vocalCompRelease" type="range" min="40" max="600" step="10" value="160" aria-label="Compressor release time in milliseconds">
+        </div>
+        <div>
+          <label for="vocalCompMakeup">Makeup Gain (<span id="vocalCompMakeupVal">2.5</span> dB)</label>
+          <input id="vocalCompMakeup" type="range" min="0" max="12" step="0.5" value="2.5" aria-label="Compressor makeup gain in decibels">
+        </div>
+      </div>
+
+      <h3 style="margin:14px 0 6px; font-size:15px;">2. Vocal De-Esser (6&ndash;8 kHz Sibilance)</h3>
+      <label><input type="checkbox" id="vocalDeEsserEnabled"> De-Esser: On/Off</label>
+      <div class="grid grid-2 mt-8">
+        <div>
+          <label for="vocalDeEsserFreq">Sibilance Frequency (<span id="vocalDeEsserFreqVal">6800</span> Hz)</label>
+          <div class="flex gap-8 items-center">
+            <input id="vocalDeEsserFreq" type="range" min="4500" max="10000" step="100" value="6800" aria-label="De-esser target frequency in hertz" style="flex:1;">
+            <input id="vocalDeEsserFreqNumber" type="number" min="4500" max="10000" step="100" value="6800" aria-label="Exact de-esser target frequency in hertz" style="width:84px;">
+          </div>
+        </div>
+        <div>
+          <label for="vocalDeEsserAmount">De-Esser Reduction (<span id="vocalDeEsserAmountVal">48</span>%)</label>
+          <div class="flex gap-8 items-center">
+            <input id="vocalDeEsserAmount" type="range" min="0" max="100" step="1" value="48" aria-label="De-esser reduction percentage" style="flex:1;">
+            <input id="vocalDeEsserAmountNumber" type="number" min="0" max="100" step="1" value="48" aria-label="Exact de-esser reduction percentage" style="width:84px;">
+          </div>
+        </div>
+      </div>
+
+      <h3 style="margin:14px 0 6px; font-size:15px;">3 &amp; 4. Pre-Delay, Delay &amp; Large Hall Reverb</h3>
+      <label class="mt-8"><input type="checkbox" id="reverbEnabled"> Large Hall Reverb: On/Off</label>
       <div class="mt-8">
         <label for="reverbHallAmount"><strong>Hall Reverb Amount (<span id="reverbHallAmountVal">19</span>%)</strong> — set any value from 0% to 100% (e.g. 98%, 100%)</label>
         <div class="flex gap-8 items-center">

@@ -656,6 +656,12 @@
       project.originalAudio.enhancedUsesOriginalVolume = true;
       project.originalAudio.enhancedUsesOriginalFades = true;
       project.originalAudio.enhancedMuted = false;
+      for (const oldClip of project.clips.filter(c => c.isEnhancedOriginal)) {
+        disposeAudioNodeForClip(oldClip.id);
+        if (oldClip.url && String(oldClip.url).startsWith('blob:')) {
+          try { URL.revokeObjectURL(oldClip.url); } catch {}
+        }
+      }
       project.clips = project.clips.filter(c => !c.isEnhancedOriginal);
       const cleanedClip = {
         id: 'enhanced_orig_' + Date.now(),
@@ -694,6 +700,12 @@
   }
   function resetDialogueCleanup() {
     if (!project.originalAudio) project.originalAudio = {};
+    for (const oldClip of project.clips.filter(c => c.isEnhancedOriginal)) {
+      disposeAudioNodeForClip(oldClip.id);
+      if (oldClip.url && String(oldClip.url).startsWith('blob:')) {
+        try { URL.revokeObjectURL(oldClip.url); } catch {}
+      }
+    }
     project.clips = project.clips.filter(c => !c.isEnhancedOriginal);
     project.originalAudio.enhanced = false;
     project.originalAudio.dialogueCleanup = window.VoiceCutDialogueCleanup ? { ...window.VoiceCutDialogueCleanup.DEFAULT_SETTINGS } : null;
@@ -792,8 +804,17 @@
       dry: readReverbNum('reverbDry', 81),
       ducking: readReverbNum('reverbDucking', 60),
       spaceSize: readReverbNum('reverbSpaceSize', 100),
-      stereoWidth: readReverbNum('reverbStereoWidth', 99),
-      lowCutHz: readReverbNum('reverbLowCut', 130),
+      stereoWidth: readReverbNum('reverbStereoWidth', 100),
+      lowCutHz: readReverbNum('reverbLowCut', 160),
+      compressorEnabled: Boolean($('#vocalCompEnabled')?.checked),
+      compThresholdDb: readReverbNum('vocalCompThreshold', -18),
+      compRatio: readReverbNum('vocalCompRatio', 3.5),
+      compAttackMs: readReverbNum('vocalCompAttack', 12),
+      compReleaseMs: readReverbNum('vocalCompRelease', 160),
+      compMakeupDb: readReverbNum('vocalCompMakeup', 2.5),
+      deEsserEnabled: Boolean($('#vocalDeEsserEnabled')?.checked),
+      deEsserFreqHz: readReverbNum('vocalDeEsserFreq', 6800),
+      deEsserAmount: readReverbNum('vocalDeEsserAmount', 48),
     });
   }
   function syncReverbUI() {
@@ -814,10 +835,21 @@
     set('reverbSpaceSize', s.spaceSize); txt('reverbSpaceSizeVal', s.spaceSize);
     set('reverbStereoWidth', s.stereoWidth); txt('reverbStereoWidthVal', s.stereoWidth);
     set('reverbLowCut', s.lowCutHz); txt('reverbLowCutVal', s.lowCutHz);
+    const compChk = $('#vocalCompEnabled'); if (compChk) compChk.checked = s.compressorEnabled;
+    set('vocalCompThreshold', s.compThresholdDb); set('vocalCompThresholdNumber', s.compThresholdDb); txt('vocalCompThresholdVal', s.compThresholdDb);
+    set('vocalCompRatio', s.compRatio); set('vocalCompRatioNumber', s.compRatio); txt('vocalCompRatioVal', s.compRatio);
+    set('vocalCompAttack', s.compAttackMs); txt('vocalCompAttackVal', s.compAttackMs);
+    set('vocalCompRelease', s.compReleaseMs); txt('vocalCompReleaseVal', s.compReleaseMs);
+    set('vocalCompMakeup', s.compMakeupDb); txt('vocalCompMakeupVal', s.compMakeupDb);
+    const deChk = $('#vocalDeEsserEnabled'); if (deChk) deChk.checked = s.deEsserEnabled;
+    set('vocalDeEsserFreq', s.deEsserFreqHz); set('vocalDeEsserFreqNumber', s.deEsserFreqHz); txt('vocalDeEsserFreqVal', s.deEsserFreqHz);
+    set('vocalDeEsserAmount', s.deEsserAmount); set('vocalDeEsserAmountNumber', s.deEsserAmount); txt('vocalDeEsserAmountVal', s.deEsserAmount);
     const st = $('#reverbStatus');
-    const nextText = s.enabled
-      ? 'Hall Reverb active: ' + s.wet + '% wet, ' + s.dry + '% dry, ducking ' + s.ducking + '% (voice first), pre-delay ' + s.preDelayMs + 'ms, delay ' + s.delayMs + 'ms (' + s.delayMix + '% mix), decay ' + s.decay + 's, space ' + s.spaceSize + '%, width ' + s.stereoWidth + '%, low-cut ' + s.lowCutHz + ' Hz.'
-      : 'Reverb is off for the selected track.';
+    const parts = [];
+    if (s.compressorEnabled) parts.push('Compressor (' + s.compThresholdDb + ' dB, ' + s.compRatio + ':1, +' + s.compMakeupDb + ' dB)');
+    if (s.deEsserEnabled) parts.push('De-Esser (' + s.deEsserFreqHz + ' Hz, ' + s.deEsserAmount + '%)');
+    if (s.enabled) parts.push('Large Hall (' + s.wet + '% wet / ' + s.dry + '% dry, pre-delay ' + s.preDelayMs + 'ms, delay ' + s.delayMs + 'ms/' + s.delayMix + '%, decay ' + s.decay + 's, size ' + s.spaceSize + '%, width ' + s.stereoWidth + '%, low-cut ' + s.lowCutHz + ' Hz, ducking ' + s.ducking + '%)');
+    const nextText = parts.length ? 'Vocal chain active: ' + parts.join(' → ') + '.' : 'Vocal chain is off for the selected track.';
     if (st && st.textContent !== nextText) st.textContent = nextText;
   }
   function updateClipReverbNodeInPlace(clip, immediate) {
@@ -838,6 +870,8 @@
     if (targetId === 'original') {
       // Ensure the Web Audio ConvolverNode graph is wired immediately during live preview!
       if (obj.reverb.enabled || originalSource) {
+        try { ensureOriginalGraph(); } catch (e) {}
+      } else if (obj.reverb.compressorEnabled || obj.reverb.deEsserEnabled) {
         try { ensureOriginalGraph(); } catch (e) {}
       }
       applyOriginalNR({ immediate });
@@ -889,6 +923,10 @@
       ['reverbWet', 'reverbWetNumber', 'reverbWetVal'],
       ['reverbDry', 'reverbDryNumber', 'reverbDryVal'],
       ['reverbDucking', 'reverbDuckingNumber', 'reverbDuckingVal'],
+      ['vocalCompThreshold', 'vocalCompThresholdNumber', 'vocalCompThresholdVal'],
+      ['vocalCompRatio', 'vocalCompRatioNumber', 'vocalCompRatioVal'],
+      ['vocalDeEsserFreq', 'vocalDeEsserFreqNumber', 'vocalDeEsserFreqVal'],
+      ['vocalDeEsserAmount', 'vocalDeEsserAmountNumber', 'vocalDeEsserAmountVal'],
     ];
     for (const [sliderId, numId, valId] of paired) {
       $('#' + sliderId)?.addEventListener('input', (e) => {
@@ -916,6 +954,9 @@
       ['reverbSpaceSize', 'reverbSpaceSizeVal'],
       ['reverbStereoWidth', 'reverbStereoWidthVal'],
       ['reverbLowCut', 'reverbLowCutVal'],
+      ['vocalCompAttack', 'vocalCompAttackVal'],
+      ['vocalCompRelease', 'vocalCompReleaseVal'],
+      ['vocalCompMakeup', 'vocalCompMakeupVal'],
     ];
     for (const [inputId, valId] of singles) {
       $('#' + inputId)?.addEventListener('input', (e) => {
@@ -930,17 +971,25 @@
     $('#reverbEnabled')?.addEventListener('change', () => {
       applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), true);
       const enabled = Boolean($('#reverbEnabled')?.checked);
-      announce('Hall Reverb ' + (enabled ? 'enabled' : 'disabled') + ' for ' + (getReverbTargetId() === 'original' ? 'original video audio' : 'selected voice-over') + '.');
+      announce('Large Hall Reverb ' + (enabled ? 'enabled' : 'disabled') + ' for ' + (getReverbTargetId() === 'original' ? 'original video audio' : 'selected voice-over') + '.');
+    });
+    $('#vocalCompEnabled')?.addEventListener('change', () => {
+      applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), true);
+      announce('Vocal Compressor ' + ($('#vocalCompEnabled')?.checked ? 'enabled' : 'disabled') + '.');
+    });
+    $('#vocalDeEsserEnabled')?.addEventListener('change', () => {
+      applyReverbSettingsToTarget(getReverbTargetId(), readReverbSettingsFromUI(), true);
+      announce('Vocal De-Esser ' + ($('#vocalDeEsserEnabled')?.checked ? 'enabled' : 'disabled') + '.');
     });
     $('#btnPresetVocalFront')?.addEventListener('click', () => {
       if (!window.VoiceCutReverb) return;
       applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.VOCAL_FRONT_HALL_PRESET }, true);
-      announce('Applied Voice First plus Hall Behind preset: dry voice 100%, 65ms delay, 55ms pre-delay, 75% hall tail with 72% vocal ducking.');
+      announce('Applied Voice First plus Hall Behind preset: Compressor, De-Esser, dry voice 100%, 65ms delay, 55ms pre-delay, 75% hall tail with 72% vocal ducking.');
     });
     $('#btnPresetGrandHall')?.addEventListener('click', () => {
       if (!window.VoiceCutReverb) return;
-      applyReverbSettingsToTarget(getReverbTargetId(), { ...window.VoiceCutReverb.GRAND_HALL_PRESET }, true);
-      announce('Applied Grand Hall Vocal preset (19% hall reverb, 42ms pre-delay, 4.2s decay).');
+      applyReverbSettingsToTarget(getReverbTargetId(), { ...(window.VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN || window.VoiceCutReverb.GRAND_HALL_PRESET) }, true);
+      announce('Applied Grand Hall Vocal preset: Compressor (-18 dB, 3.5:1), De-Esser (6800 Hz, 48%), 40ms pre-delay, 4.8s Large Hall Reverb (25% wet, 75% dry, 160 Hz low-cut).');
     });
     $('#btnPresetRichHall')?.addEventListener('click', () => {
       if (!window.VoiceCutReverb) return;
@@ -1459,7 +1508,7 @@
       const targetId = act.target === 'voiceover'
         ? (project.clips.find(c => c.type === 'voiceover' && !c.isEnhancedOriginal)?.id || 'original')
         : 'original';
-      const next = act.enabled ? { ...window.VoiceCutReverb.GRAND_HALL_PRESET } : { ...window.VoiceCutReverb.DEFAULT_SETTINGS };
+      const next = act.enabled ? { ...(window.VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN || window.VoiceCutReverb.GRAND_HALL_PRESET) } : { ...window.VoiceCutReverb.DEFAULT_SETTINGS };
       applyReverbSettingsToTarget(targetId, next);
       return { note: 'Turned Grand Hall Vocal reverb ' + (act.enabled ? 'ON' : 'OFF') + ' on ' + (targetId === 'original' ? 'original audio' : 'voice-over') + ' (music and SFX untouched).', state: 'done' };
     }
@@ -2850,6 +2899,17 @@
     const sel = $('#videoFilter');
     if (sel && sel.value !== name) sel.value = VoiceCutCore.VIDEO_FILTERS[name] !== undefined ? name : 'normal';
   }
+  function disposeAudioNodeForClip(clipId) {
+    const previous = audioNodes.get(clipId);
+    if (!previous) return;
+    if (previous.pauseTimer) { clearTimeout(previous.pauseTimer); previous.pauseTimer = null; }
+    try { previous.element.pause(); } catch {}
+    try { previous.source.disconnect(); } catch {}
+    try { previous.gain.disconnect(); } catch {}
+    if (previous.chain) { try { previous.chain.input.disconnect(); previous.chain.output.disconnect(); } catch {} }
+    if (previous.reverb) { try { previous.reverb.dispose(); } catch {} }
+    audioNodes.delete(clipId);
+  }
   function createAudioNodeForClip(clip) {
     const previous = audioNodes.get(clip.id);
     if (previous) {
@@ -2870,7 +2930,7 @@
       gain.gain.value = (clip.muted || (clip.isEnhancedOriginal && originalTrackMuted()) ? 0 : originalClipVolume(clip)/100);
       let chain = null;
       let reverb = null;
-      if (clip.type === 'voiceover' && window.VoiceCutReverb && clip.reverb?.enabled === true) {
+      if (clip.type === 'voiceover' && window.VoiceCutReverb && (window.VoiceCutReverb.isActive ? window.VoiceCutReverb.isActive(clip.reverb) : clip.reverb?.enabled === true)) {
         reverb = window.VoiceCutReverb.createWebAudioNode(audioContext, clip.reverb);
       }
       const postNode = reverb ? reverb.input : gain;
@@ -3106,7 +3166,7 @@
         node.lastExportGain = finalVol;
         node.gain.gain.cancelScheduledValues(audioContext.currentTime);
         node.gain.gain.setValueAtTime(finalVol, audioContext.currentTime);
-      } else if (!forExport || node.lastExportGain === undefined || Math.abs(node.lastExportGain - finalVol) > 0.001) {
+      } else if (node.lastExportGain === undefined || Math.abs(node.lastExportGain - finalVol) > 0.001) {
         node.lastExportGain = finalVol;
         node.gain.gain.cancelScheduledValues(audioContext.currentTime);
         node.gain.gain.setTargetAtTime(finalVol, audioContext.currentTime, 0.05);
@@ -3128,7 +3188,8 @@
       if (shouldPlay) {
         if (node.pauseTimer) { if (typeof clearTimeout === 'function') clearTimeout(node.pauseTimer); node.pauseTimer = null; }
         const desiredAudioTime = keptClipAudioTime(clip, currentTime);
-        if (Math.abs(audioEl.currentTime - desiredAudioTime) > 0.35) audioEl.currentTime = desiredAudioTime;
+        const resyncTolerance = clip.isEnhancedOriginal ? 0.55 : 0.35;
+        if (Math.abs(audioEl.currentTime - desiredAudioTime) > resyncTolerance) audioEl.currentTime = desiredAudioTime;
         playClipElement(audioEl);
       } else {
         if (!audioEl.paused) {
@@ -3353,6 +3414,8 @@
     }
     ensureAudioContext();
     if (project.originalAudio?.reverb?.enabled === true) {
+      try { ensureOriginalGraph(); applyOriginalNR(); } catch (e) {}
+    } else if (window.VoiceCutReverb?.isActive?.(project.originalAudio?.reverb)) {
       try { ensureOriginalGraph(); applyOriginalNR(); } catch (e) {}
     }
     video.playbackRate = project.playbackSpeed;

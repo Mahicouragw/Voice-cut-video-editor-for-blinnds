@@ -43,13 +43,14 @@
     const allowNormalize = options.allowNormalize === true;
     if (project.exportNormalize === true && !allowNormalize) unsupported('Normalization needs offline mastering.');
     const reverbEngine = options.reverb || root.VoiceCutReverb || null;
+    const isChainActive = (r) => Boolean(r && (r.enabled === true || r.compressorEnabled === true || r.deEsserEnabled === true));
     const original = project.originalAudio || {};
     if (original.enhanced || (original.noiseReduction && original.noiseReduction !== 'off')) unsupported('Original audio processing needs offline effects.');
-    if (original.reverb?.enabled === true && !reverbEngine) unsupported('Grand Hall reverb engine is unavailable for offline export.');
+    if (isChainActive(original.reverb) && !reverbEngine) unsupported('Grand Hall Vocal chain engine is unavailable for offline export.');
     for (const clip of project.clips) {
       if (!clip) unsupported('Invalid audio clip.');
       if (clip.isEnhancedOriginal || (clip.noiseReduction && clip.noiseReduction !== 'off')) unsupported('Audio clip processing needs offline effects.');
-      if (clip.type === 'voiceover' && clip.reverb?.enabled === true && !reverbEngine) unsupported('Grand Hall reverb engine is unavailable for offline export.');
+      if (clip.type === 'voiceover' && isChainActive(clip.reverb) && !reverbEngine) unsupported('Grand Hall Vocal chain engine is unavailable for offline export.');
     }
     const ranges = core.ranges(project);
     // Round each retained boundary once on the sample grid, so cut positions
@@ -126,7 +127,7 @@
     const tracks=[], trackGroups=[];
     if (options.hasOriginalAudio && !original.muted) {
       const audio=await read(project.videoFile,'Original audio',project.duration,'original');
-      const origChannels = original.reverb?.enabled === true
+      const origChannels = isChainActive(original.reverb)
         ? reverbEngine.applyStereo(audio.channels, rate, original.reverb).channels
         : audio.channels;
       let cursor=0;
@@ -163,7 +164,7 @@
       const automation=clip.type==='music' && auto?.enabled === true
         ? automationForMusic(start/rate,frames/rate,stopAt,finite(auto.duration),rate) : [];
       const index=trackCount++;
-      const clipChannels = (clip.type === 'voiceover' && clip.reverb?.enabled === true)
+      const clipChannels = (clip.type === 'voiceover' && isChainActive(clip.reverb))
         ? reverbEngine.applyStereo(audio.channels, rate, clip.reverb).channels
         : audio.channels;
       const track={channels:clipChannels,sampleRate:rate,start:start/rate,trimStart:cutStart/rate,trimEnd:(audio.length-cutEnd)/rate,
