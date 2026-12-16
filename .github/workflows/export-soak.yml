@@ -385,14 +385,19 @@ jobs:
           node tests/export-wave-cuts.browser.cjs
           node tests/offline-mp3-timing.browser.cjs
       - name: Unintegrated Grand Hall prototypes
+        shell: bash
         run: |
-          node tests/grand-hall-prototype.browser.cjs
-          node tests/grand-hall-stem.browser.cjs
-          node tests/grand-hall-windows.browser.cjs
-          node tests/grand-hall-project-plan.browser.cjs
-          node tests/grand-hall-mixer.browser.cjs
-          node tests/grand-hall-encoded.browser.cjs
-          node tests/grand-hall-editor-experiment.browser.cjs
+          for test in tests/grand-hall-{prototype,stem,windows,project-plan,mixer,encoded,editor-experiment}.browser.cjs; do
+            echo "Running $test"
+            if node "$test" > /tmp/voicecut-hall-test.log 2>&1; then
+              cat /tmp/voicecut-hall-test.log
+            else
+              cat /tmp/voicecut-hall-test.log
+              log_output="$(tail -n 60 /tmp/voicecut-hall-test.log | tr -d '\000' | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+              echo "::error title=Hall test $test::${log_output}"
+              exit 1
+            fi
+          done
       - name: Repeat 127-second reopened cut projects with 5 and 20 percent music
         env:
           SOAK_OFFLINE: '1'
