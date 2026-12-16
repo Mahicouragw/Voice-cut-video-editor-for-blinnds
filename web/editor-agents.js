@@ -22,6 +22,7 @@
   const ACTION_TO_AGENT = Object.freeze({
     cutRange: 'timeline',
     setSpeed: 'timeline',
+    useAttachedVideo: 'timeline',
     setVolume: 'audio',
     setMute: 'audio',
     applyDialogueCleanup: 'audio',
@@ -31,15 +32,30 @@
     addTextOverlay: 'text',
     removeTextOverlay: 'text',
     clearTextOverlays: 'text',
+    useAttachedAudio: 'music',
     generateMusic: 'music',
     requestMusic: 'music',
     generateSfx: 'sfx',
     requestSfx: 'sfx',
+    useAttachedImage: 'media',
     generateVoiceover: 'media',
     requestVoiceover: 'media',
     generateImage: 'media',
     generateVideo: 'media',
   });
+
+  function inferAttachmentRole(fileOrMeta) {
+    const mime = String(fileOrMeta?.type || fileOrMeta?.mime || '').toLowerCase();
+    const name = String(fileOrMeta?.name || '').toLowerCase();
+    if (mime.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi|m4v)$/.test(name)) return 'video';
+    if (mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/.test(name)) return 'image';
+    if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac|aac|opus)$/.test(name)) {
+      if (/\b(?:sfx|sound[\s_-]?effect|whoosh|boom|bang|clap|slam|door|knock|hit|impact|riser|pop|beep|chime|glitch|fx)\b/.test(name)) return 'sfx';
+      if (/\b(?:vo|voice[\s_-]?over|narrat|speech|dialog|talk|mic|rec(?:ording)?)\b/.test(name)) return 'voiceover';
+      return 'music';
+    }
+    return 'audio';
+  }
 
   const PRESETS = Object.freeze([
     {
@@ -229,12 +245,21 @@
 
   function agentForAction(action) {
     const type = String(action?.type || '');
+    if (type === 'useAttachedAudio') {
+      const target = String(action?.target || 'music').toLowerCase();
+      if (target === 'sfx') return 'sfx';
+      if (target === 'voiceover') return 'audio';
+      return 'music';
+    }
     return ACTION_TO_AGENT[type] || 'orchestrator';
   }
 
   function describeAction(action) {
     if (!action) return '';
     switch (action.type) {
+      case 'useAttachedVideo': return `Loading attached video "${String(action.name || 'video').slice(0, 80)}" into the editor.`;
+      case 'useAttachedAudio': return `Adding attached ${action.target || 'music'} file "${String(action.name || 'audio').slice(0, 80)}" to timeline at ${Number(action.start || 0).toFixed(1)}s.`;
+      case 'useAttachedImage': return `Reviewing attached image "${String(action.name || 'image').slice(0, 80)}" for preview or Image-to-Video Studio.`;
       case 'cutRange': return `Cutting video from ${Number(action.start).toFixed(1)}s to ${Number(action.end).toFixed(1)}s.`;
       case 'setSpeed': return `Setting playback speed to ${Number(action.speed)}x.`;
       case 'setVolume': return `Setting ${action.target || 'original'} volume to ${Math.round(Number(action.volume))}%.`;
@@ -300,6 +325,37 @@
     const playhead = Number.isFinite(Number(options.currentTime)) && Number(options.currentTime) >= 0 ? Number(options.currentTime) : 0;
     const lower = raw.toLowerCase();
     const actions = [];
+    const attachments = Array.isArray(options.attachments) ? options.attachments : [];
+
+    // 0. Attached files routed directly to the right specialist agents.
+    const attachedVideos = attachments.filter((a) => (a.role === 'video' || (a.role === 'auto' && inferAttachmentRole(a) === 'video')));
+    const attachedImages = attachments.filter((a) => (a.role === 'image' || (a.role === 'auto' && inferAttachmentRole(a) === 'image')));
+    const attachedAudios = attachments.filter((a) => {
+      const r = a.role === 'auto' ? inferAttachmentRole(a) : a.role;
+      return r === 'music' || r === 'sfx' || r === 'voiceover' || r === 'audio';
+    });
+
+    if (attachedVideos.length) {
+      const v = attachedVideos[0];
+      actions.push({ type: 'useAttachedVideo', attachmentId: v.id, name: v.name });
+    }
+    const hasExplicitSfxAttachment = attachedAudios.some((a) => (a.role === 'auto' ? inferAttachmentRole(a) : a.role) === 'sfx');
+    const hasExplicitMusicAttachment = attachedAudios.some((a) => (a.role === 'auto' ? inferAttachmentRole(a) : a.role) === 'music');
+    for (const att of attachedAudios) {
+      let target = att.role === 'auto' ? inferAttachmentRole(att) : att.role;
+      if (target === 'audio') {
+        target = /\b(?:sound\s+effects?|sfx)\b/i.test(lower) ? 'sfx'
+          : /\b(?:voice[\s-]?over|narration|speech)\b/i.test(lower) ? 'voiceover'
+          : 'music';
+      }
+      const ts = '(?:\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?|\\d+(?:\\.\\d+)?\\s*(?:s|sec|secs|seconds?)?)';
+      const atMatch = raw.match(new RegExp(`\\bat\\s+(${ts})\\b`, 'i'));
+      const start = atMatch && parseTime(atMatch[1]) != null ? parseTime(atMatch[1]) : playhead;
+      actions.push({ type: 'useAttachedAudio', attachmentId: att.id, target, name: att.name, start: Math.round(start * 100) / 100 });
+    }
+    for (const img of attachedImages) {
+      actions.push({ type: 'useAttachedImage', attachmentId: img.id, name: img.name });
+    }
 
     // Reuse VoiceCutEditorChat when available for core cut/cleanup/reverb/volume/speed/captions rules.
     const coreChat = (typeof root !== 'undefined' && root.VoiceCutEditorChat)
@@ -309,9 +365,9 @@
     if (coreChat && typeof coreChat.planLocalEdit === 'function') {
       const base = coreChat.planLocalEdit(raw, maxDur);
       for (const act of base.actions || []) {
-        // Upgrade requestMusic/Sfx/Voiceover into actionable generation actions when explicitly requested with details.
-        if (act.type === 'requestMusic' && /\b(?:generate|create|make)\b/i.test(lower)) continue;
-        if (act.type === 'requestSfx' && /\b(?:generate|create|make)\b/i.test(lower)) continue;
+        // Upgrade requestMusic/Sfx/Voiceover into actionable generation or attached-file actions.
+        if (act.type === 'requestMusic' && (/\b(?:generate|create|make|add|put)\b/i.test(lower) || hasExplicitMusicAttachment)) continue;
+        if (act.type === 'requestSfx' && (/\b(?:generate|create|make|add|put)\b/i.test(lower) || hasExplicitSfxAttachment)) continue;
         if (act.type === 'requestVoiceover' && /\b(?:generate|create|make|speak|read|narrate)\b/i.test(lower)) continue;
         actions.push(act);
       }
@@ -376,20 +432,28 @@
       });
     }
 
-    // Generate music
-    if (/\b(?:generate|create|make|compose)\s+(?:new\s+)?(?:ai\s+)?(?:background\s+)?music\b/i.test(lower)) {
-      const mPrompt = extractQuotedText(raw, /(?:generate|create|make|compose)\s+(?:new\s+)?(?:ai\s+)?(?:background\s+)?music/) ||
-        raw.replace(/^.*?\b(?:generate|create|make|compose)\s+(?:new\s+)?(?:ai\s+)?(?:background\s+)?music\b[:\s]*/i, '').split(/\b(?:and\s+(?:generate|set|add|format|cut|remove)|for\s+\d+\s*s)/i)[0].trim() ||
+    // Generate music (also handles "add music for that video" when no music file is attached!)
+    const wantsGeneratedMusic = /\b(?:generate|create|make|compose)\s+(?:new\s+)?(?:ai\s+)?(?:background\s+)?music\b/i.test(lower) ||
+      (!hasExplicitMusicAttachment && /\b(?:add|put)\s+(?:a\s+|some\s+)?(?:background\s+)?music\b/i.test(lower) && attachedVideos.length > 0);
+    if (wantsGeneratedMusic) {
+      const mPrompt = extractQuotedText(raw, /(?:generate|create|make|compose|add|put)\s+(?:a\s+|some\s+)?(?:new\s+)?(?:ai\s+)?(?:background\s+)?music/) ||
+        raw.replace(/^.*?\b(?:generate|create|make|compose|add|put)\s+(?:a\s+|some\s+)?(?:new\s+)?(?:ai\s+)?(?:background\s+)?music\b[:\s]*/i, '').split(/\b(?:for\s+(?:that|this)\s+video|and\s+(?:generate|set|add|format|cut|remove)|for\s+\d+\s*s)/i)[0].trim() ||
         'subtle cinematic background instrumental music';
       actions.push({ type: 'generateMusic', prompt: mPrompt.slice(0, 320), duration: extractDurationSec(raw.slice(Math.max(0, lower.indexOf('music'))), 15), start: playhead });
     }
 
-    // Generate sound effects
-    if (/\b(?:generate|create|make)\s+(?:new\s+)?(?:ai\s+)?(?:sound\s+effects?|sfx)\b/i.test(lower)) {
-      const sPrompt = extractQuotedText(raw, /(?:generate|create|make)\s+(?:new\s+)?(?:ai\s+)?(?:sound\s+effects?|sfx)/) ||
-        raw.replace(/^.*?\b(?:generate|create|make)\s+(?:new\s+)?(?:ai\s+)?(?:sound\s+effects?|sfx)\b[:\s]*/i, '').split(/\b(?:and\s+(?:generate|set|add|format|cut|remove)|for\s+\d+\s*s)/i)[0].trim() ||
-        'crisp cinematic whoosh transition';
-      actions.push({ type: 'generateSfx', prompt: sPrompt.slice(0, 280), duration: extractDurationSec(raw.slice(Math.max(0, lower.search(/sound\s+effects?|sfx/))), 5), start: playhead });
+    // Generate sound effects (also handles "use this video and add sound effect for that video" when no SFX file is attached!)
+    const wantsGeneratedSfx = /\b(?:generate|create|make)\s+(?:new\s+)?(?:ai\s+)?(?:sound\s+effects?|sfx)\b/i.test(lower) ||
+      (!hasExplicitSfxAttachment && /\b(?:add|put)\s+(?:a\s+|some\s+)?(?:[\w-]+\s+){0,3}(?:sound\s+effects?|sfx)\b/i.test(lower));
+    if (wantsGeneratedSfx) {
+      const sRaw = raw.replace(/^.*?\b(?:generate|create|make|add|put)\s+(?:a\s+|some\s+)?/i, '');
+      const extracted = extractQuotedText(raw, /(?:generate|create|make|add|put)\s+(?:a\s+|some\s+)?(?:new\s+)?(?:ai\s+)?(?:sound\s+effects?|sfx)/) ||
+        sRaw.split(/\b(?:for\s+(?:that|this)\s+video|to\s+(?:that|this)\s+video|and\s+(?:generate|set|add|format|cut|remove)|for\s+\d+\s*s)/i)[0].trim();
+      const sPrompt = (!extracted || /^(?:(?:a|some|new|ai)\s+)*(?:sound\s+effects?|sfx)\.?$/i.test(extracted))
+        ? 'crisp cinematic whoosh transition sound effect'
+        : extracted;
+      const sIdx = Math.max(0, lower.search(/sound\s+effects?|sfx/));
+      actions.push({ type: 'generateSfx', prompt: sPrompt.slice(0, 280), duration: extractDurationSec(raw.slice(sIdx), 5), start: playhead });
     }
 
     // Generate voice-over / narration
@@ -473,13 +537,14 @@
     ACTION_TO_AGENT,
     PRESETS,
     GROQ_SETUP_STEPS,
+    inferAttachmentRole,
     parseTime,
     agentForAction,
     describeAction,
     buildAgentPlan,
     planLocalMultiAgent,
     suggestPresetsForPrompt,
-    version: '1.0.0',
+    version: '1.1.0',
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutEditorAgents = api;

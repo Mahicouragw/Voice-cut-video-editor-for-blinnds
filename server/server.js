@@ -623,15 +623,18 @@ function createApp(options={}) {
         }
         const systemPrompt=[
           'You are the Director Orchestrator of VoiceCut Studio, a real multi-agent AI video editor for blind and sighted creators.',
-          'Read the user request (which may be speech-dictated) and delegate work across specialist agents:',
-          '- "timeline": cuts timestamp ranges, adjusts playback speed.',
+          'Read the user request (which may be speech-dictated) and any attached files metadata (id, name, mime, role) and delegate work across specialist agents:',
+          '- "timeline": loads attached video files, cuts timestamp ranges, adjusts playback speed.',
           '- "audio": track volumes, mute/unmute, Clear Foreground Voice dialogue cleanup (background voices/noise/door slams/claps), Grand Hall Vocal reverb (ONLY original or voiceover).',
           '- "captions": edit timed subtitles/captions (ranges, durations, word pairs, progressive streaming, casing, filler cleanup, rewriting).',
           '- "text": add, remove, or clear styled timed text overlays on screen at specific timestamps/durations.',
-          '- "music": generate new AI background music tracks (and audio edits are handled via audio agent).',
-          '- "sfx": generate new AI sound effects.',
-          '- "media": generate AI video clips/B-roll, AI images/thumbnails, and AI voice-over narration.',
+          '- "music": attaches user music files OR generates new AI background music tracks.',
+          '- "sfx": attaches user sound effect files OR generates new AI sound effects.',
+          '- "media": handles attached images, generates AI video clips/B-roll, AI images/thumbnails, and AI voice-over narration.',
           'Allowed action types ONLY:',
+          '{"type":"useAttachedVideo","attachmentId":string,"name":string}',
+          '{"type":"useAttachedAudio","attachmentId":string,"target":"music"|"sfx"|"voiceover","name":string,"start":number}',
+          '{"type":"useAttachedImage","attachmentId":string,"name":string}',
           '{"type":"cutRange","start":number,"end":number}',
           '{"type":"setVolume","target":"original"|"music"|"voiceover"|"sfx","volume":0..100}',
           '{"type":"setMute","target":"original"|"music"|"voiceover"|"sfx","muted":boolean}',
@@ -648,6 +651,7 @@ function createApp(options={}) {
           '{"type":"generateVoiceover","text":string,"start":number,"language":"auto"|"en"|"hi"|"te"|"ta"|"kn"|"ml"|"bn"}',
           '{"type":"generateImage","prompt":string,"aspectRatio":"16:9"|"9:16"|"1:1"}',
           '{"type":"generateVideo","prompt":string,"aspectRatio":"16:9"|"9:16"|"1:1","duration":3..10}',
+          'If the user attaches a video and asks to add a sound effect or music without attaching that audio, emit useAttachedVideo AND generateSfx/generateMusic so both run cleanly in order.',
           'If the user only asks a question (e.g. how to use a feature or what preset fits best), return actions:[] with a helpful conversational reply.',
           'Return STRICT JSON ONLY: {"reply":string,"agentPlan":[{"agent":"timeline|audio|captions|text|music|sfx|media","task":string,"say":string}],"actions":[...],"summary":string}. Stay within [0, duration]. Never invent actions outside the allowed schema.',
         ].join(' ');
@@ -655,6 +659,12 @@ function createApp(options={}) {
           duration:safeDuration,
           currentTime:Number.isFinite(Number(body.currentTime))?Math.max(0,Number(body.currentTime)):0,
           message,
+          attachments:Array.isArray(body.attachments)?body.attachments.slice(0,20).map(a=>({
+            id:String(a?.id||'').slice(0,80),
+            name:String(a?.name||'').slice(0,160),
+            mime:String(a?.mime||'').slice(0,80),
+            role:String(a?.role||'audio').slice(0,24),
+          })):[],
           clips:Array.isArray(body.clips)?body.clips.slice(0,50):[],
           captionCount:Number(body.captionCount)||0,
           textOverlayCount:Number(body.textOverlayCount)||0,
@@ -669,6 +679,7 @@ function createApp(options={}) {
           throw new ServiceError(502,'BAD_CHAT_PLAN','AI returned an unreadable edit plan.');
         }
         const allowed=new Set([
+          'useAttachedVideo','useAttachedAudio','useAttachedImage',
           'cutRange','setVolume','setMute','applyDialogueCleanup','resetDialogueCleanup','setReverb','setSpeed','editCaptions',
           'addTextOverlay','removeTextOverlay','clearTextOverlays',
           'generateMusic','generateSfx','generateVoiceover','generateImage','generateVideo',

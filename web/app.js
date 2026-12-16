@@ -964,6 +964,109 @@
   // --- Multi-Agent AI Video Editor Orchestrator ---
   let editorAgentBusy = false;
   let agentFeedMsgCounter = 0;
+  let agentAttachments = [];
+  let agentAttachmentSeq = 0;
+
+  function formatAttachBytes(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+    if (b >= 1024) return Math.round(b / 1024) + ' KB';
+    return b + ' B';
+  }
+
+  function effectiveAttachmentRole(att) {
+    if (!att) return 'music';
+    if (att.role && att.role !== 'auto') return att.role;
+    return window.VoiceCutEditorAgents?.inferAttachmentRole
+      ? VoiceCutEditorAgents.inferAttachmentRole(att.file || { name: att.name, type: att.mime })
+      : 'music';
+  }
+
+  function renderAgentAttachments() {
+    const listEl = $('#agentAttachmentList');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    for (const att of agentAttachments) {
+      const li = document.createElement('li');
+      li.className = 'agent-attachment-chip';
+      const meta = document.createElement('span');
+      meta.className = 'agent-attachment-meta';
+      const detected = effectiveAttachmentRole(att);
+      meta.textContent = att.name + ' (' + formatAttachBytes(att.size) + ', ' + detected.toUpperCase() + ')';
+      const sel = document.createElement('select');
+      sel.setAttribute('aria-label', 'File role for ' + att.name);
+      const roles = [
+        ['auto', 'Auto (' + detected + ')'],
+        ['video', 'Video'],
+        ['music', 'Music'],
+        ['sfx', 'Sound Effect (SFX)'],
+        ['voiceover', 'Voice-Over'],
+        ['image', 'Image'],
+      ];
+      for (const [val, label] of roles) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = label;
+        if (att.role === val) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => {
+        att.role = sel.value;
+        renderAgentAttachments();
+      });
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.textContent = 'Remove';
+      removeBtn.setAttribute('aria-label', 'Remove attached file ' + att.name);
+      removeBtn.addEventListener('click', () => {
+        agentAttachments = agentAttachments.filter(x => x.id !== att.id);
+        renderAgentAttachments();
+        announce('Removed attachment ' + att.name + '.');
+      });
+      li.appendChild(meta);
+      li.appendChild(sel);
+      li.appendChild(removeBtn);
+      listEl.appendChild(li);
+    }
+  }
+
+  function addAgentAttachments(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    for (const file of files) {
+      const role = 'auto';
+      agentAttachments.push({
+        id: 'att_' + (++agentAttachmentSeq) + '_' + Date.now(),
+        file,
+        name: file.name || 'attachment',
+        size: file.size || 0,
+        mime: file.type || '',
+        role,
+      });
+    }
+    renderAgentAttachments();
+    announce('Attached ' + files.length + ' file' + (files.length === 1 ? '' : 's') + ' for the AI editing team.');
+  }
+
+  function findAgentAttachment(act) {
+    if (!agentAttachments.length) return null;
+    if (act.attachmentId) {
+      const exact = agentAttachments.find(a => a.id === act.attachmentId);
+      if (exact) return exact;
+    }
+    if (act.name) {
+      const lowerName = String(act.name).toLowerCase();
+      const byName = agentAttachments.find(a => a.name.toLowerCase() === lowerName);
+      if (byName) return byName;
+    }
+    if (act.type === 'useAttachedVideo') return agentAttachments.find(a => effectiveAttachmentRole(a) === 'video') || null;
+    if (act.type === 'useAttachedImage') return agentAttachments.find(a => effectiveAttachmentRole(a) === 'image') || null;
+    if (act.type === 'useAttachedAudio') {
+      const want = String(act.target || '').toLowerCase();
+      return agentAttachments.find(a => effectiveAttachmentRole(a) === want) || agentAttachments.find(a => ['music', 'sfx', 'voiceover', 'audio'].includes(effectiveAttachmentRole(a))) || null;
+    }
+    return null;
+  }
 
   function renderAgentTeamStrip() {
     const strip = $('#agentTeamStrip');
@@ -1011,7 +1114,7 @@
     }
   }
 
-  function appendAgentMessage({ role = 'orchestrator', badge = 'DIR', name = 'Director Orchestrator', state = 'done', text = '', mediaUrl = '', mediaName = '' }) {
+  function appendAgentMessage({ role = 'orchestrator', badge = 'DIR', name = 'Director Orchestrator', state = 'done', text = '', mediaUrl = '', mediaName = '', attachments = null }) {
     const feed = $('#editorAgentFeed');
     if (!feed) return null;
     const msgEl = document.createElement('article');
@@ -1035,6 +1138,17 @@
     body.textContent = text;
     msgEl.appendChild(head);
     msgEl.appendChild(body);
+    if (Array.isArray(attachments) && attachments.length) {
+      const attWrap = document.createElement('div');
+      attWrap.className = 'agent-msg-attachments';
+      for (const a of attachments) {
+        const pill = document.createElement('span');
+        pill.className = 'agent-msg-att-pill';
+        pill.textContent = a.role.toUpperCase() + ': ' + a.name;
+        attWrap.appendChild(pill);
+      }
+      msgEl.appendChild(attWrap);
+    }
     if (mediaUrl) {
       const media = document.createElement('div');
       media.className = 'agent-msg-media';
@@ -1079,6 +1193,25 @@
           dl.style.display = 'inline-block';
           dl.style.marginTop = '6px';
           media.appendChild(dl);
+          if (extraMedia.studioImageFile) {
+            const studioBtn = document.createElement('button');
+            studioBtn.type = 'button';
+            studioBtn.className = 'agent-studio-btn';
+            studioBtn.textContent = 'Open in Image-to-Video Studio';
+            studioBtn.addEventListener('click', () => {
+              const dt = typeof DataTransfer !== 'undefined' ? new DataTransfer() : null;
+              const imgInput = $('#studioImageInput');
+              if (dt && imgInput) {
+                dt.items.add(extraMedia.studioImageFile);
+                imgInput.files = dt.files;
+                imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+              $('#navStudio')?.click();
+              $('#studioModeImageBtn')?.click();
+              announce('Opened attached image in Image-to-Video Studio.');
+            });
+            media.appendChild(studioBtn);
+          }
           msgEl.appendChild(media);
         }
         feed.scrollTop = feed.scrollHeight;
@@ -1088,6 +1221,31 @@
 
   async function executeSingleAgentAction(act, signal) {
     if (!act || !act.type) return { note: '', state: 'done' };
+    if (act.type === 'useAttachedVideo') {
+      const att = findAgentAttachment(act);
+      if (!att) return { note: 'No attached video file was found. Click Attach Files and choose a video first.', state: 'needs-setup' };
+      await loadVideoFile(att.file);
+      return { note: 'Loaded attached video "' + att.name + '" into the editor timeline.', state: 'done' };
+    }
+    if (act.type === 'useAttachedAudio') {
+      const att = findAgentAttachment(act);
+      if (!att) return { note: 'No attached audio file was found. Click Attach Files and choose music, sound effect, or voice-over audio.', state: 'needs-setup' };
+      const rawTarget = String(act.target || effectiveAttachmentRole(att) || 'music').toLowerCase();
+      const target = ['music', 'sfx', 'voiceover'].includes(rawTarget) ? rawTarget : 'music';
+      const startAt = Number.isFinite(Number(act.start)) ? Math.max(0, Number(act.start)) : (video?.currentTime || 0);
+      await addAudioFile(att.file, target, startAt);
+      return { note: 'Added attached ' + target + ' "' + att.name + '" to your timeline at ' + startAt.toFixed(1) + 's.', state: 'done' };
+    }
+    if (act.type === 'useAttachedImage') {
+      const att = findAgentAttachment(act);
+      if (!att) return { note: 'No attached image file was found.', state: 'needs-setup' };
+      const url = URL.createObjectURL(att.file);
+      return {
+        note: 'Ready to use attached image "' + att.name + '". Download it below or open it in Image-to-Video Studio to turn it into a video clip.',
+        state: 'done',
+        media: { kind: 'image', url, filename: att.name, label: att.name, studioImageFile: att.file },
+      };
+    }
     if (act.type === 'cutRange') {
       const s = Number(act.start), e = Number(act.end);
       if (!project.videoFile) return { note: 'Load a video first to cut from ' + s.toFixed(1) + 's to ' + e.toFixed(1) + 's.', state: 'needs-setup' };
@@ -1322,20 +1480,29 @@
     refreshReverbTrackList();
     renderTextOverlayList();
     if (progressEl) progressEl.textContent = 'Completed ' + summaryLines.length + ' of ' + steps.length + ' agent step' + (steps.length === 1 ? '' : 's') + ' (' + providerLabel + ').';
+    if (agentAttachments.length && !signal?.aborted) {
+      const usedIds = new Set(actions.filter(a => a && a.attachmentId).map(a => a.attachmentId));
+      if (usedIds.size) {
+        agentAttachments = agentAttachments.filter(a => !usedIds.has(a.id));
+        renderAgentAttachments();
+      }
+    }
     return summaryLines;
   }
 
   async function runEditorChat() {
     if (isExporting || cleanupBusy || dialogueBusy || editorAgentBusy) { announce('Wait for the current operation to finish.', true); return; }
-    const message = String($('#editorChatInput')?.value || '').trim();
-    if (!message) { announce('Describe what you want your AI editing team to do first.', true); $('#editorChatInput')?.focus(); return; }
+    const rawMessage = String($('#editorChatInput')?.value || '').trim();
+    const message = rawMessage || (agentAttachments.length ? 'Use the attached file(s) in this project.' : '');
+    if (!message) { announce('Describe what you want your AI editing team to do, or attach a file first.', true); $('#editorChatInput')?.focus(); return; }
     const statusEl = $('#editorChatStatus');
     const runBtn = $('#btnRunEditorChat');
     const cancelBtn = $('#btnCancelEditorChat');
     const setStatus = (m) => { if (statusEl) statusEl.textContent = m; };
     const useCloud = Boolean($('#editorChatUseCloud')?.checked);
 
-    appendAgentMessage({ role: 'user', badge: 'YOU', name: 'You', state: 'user', text: message });
+    const attMeta = agentAttachments.map(a => ({ id: a.id, name: a.name, mime: a.mime, role: effectiveAttachmentRole(a) }));
+    appendAgentMessage({ role: 'user', badge: 'YOU', name: 'You', state: 'user', text: message, attachments: attMeta });
     renderAgentPresets(message);
 
     editorAgentBusy = true;
@@ -1349,6 +1516,7 @@
       const plan = VoiceCutEditorAgents.planLocalMultiAgent(message, {
         duration: project.duration || 86400,
         currentTime: video?.currentTime || 0,
+        attachments: attMeta,
       });
       if (!plan.matched) {
         const msg = (prefixNote ? prefixNote + ' ' : '') + 'I could not map that request without a cloud AI key. Add GROQ_API_KEY in Render Environment (see instructions below), or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.';
@@ -1379,6 +1547,7 @@
         message,
         duration: project.duration || 86400,
         currentTime: video?.currentTime || 0,
+        attachments: attMeta,
         captionCount: (project.captions || []).length,
         textOverlayCount: (project.textOverlays || []).length,
         clips: project.clips.slice(0, 50).map(c => ({ id: c.id, type: c.type, name: c.name, volume: c.volume, muted: !!c.muted })),
@@ -1416,6 +1585,12 @@
   function initEditorChat() {
     renderAgentTeamStrip();
     renderAgentPresets('');
+    $('#btnAttachAgentFiles')?.addEventListener('click', () => $('#agentFileInput')?.click());
+    $('#agentFileInput')?.addEventListener('change', (e) => {
+      addAgentAttachments(e.target.files);
+      e.target.value = '';
+    });
+    renderAgentAttachments();
     $('#btnRunEditorChat')?.addEventListener('click', runEditorChat);
     $('#btnCancelEditorChat')?.addEventListener('click', () => editorChatAbort?.abort());
     $('#btnUndoAgentEdit')?.addEventListener('click', () => { undo(); renderTextOverlayList(); });
@@ -6174,10 +6349,15 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       throw e;
     }finally{clearTimeout(timer);currentRequest=null;}
   }
-  async function requestServerJson(endpoint, payload, {timeoutMs=180000, uploadConsent=false}={}) {
+  async function requestServerJson(endpoint, payload, {timeoutMs=180000, uploadConsent=false, signal=null}={}) {
     const backend = backendConfig();
     if (!backend) throw new Error('SERVICE_UNAVAILABLE');
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const headers = {

@@ -106,3 +106,52 @@ test('App wires multi-agent UI, init calls, text overlay burn-in, and CI regress
   assert.match(serverJs, /'generateVideo'/);
   assert.match(serverJs, /agentPlan/);
 });
+
+test('requestServerJson accepts AbortSignal cleanly (regression guard for Studio 404 fallback)', () => {
+  assert.match(appJs, /async function requestServerJson\(endpoint, payload, \{timeoutMs=180000, uploadConsent=false, signal=null\}=\{\}\)/);
+  assert.match(appJs, /const onExternalAbort = \(\) => controller\.abort\(\);/);
+});
+
+test('Multi-agent file attachments route video, music, SFX, voice-over, and image cleanly', () => {
+  assert.equal(EditorAgents.inferAttachmentRole({ name: 'clip.mp4', type: 'video/mp4' }), 'video');
+  assert.equal(EditorAgents.inferAttachmentRole({ name: 'poster.png', type: 'image/png' }), 'image');
+  assert.equal(EditorAgents.inferAttachmentRole({ name: 'whoosh-hit.mp3', type: 'audio/mpeg' }), 'sfx');
+  assert.equal(EditorAgents.inferAttachmentRole({ name: 'intro-vo.wav', type: 'audio/wav' }), 'voiceover');
+  assert.equal(EditorAgents.inferAttachmentRole({ name: 'sunset-theme.mp3', type: 'audio/mpeg' }), 'music');
+
+  // Example straight from user: attach a video and say "use this video and add sound effect for that video"
+  const vidOnly = EditorAgents.planLocalMultiAgent('use this video and add sound effect for that video', {
+    duration: 30,
+    currentTime: 0,
+    attachments: [{ id: 'a1', name: 'my-video.mp4', mime: 'video/mp4', role: 'video' }],
+  });
+  assert.equal(vidOnly.matched, true);
+  assert.ok(vidOnly.actions.some((a) => a.type === 'useAttachedVideo' && a.attachmentId === 'a1'));
+  assert.ok(vidOnly.actions.some((a) => a.type === 'generateSfx'));
+  assert.ok(!vidOnly.actions.some((a) => a.type === 'requestSfx'), 'Must not emit duplicate requestSfx when generating SFX');
+
+  // Multiple attached files routed to exact specialist agents without calling generators unnecessarily
+  const multi = EditorAgents.planLocalMultiAgent('use this video and add this sound effect at 0:04 and this music and this image', {
+    duration: 30,
+    currentTime: 0,
+    attachments: [
+      { id: 'v1', name: 'raw.mp4', mime: 'video/mp4', role: 'video' },
+      { id: 's1', name: 'boom.mp3', mime: 'audio/mpeg', role: 'sfx' },
+      { id: 'm1', name: 'bed.mp3', mime: 'audio/mpeg', role: 'music' },
+      { id: 'i1', name: 'thumb.png', mime: 'image/png', role: 'image' },
+    ],
+  });
+  assert.ok(multi.actions.some((a) => a.type === 'useAttachedVideo' && a.attachmentId === 'v1'));
+  assert.ok(multi.actions.some((a) => a.type === 'useAttachedAudio' && a.attachmentId === 's1' && a.target === 'sfx' && a.start === 4));
+  assert.ok(multi.actions.some((a) => a.type === 'useAttachedAudio' && a.attachmentId === 'm1' && a.target === 'music'));
+  assert.ok(multi.actions.some((a) => a.type === 'useAttachedImage' && a.attachmentId === 'i1'));
+  assert.ok(!multi.actions.some((a) => a.type === 'generateSfx'), 'Should use attached SFX rather than generating');
+
+  assert.match(html, /id="btnAttachAgentFiles"/);
+  assert.match(html, /id="agentFileInput"/);
+  assert.match(html, /id="agentAttachmentList"/);
+  assert.match(serverJs, /'useAttachedVideo'/);
+  assert.match(serverJs, /'useAttachedAudio'/);
+  assert.match(serverJs, /'useAttachedImage'/);
+});
+

@@ -1242,8 +1242,14 @@
       <p id="editorChatHelp">Send one message to the Director Orchestrator. It coordinates specialist agents for cuts, audio cleanup and Grand Hall Vocal reverb, captions, timed text overlays, music generation and mixing, sound effects, voice-overs, AI images, and AI video clips. Every agent reports its live progress below.</p>
       <div id="agentTeamStrip" class="agent-team-strip" role="list" aria-label="Available specialist agents"></div>
       <label for="editorChatInput">Tell your AI editing team what to do</label>
-      <textarea id="editorChatInput" rows="3" maxlength="2000" aria-describedby="editorChatHelp" placeholder='Example: Cut from 0:05 to 0:08, remove background voices and claps, set music volume to 15%, add text "WATCH TILL END" from 0:00 to 0:04 at top with badge style, and format captions in 2-word pairs.'></textarea>
-      <label><input type="checkbox" id="editorChatUseCloud" checked> Use cloud AI (Groq Llama 3.3 / OpenAI / Hugging Face) for natural replies and complex multi-agent plans</label>
+      <textarea id="editorChatInput" rows="3" maxlength="2000" aria-describedby="editorChatHelp" placeholder='Example: Attach a video and say "Use this video and add a cinematic whoosh sound effect for that video" — or attach music, SFX, voice-over, or an image.'></textarea>
+      <input id="agentFileInput" type="file" multiple accept="video/*,audio/*,image/*" hidden>
+      <div class="flex gap-8 wrap mt-8 items-center">
+        <button id="btnAttachAgentFiles" type="button">Attach Files (Video / Audio / Music / SFX / Image)</button>
+        <span id="agentAttachHint" style="font-size:13px; color:var(--text2);">Attach files to hand directly to your AI agents. Files stay in your browser unless you run a cloud action.</span>
+      </div>
+      <ul id="agentAttachmentList" class="agent-attachment-list" aria-label="Attached files for the AI editing team"></ul>
+      <label class="mt-8"><input type="checkbox" id="editorChatUseCloud" checked> Use cloud AI (Groq Llama 3.3 / OpenAI / Hugging Face) for natural replies and complex multi-agent plans</label>
       <div class="flex gap-8 wrap mt-8">
         <button id="btnRunEditorChat" class="primary">Send to AI Team</button>
         <button id="btnCancelEditorChat" disabled>Stop Agents</button>
