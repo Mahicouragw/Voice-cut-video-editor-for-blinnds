@@ -326,12 +326,13 @@ test('Hall Reverb scales monotonically from 0% to 19% to 50% to 98% to 100%, app
   assert.ok(t19 > t0 && t50 > t19 * 1.8 && t98 > t50 * 1.3 && t100 >= t98,
     `Hall reverb tail must rise clearly from 0%->19%->50%->98%->100%, got ${[t0, t19, t50, t98, t100].map(v => v.toFixed(4)).join(', ')}`);
 
-  // Discrete 42ms delay tap test (2016 samples at 48kHz).
+  // Discrete 42ms band-limited vocal delay tap test (2016 samples at 48kHz).
   const imp = new Float32Array(Math.round(0.3 * SR));
-  imp[100] = 0.6;
-  const delayed = reverb.applyStereo([imp, imp], SR, { ...reverb.GRAND_HALL_PRESET, wet: 0, dry: 100, delayMs: 42, delayMix: 50 });
-  const echoIdx = 100 + Math.round(0.042 * SR);
-  assert.ok(Math.abs(delayed.channels[0][echoIdx]) > 0.2, `Expected crisp 42ms delay echo at sample ${echoIdx}, got ${delayed.channels[0][echoIdx]}`);
+  for (let i = 0; i < Math.round(0.008 * SR); i++) imp[100 + i] = 0.6 * Math.sin((2 * Math.PI * 500 * i) / SR);
+  const delayed = reverb.applyStereo([imp, imp], SR, { ...reverb.GRAND_HALL_PRESET, wet: 0, dry: 100, delayMs: 42, delayMix: 50, ducking: 0 });
+  const echoStart = 100 + Math.round(0.042 * SR);
+  const echoRms = rms(delayed.channels[0], echoStart, echoStart + Math.round(0.012 * SR));
+  assert.ok(echoRms > 0.12, `Expected crisp 42ms vocal delay echo RMS > 0.12 around sample ${echoStart}, got ${echoRms}`);
 
   // UI & live preview wiring guards: ensureOriginalGraph() connected in playVideo, applyReverbSettingsToTarget, and btnPreviewReverb!
   const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
@@ -344,4 +345,88 @@ test('Hall Reverb scales monotonically from 0% to 19% to 50% to 98% to 100%, app
   assert.match(appSource, /function readReverbNum\(/);
   assert.match(appSource, /if \(project\.originalAudio\?\.reverb\?\.enabled === true\)[\s\S]{0,100}ensureOriginalGraph\(\)/);
   assert.match(appSource, /if \(obj\.reverb\.enabled \|\| originalSource\)[\s\S]{0,100}ensureOriginalGraph\(\)/);
+});
+
+test('Vocal-First Hall ducking, Dialogue Isolator v2 (250ms door slam + interview), TalkBack anti-stutter & honest Groq diagnostics', async () => {
+  // 1. Vocal-First Hall presets keep dry voice 100% upfront and duck wet tail behind active speech.
+  assert.equal(reverb.VOCAL_FRONT_HALL_PRESET.dry, 100);
+  assert.equal(reverb.HALL_REVERB_98_PRESET.dry, 100);
+  assert.equal(reverb.HALL_REVERB_100_PRESET.dry, 100);
+  assert.ok(reverb.VOCAL_FRONT_HALL_PRESET.ducking >= 60);
+  assert.ok(reverb.VOCAL_FRONT_HALL_PRESET.delayMs >= 42);
+
+  // Compare wet tail level DURING loud dry speech vs unducked (ducking=0) — ducking must push hall behind voice!
+  const dur = Math.round(1.6 * SR);
+  const voice = new Float32Array(dur);
+  for (let i = 0; i < Math.round(0.9 * SR); i++) {
+    const t = i / SR;
+    voice[i] = 0.28 * (Math.sin(2 * Math.PI * 210 * t) + 0.5 * Math.sin(2 * Math.PI * 630 * t));
+  }
+  const wetUnducked = reverb.applyStereo([voice, voice], SR, { ...reverb.VOCAL_FRONT_HALL_PRESET, dry: 0, delayMix: 0, ducking: 0 });
+  const wetDucked = reverb.applyStereo([voice, voice], SR, { ...reverb.VOCAL_FRONT_HALL_PRESET, dry: 0, delayMix: 0, ducking: 90 });
+  const duringUnducked = rms(wetUnducked.channels[0], Math.round(0.35 * SR), Math.round(0.85 * SR));
+  const duringDucked = rms(wetDucked.channels[0], Math.round(0.35 * SR), Math.round(0.85 * SR));
+  const afterUnducked = rms(wetUnducked.channels[0], Math.round(1.25 * SR), Math.round(1.55 * SR));
+  const afterDucked = rms(wetDucked.channels[0], Math.round(1.25 * SR), Math.round(1.55 * SR));
+  assert.ok(duringDucked < duringUnducked * 0.55, `Ducking must pull hall behind active speech (unducked=${duringUnducked.toFixed(4)}, ducked=${duringDucked.toFixed(4)})`);
+  assert.ok(afterDucked > afterUnducked * 0.45, `Hall tail must bloom back up after speech stops (unducked=${afterUnducked.toFixed(4)}, ducked=${afterDucked.toFixed(4)})`);
+
+  // 2. Dialogue Isolator v2.0 suppresses a 250ms reverberant door slam + competing background interview.
+  const dLen = Math.round(3.6 * SR);
+  const mix = new Float32Array(dLen);
+  let s2 = 777;
+  const r2 = () => { s2 = (s2 * 1664525 + 1013904223) >>> 0; return (s2 / 4294967296) * 2 - 1; };
+  for (let i = 0; i < dLen; i++) {
+    const t = i / SR;
+    const room = r2() * 0.012;
+    // Competing background interview (0.0s..0.9s) at ~22% of foreground loudness
+    const bgInterview = t < 0.9 ? 0.08 * Math.sin(2 * Math.PI * 185 * t) + 0.04 * Math.sin(2 * Math.PI * 555 * t) : 0;
+    // Dominant close-mic speaker (0.9s..2.2s)
+    const fgVoice = (t >= 0.9 && t < 2.2) ? 0.40 * Math.sin(2 * Math.PI * 225 * t) + 0.18 * Math.sin(2 * Math.PI * 675 * t) : 0;
+    // Reverberant 250ms door slam (2.4s..2.65s): low thud + broadband wood crack decaying exponentially
+    const dt = t - 2.4;
+    const doorSlam = (dt >= 0 && dt < 0.25) ? Math.exp(-dt * 12) * (0.75 * r2() + 0.4 * Math.sin(2 * Math.PI * 135 * dt)) : 0;
+    // Sharp clap at 3.1s
+    const clap = (t >= 3.1 && t < 3.118) ? r2() * 0.85 : 0;
+    mix[i] = room + bgInterview + fgVoice + doorSlam + clap;
+  }
+  const iso = await dialogue.processBuffer(
+    makeBuffer([mix], SR),
+    dialogue.CLEAR_FOREGROUND_PRESET,
+    null,
+    (ch, l, sr) => makeBuffer(Array.from({ length: ch }, () => new Float32Array(l)), sr)
+  );
+  const outIso = iso.buffer.getChannelData(0);
+  const bgIn = rms(mix, Math.round(0.15 * SR), Math.round(0.75 * SR));
+  const bgOut = rms(outIso, Math.round(0.15 * SR), Math.round(0.75 * SR));
+  const fgIn = rms(mix, Math.round(1.1 * SR), Math.round(2.0 * SR));
+  const fgOut = rms(outIso, Math.round(1.1 * SR), Math.round(2.0 * SR));
+  const slamIn = rms(mix, Math.round(2.4 * SR), Math.round(2.65 * SR));
+  const slamOut = rms(outIso, Math.round(2.4 * SR), Math.round(2.65 * SR));
+  assert.ok(iso.transientsFound >= 2, `Expected 250ms door slam + clap detected, got ${iso.transientsFound}`);
+  assert.ok(bgOut < bgIn * 0.35, `Background interview must drop strongly (in=${bgIn.toFixed(4)}, out=${bgOut.toFixed(4)})`);
+  assert.ok(slamOut < slamIn * 0.35, `250ms door slam must drop strongly (in=${slamIn.toFixed(4)}, out=${slamOut.toFixed(4)})`);
+  assert.ok(fgOut > fgIn * 0.72, `Foreground speaker must stay strong (in=${fgIn.toFixed(4)}, out=${fgOut.toFixed(4)})`);
+
+  // 3. TalkBack stability guards & honest Groq diagnostics wiring.
+  const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server', 'server.js'), 'utf8');
+
+  assert.match(htmlSource, /id="statusArea" aria-live="off"/);
+  assert.match(htmlSource, /id="reverbStatus" aria-live="off"/);
+  assert.match(htmlSource, /id="dialogueCleanupStatus" aria-live="off"/);
+  assert.match(htmlSource, /id="editorAgentFeed" class="agent-feed" role="log" aria-live="off"/);
+  assert.match(htmlSource, /id="btnPresetVocalFront"/);
+  assert.match(htmlSource, /id="reverbDucking"/);
+  assert.match(htmlSource, /id="btnCheckCloudAI"/);
+
+  assert.match(appSource, /if \(lastAppliedOriginalNR === nrLevel\) return;/);
+  assert.match(appSource, /function updateClipReverbNodeInPlace\(/);
+  assert.match(appSource, /function describeCloudAIError\(/);
+  assert.match(appSource, /async function checkCloudAIStatus\(/);
+  assert.doesNotMatch(appSource, /VoiceCutStorage\.save\(snapshot\)\)\.then\(\(\)=>\{announce\('Project saved\.'\);\}\)/);
+
+  assert.match(serverSource, /cleanEnvKey\(/);
+  assert.match(serverSource, /llmConfigured:Boolean\(providers\.configured\.captionEdit\),llmProviders/);
 });

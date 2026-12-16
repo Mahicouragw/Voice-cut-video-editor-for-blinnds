@@ -32,18 +32,23 @@ function createApp(options={}) {
   if(!origin||new URL(origin).origin!==origin||!origin.startsWith('https://')) throw new Error('ALLOWED_ORIGIN must be an exact HTTPS origin.');
   const origins=new Set([origin]);
   if(options.allowAndroid??process.env.ALLOW_ANDROID_APP==='true') origins.add('http://localhost:8080');
+  const cleanEnvKey=(v)=>{
+    let s=String(v??'').trim();
+    if((s.startsWith('"')&&s.endsWith('"'))||(s.startsWith("'")&&s.endsWith("'"))) s=s.slice(1,-1).trim();
+    return s||undefined;
+  };
   const providers=options.providers||createProviders({
-    openaiKey:process.env.OPENAI_API_KEY,
-    elevenKey:process.env.ELEVENLABS_API_KEY,
-    groqKey:process.env.GROQ_API_KEY,
-    deepgramKey:process.env.DEEPGRAM_API_KEY,
-    assemblyKey:process.env.ASSEMBLYAI_API_KEY,
-    cfAccountId:process.env.CLOUDFLARE_ACCOUNT_ID,
-    cfApiToken:process.env.CLOUDFLARE_API_TOKEN,
-    pollinationsKey:process.env.POLLINATIONS_API_KEY,
-    falKey:process.env.FAL_KEY,
-    replicateToken:process.env.REPLICATE_API_TOKEN,
-    hfToken:process.env.HF_TOKEN,
+    openaiKey:cleanEnvKey(process.env.OPENAI_API_KEY),
+    elevenKey:cleanEnvKey(process.env.ELEVENLABS_API_KEY),
+    groqKey:cleanEnvKey(process.env.GROQ_API_KEY),
+    deepgramKey:cleanEnvKey(process.env.DEEPGRAM_API_KEY),
+    assemblyKey:cleanEnvKey(process.env.ASSEMBLYAI_API_KEY),
+    cfAccountId:cleanEnvKey(process.env.CLOUDFLARE_ACCOUNT_ID),
+    cfApiToken:cleanEnvKey(process.env.CLOUDFLARE_API_TOKEN),
+    pollinationsKey:cleanEnvKey(process.env.POLLINATIONS_API_KEY),
+    falKey:cleanEnvKey(process.env.FAL_KEY),
+    replicateToken:cleanEnvKey(process.env.REPLICATE_API_TOKEN),
+    hfToken:cleanEnvKey(process.env.HF_TOKEN),
   });
   const root=options.root||path.join(os.tmpdir(),'voicecut-temporary');
   const lifetime=Math.min(TTL,options.ttlMs||TTL); // Shorter deadline only used by tests.
@@ -73,7 +78,7 @@ function createApp(options={}) {
     next();
   };
   app.get('/health',(_,res)=>res.json({status:'ok',version:VERSION,temporaryFileTTLSeconds:900}));
-  app.get('/capabilities',authorized,(_,res)=>{const keys=providers.configured.captionProviders||{openai:providers.configured.captions};res.json({publicMode,captions:providers.configured.captions,captionEdit:Boolean(providers.configured.captionEdit),isolation:providers.configured.isolation,autoProvider:CAPTION_ORDER.find(id=>keys[id])||null,captionProviders:providers.configured.captionProviders||{openai:providers.configured.captions},imageGen:providers.configured.imageGen??true,videoGen:!!providers.configured.videoGen,tts:providers.configured.tts??true,musicGen:providers.configured.musicGen??true,sfxGen:providers.configured.sfxGen??true,imageProviders:providers.configured.imageProviders||{freeFallback:true},videoProviders:providers.configured.videoProviders||{},ttsProviders:providers.configured.ttsProviders||{edgeNeural:true},soundProviders:providers.configured.soundProviders||{},models:providers.configured.models||{},deepFilterNet:deepFilterAvailable(),providerKeys:'Configuration only; not validated with providers',maxUploadMB:100,maxDurationSeconds:600,temporaryFileTTLSeconds:900});});
+  app.get('/capabilities',authorized,(_,res)=>{const keys=providers.configured.captionProviders||{openai:providers.configured.captions};const llmProviders={groq:Boolean(keys.groq),openai:Boolean(keys.openai),hf:Boolean(providers.configured.imageProviders?.hfTokenConfigured)};res.json({publicMode,captions:providers.configured.captions,captionEdit:Boolean(providers.configured.captionEdit),llmConfigured:Boolean(providers.configured.captionEdit),llmProviders,isolation:providers.configured.isolation,autoProvider:CAPTION_ORDER.find(id=>keys[id])||null,captionProviders:providers.configured.captionProviders||{openai:providers.configured.captions},imageGen:providers.configured.imageGen??true,videoGen:!!providers.configured.videoGen,tts:providers.configured.tts??true,musicGen:providers.configured.musicGen??true,sfxGen:providers.configured.sfxGen??true,imageProviders:providers.configured.imageProviders||{freeFallback:true},videoProviders:providers.configured.videoProviders||{},ttsProviders:providers.configured.ttsProviders||{edgeNeural:true},soundProviders:providers.configured.soundProviders||{},models:providers.configured.models||{},deepFilterNet:deepFilterAvailable(),providerKeys:'Configuration only; not validated with providers',maxUploadMB:100,maxDurationSeconds:600,temporaryFileTTLSeconds:900});});
   const storage=multer.diskStorage({destination:(req,_,cb)=>cb(null,req.workdir),filename:(_,__,cb)=>cb(null,'input')});
   const upload=multer({storage,limits:{fileSize:100*1024*1024,files:1,fields:0,parts:1}}).single('file');
   const job=(kind)=>async(req,res)=>{

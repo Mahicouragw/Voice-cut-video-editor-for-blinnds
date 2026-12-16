@@ -104,7 +104,17 @@ function dataUrlToBlob(dataUrl,fallbackMime='image/jpeg') {
   const mime=(parts[0].match(/data:([^;]+)/)||[])[1]||fallbackMime;
   return new Blob([Buffer.from(parts[1]||'','base64')],{type:mime});
 }
+function cleanProviderKey(v) {
+  let s=String(v??'').trim();
+  if((s.startsWith('"')&&s.endsWith('"'))||(s.startsWith("'")&&s.endsWith("'"))) s=s.slice(1,-1).trim();
+  return s||undefined;
+}
 function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cfAccountId,cfApiToken,pollinationsKey,falKey,replicateToken,hfToken,gradioClientImpl,edgeTtsImpl,googleTtsImpl,fetchImpl=fetch}={}) {
+  openaiKey=cleanProviderKey(openaiKey);elevenKey=cleanProviderKey(elevenKey);groqKey=cleanProviderKey(groqKey);
+  deepgramKey=cleanProviderKey(deepgramKey);assemblyKey=cleanProviderKey(assemblyKey);
+  cfAccountId=cleanProviderKey(cfAccountId);cfApiToken=cleanProviderKey(cfApiToken);
+  pollinationsKey=cleanProviderKey(pollinationsKey);falKey=cleanProviderKey(falKey);
+  replicateToken=cleanProviderKey(replicateToken);hfToken=cleanProviderKey(hfToken);
   const captionKeys={openai:openaiKey,groq:groqKey,deepgram:deepgramKey,assemblyai:assemblyKey};
   const envNames={openai:'OPENAI_API_KEY',groq:'GROQ_API_KEY',deepgram:'DEEPGRAM_API_KEY',assemblyai:'ASSEMBLYAI_API_KEY'};
   const cfReady=Boolean(cfAccountId&&cfApiToken);
