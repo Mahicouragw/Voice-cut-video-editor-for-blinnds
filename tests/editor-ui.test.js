@@ -357,7 +357,8 @@ test('2.40 export shape select drives both export paths',()=>{
 test('2.41 Original sizing reads the source picture, verdict is measured',()=>{
   const app = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
   assert.equal((app.match(/exportShapeSize\(project\.exportShape, project\.resolution, project\.rotation, video\.videoWidth, video\.videoHeight\)/g)||[]).length,2,'both paths pass display dims');
-  assert.equal((app.match(/measureBlobSize\(exportedBlob\)/g)||[]).length,2,'both finish paths measure the file');
+  assert.match(app, /measureBlobSize\(completedBlob\)/, 'direct path measures the file before publishing it');
+  assert.match(app, /measureBlobSize\(exportedBlob\)/, 'recording path measures the file');
   assert.equal((app.match(/exportShapeVerdict\(/g)||[]).length,2,'both finish paths speak the measured verdict');
   assert.equal((app.match(/Number\.isFinite\(measuredLength\) \? measuredLength : exportDuration/g)||[]).length,2,'unmeasurable WebM durations fall back to planned length');
   const merge = fs.readFileSync(path.join(__dirname,'../web/merge.js'),'utf8');
@@ -678,7 +679,8 @@ test('export failure is reported honestly instead of a misleading complete file'
   assert.match(page, /That recording came out short/);
   assert.match(page, /Export failed: the recording came out too short/);
   assert.match(page, /direct file must prove itself measurable/);
-  assert.match(page, /fall back to the recording path instead of handing it over/);
+  assert.match(page, /failover\('WebCodecs file came out short/);
+  assert.match(page, /e\.retryRecording/);
 });
 
 test('export duration is verified against the measured file length', () => {
