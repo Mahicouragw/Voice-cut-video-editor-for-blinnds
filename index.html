@@ -1335,15 +1335,20 @@
     <!-- Dialogue Cleanup & Background Voice Removal -->
     <section id="section-dialogue-cleanup" class="card" aria-labelledby="dialogueCleanupHeading">
       <h2 id="dialogueCleanupHeading">Dialogue Cleanup — Clear Foreground Voice</h2>
-      <p>Separates your main speaking voice from unwanted background noise, quieter background conversations, door closing sounds, knocks, and clapping. Original audio is always preserved so you can compare or restore it at any time. Note: when two people speak at equal loudness simultaneously on one microphone, complete separation is not guaranteed.</p>
+      <p>Separates your close-mic foreground speaking voice (~5 cm from the mic) from background noise, quieter background conversations, door closing sounds, knocks, and clapping. Original audio is always preserved so you can compare or restore it at any time. Use <strong>Close-Mic Only (5 cm)</strong> offline on your device, or <strong>Separate My Voice (Neural AI)</strong> to run cloud speaker separation (ElevenLabs or free ClearVoice MossFormer2 + DeepFilterNet).</p>
       <div class="flex gap-8 wrap">
         <button id="btnPresetClearVoice" class="primary">Apply Clear Foreground Voice Preset</button>
+        <button id="btnPresetCloseMic">Close-Mic Only (5 cm) — Max Isolation</button>
+        <button id="btnSeparateVoiceAI">Separate My Voice (Neural AI)</button>
         <button id="btnRunDialogueCleanup">Process Original Audio</button>
         <button id="btnToggleDialogueAB" disabled>Compare: Original / Cleaned</button>
         <button id="btnPreviewDialogue">Preview</button>
         <button id="btnResetDialogueCleanup">Reset to Original</button>
       </div>
-      <label class="mt-8"><input type="checkbox" id="dialogueIsolationToggle"> Dialogue Isolation: On/Off</label>
+      <div class="flex gap-8 wrap mt-8">
+        <label><input type="checkbox" id="dialogueIsolationToggle"> Dialogue Isolation: On/Off</label>
+        <label><input type="checkbox" id="dialogueCloseMicToggle"> Close-Mic (5 cm) Mode (stereo directness + deep floor)</label>
+      </div>
       <div class="grid grid-2 mt-8">
         <div>
           <label for="dialogueBgVoice">Background Voice Reduction (<span id="dialogueBgVoiceVal">0</span>%)</label>
@@ -1358,8 +1363,8 @@
           <input id="dialogueNoise" type="range" min="0" max="100" value="0" aria-label="Stationary noise reduction percentage">
         </div>
         <div>
-          <label for="dialoguePreserve">Foreground Voice Preservation (<span id="dialoguePreserveVal">85</span>%)</label>
-          <input id="dialoguePreserve" type="range" min="10" max="100" value="85" aria-label="Foreground voice preservation percentage">
+          <label for="dialoguePreserve">Foreground Voice Preservation (<span id="dialoguePreserveVal">50</span>%)</label>
+          <input id="dialoguePreserve" type="range" min="10" max="100" value="50" aria-label="Foreground voice preservation percentage">
         </div>
         <div>
           <label for="dialogueStrength">Processing Strength (<span id="dialogueStrengthVal">0</span>%)</label>

@@ -49,6 +49,7 @@ function createApp(options={}) {
     falKey:cleanEnvKey(process.env.FAL_KEY),
     replicateToken:cleanEnvKey(process.env.REPLICATE_API_TOKEN),
     hfToken:cleanEnvKey(process.env.HF_TOKEN),
+    voiceSeparationSpace:cleanEnvKey(process.env.VOICE_SEPARATION_SPACE),
   });
   const root=options.root||path.join(os.tmpdir(),'voicecut-temporary');
   const lifetime=Math.min(TTL,options.ttlMs||TTL); // Shorter deadline only used by tests.
@@ -65,7 +66,7 @@ function createApp(options={}) {
       res.set('Access-Control-Allow-Origin',req.headers.origin);res.set('Vary','Origin');
       res.set('Access-Control-Allow-Headers','Authorization, Content-Type, X-Upload-Consent');
       res.set('Access-Control-Allow-Methods','POST, GET, OPTIONS');
-      res.set('Access-Control-Expose-Headers','X-Processing-Method, X-Studio-Plan, X-Silence-Removed, X-Silence-Seconds, X-Silence-Threshold, X-Silence-Gaps');
+      res.set('Access-Control-Expose-Headers','X-Processing-Method, X-Selected-Speaker, X-Studio-Plan, X-Silence-Removed, X-Silence-Seconds, X-Silence-Threshold, X-Silence-Gaps');
     }
     if(req.method==='OPTIONS') return res.sendStatus(204);
     next();
@@ -97,7 +98,7 @@ function createApp(options={}) {
     next();
   };
   app.get('/health',(_,res)=>res.json({status:'ok',version:VERSION,temporaryFileTTLSeconds:900}));
-  app.get('/capabilities',authorized,(_,res)=>{const keys=providers.configured.captionProviders||{openai:providers.configured.captions};const llmProviders={groq:Boolean(keys.groq),openai:Boolean(keys.openai),hf:Boolean(providers.configured.imageProviders?.hfTokenConfigured)};res.json({publicMode,captions:providers.configured.captions,captionEdit:Boolean(providers.configured.captionEdit),llmConfigured:Boolean(providers.configured.captionEdit),llmProviders,isolation:providers.configured.isolation,autoProvider:CAPTION_ORDER.find(id=>keys[id])||null,captionProviders:providers.configured.captionProviders||{openai:providers.configured.captions},imageGen:providers.configured.imageGen??true,videoGen:!!providers.configured.videoGen,tts:providers.configured.tts??true,musicGen:providers.configured.musicGen??true,sfxGen:providers.configured.sfxGen??true,imageProviders:providers.configured.imageProviders||{freeFallback:true},videoProviders:providers.configured.videoProviders||{},ttsProviders:providers.configured.ttsProviders||{edgeNeural:true},soundProviders:providers.configured.soundProviders||{},models:providers.configured.models||{},deepFilterNet:deepFilterAvailable(),providerKeys:'Configuration only; not validated with providers',maxUploadMB:100,maxDurationSeconds:600,temporaryFileTTLSeconds:900});});
+  app.get('/capabilities',authorized,(_,res)=>{const keys=providers.configured.captionProviders||{openai:providers.configured.captions};const llmProviders={groq:Boolean(keys.groq),openai:Boolean(keys.openai),hf:Boolean(providers.configured.imageProviders?.hfTokenConfigured)};res.json({publicMode,captions:providers.configured.captions,captionEdit:Boolean(providers.configured.captionEdit),llmConfigured:Boolean(providers.configured.captionEdit),llmProviders,isolation:providers.configured.isolation,neuralSeparation:Boolean(providers.configured.neuralSeparation||providers.separateSpeakers),voiceIsolationMethod:providers.configured.isolation?'elevenlabs':(providers.separateSpeakers?'clearvoice-hf':'none'),autoProvider:CAPTION_ORDER.find(id=>keys[id])||null,captionProviders:providers.configured.captionProviders||{openai:providers.configured.captions},imageGen:providers.configured.imageGen??true,videoGen:!!providers.configured.videoGen,tts:providers.configured.tts??true,musicGen:providers.configured.musicGen??true,sfxGen:providers.configured.sfxGen??true,imageProviders:providers.configured.imageProviders||{freeFallback:true},videoProviders:providers.configured.videoProviders||{},ttsProviders:providers.configured.ttsProviders||{edgeNeural:true},soundProviders:providers.configured.soundProviders||{},models:providers.configured.models||{},deepFilterNet:deepFilterAvailable(),providerKeys:'Configuration only; not validated with providers',maxUploadMB:100,maxDurationSeconds:600,temporaryFileTTLSeconds:900});});
   const storage=multer.diskStorage({destination:(req,_,cb)=>cb(null,req.workdir),filename:(_,__,cb)=>cb(null,'input')});
   const upload=multer({storage,limits:{fileSize:100*1024*1024,files:1,fields:0,parts:1}}).single('file');
   const job=(kind)=>async(req,res)=>{
@@ -280,6 +281,46 @@ function createApp(options={}) {
         const denoised=Number(await run(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
         if(!Number.isFinite(denoised)||Math.abs(denoised-duration)>Math.max(0.5,duration*0.01))throw new ServiceError(502,'DURATION_MISMATCH','Denoised audio duration changed unexpectedly. Not applied; retain your original.');
       } else {
+        const separateMode=kind==='isolation'&&String(req.query.mode||'').toLowerCase()==='separate'&&typeof providers.separateSpeakers==='function';
+        if(separateMode) {
+          // Encode to 16 kHz mono WAV for neural speaker separation (ClearVoice MossFormer2_SS_16K),
+          // or 48 kHz MP3 if ElevenLabs paid isolation is configured.
+          const useEleven=Boolean(providers.configured?.isolation);
+          const sepInput=path.join(req.workdir,useEleven?'speech.mp3':'speech-16k.wav');
+          if(useEleven) {
+            await encode(req.file.path,sepInput,['-af',align,'-ar','48000','-ac','2','-c:a','libmp3lame','-b:a','192k']);
+          } else {
+            await encode(req.file.path,sepInput,['-af',align+',highpass=f=85','-ar','16000','-ac','1','-c:a','pcm_s16le']);
+          }
+          const sepRes=await providers.separateSpeakers(sepInput,signal);signal.throwIfAborted();
+          let isolated=path.join(req.workdir,'isolated-audio');fs.writeFileSync(isolated,sepRes.bytes);
+          let methodLabel=sepRes.provider||'ClearVoice-MossFormer2-SS';
+          // Scrub remaining stationary room hiss/fans after speaker separation using local DeepFilterNet.
+          if(!/ElevenLabs/i.test(methodLabel)&&deepFilterAvailable()) {
+            try {
+              const dfIn=path.join(req.workdir,'sep-df-in.wav');
+              await encode(isolated,dfIn,['-ar','48000','-ac','1','-c:a','pcm_s16le']);
+              const dfDir=path.join(req.workdir,'sep-df-out');fs.mkdirSync(dfDir,{recursive:true});
+              await new Promise((resolve,reject)=>{
+                if(signal.aborted) return reject(new ServiceError(408,'EXPIRED','Request expired.'));
+                const child=spawn(process.env.DEEPFILTER_PATH||'deep_filter',[dfIn,'-o',dfDir,...DF_LEVEL_ARGS.light],{stdio:'ignore'});
+                children.add(child);
+                const onAbort=()=>child.kill('SIGKILL');
+                signal.addEventListener('abort',onAbort,{once:true});
+                child.on('error',()=>{children.delete(child);signal.removeEventListener('abort',onAbort);reject(new Error('df-error'));});
+                child.on('close',code=>{children.delete(child);signal.removeEventListener('abort',onAbort);code===0?resolve():reject(new Error('df-exit'));});
+              });
+              const cleaned=fs.readdirSync(dfDir).filter(f=>f.toLowerCase().endsWith('.wav')).map(f=>path.join(dfDir,f)).sort((a,b)=>fs.statSync(b).size-fs.statSync(a).size);
+              if(cleaned.length) { isolated=cleaned[0]; methodLabel+='+DeepFilterNet'; }
+            } catch {}
+          }
+          await encode(isolated,output,['-ar','48000','-ac','2','-c:a','pcm_s16le']);
+          const processed=Number(await run(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',output]));
+          if(!Number.isFinite(processed)||Math.abs(processed-duration)>Math.max(0.5,duration*0.01))throw new ServiceError(502,'DURATION_MISMATCH','Separated audio duration changed unexpectedly. Not applied; retain your original.');
+          res.set('X-Processing-Method',methodLabel);
+          res.set('X-Selected-Speaker',String(sepRes.selectedSpeaker||1));
+          res.download(output,downloadName,cleanup);return;
+        }
         const speech=path.join(req.workdir,'speech.mp3');
         await encode(req.file.path,speech,['-af',align,'-ar',kind==='captions'?'16000':'48000','-ac',kind==='captions'?'1':'2','-c:a','libmp3lame','-b:a',kind==='captions'?'64k':'192k']);
         if(kind==='captions') {

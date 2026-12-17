@@ -240,3 +240,86 @@ test('completeChat automatically falls back to keyless Pollinations Free when pa
  assert.ok(seen.some(u=>u.includes('api.openai.com')));
  assert.ok(seen.some(u=>u.includes('text.pollinations.ai/openai')));
 });
+
+test('completeChat uses current Groq gpt-oss models and never lets Pollinations 402 mask Groq errors',async()=>{
+ const bodies=[];
+ const groqOk=createProviders({
+  groqKey:'gsk_test',
+  fetchImpl:async(url,init)=>{
+   assert.match(String(url),/api\.groq\.com/);
+   bodies.push(JSON.parse(init.body));
+   return new Response(JSON.stringify({choices:[{message:{content:'<think>plan</think>{"reply":"Done","actions":[]}'}}]}),{status:200,headers:{'content-type':'application/json'}});
+  },
+ });
+ const ok=await groqOk.completeChat({systemPrompt:'Return JSON.',userPrompt:'Clean voice',jsonMode:true},new AbortController().signal);
+ assert.equal(ok.provider,'Groq openai/gpt-oss-120b');
+ assert.equal(ok.text,'{"reply":"Done","actions":[]}');
+ assert.equal(bodies[0].model,'openai/gpt-oss-120b');
+ assert.equal(bodies[0].max_completion_tokens,4096);
+ assert.equal(bodies[0].include_reasoning,false);
+
+ const groqFail=createProviders({
+  groqKey:'gsk_bad',
+  fetchImpl:async(url)=>{
+   if(String(url).includes('api.groq.com')) return new Response('invalid key',{status:401});
+   if(String(url).includes('text.pollinations.ai')) return new Response('rate limited',{status:402});
+   throw new Error('Unexpected '+url);
+  },
+ });
+ await assert.rejects(
+  ()=>groqFail.completeChat({systemPrompt:'Return JSON.',userPrompt:'Hi',jsonMode:true},new AbortController().signal),
+  (err)=>err.code==='PROVIDER_AUTH'&&/Groq LLM/i.test(err.message)&&!/requires available credits/i.test(err.message)
+ );
+});
+
+test('separateSpeakers uses ClearVoice MossFormer2_SS_16K and picks the louder close-mic speaker WAV',async()=>{
+ function makePcmWav(amp,freq=210,sr=16000,sec=0.25){
+  const n=Math.round(sr*sec),buf=Buffer.alloc(44+n*2);
+  buf.write('RIFF',0);buf.writeUInt32LE(36+n*2,4);buf.write('WAVE',8);
+  buf.write('fmt ',12);buf.writeUInt32LE(16,16);buf.writeUInt16LE(1,20);
+  buf.writeUInt16LE(1,22);buf.writeUInt32LE(sr,24);buf.writeUInt32LE(sr*2,28);
+  buf.writeUInt16LE(2,32);buf.writeUInt16LE(16,34);
+  buf.write('data',36);buf.writeUInt32LE(n*2,40);
+  for(let i=0;i<n;i++) buf.writeInt16LE(Math.round(Math.max(-1,Math.min(1,Math.sin(2*Math.PI*freq*i/sr)*amp))*32767),44+i*2);
+  return buf;
+ }
+ const quietBgWav=makePcmWav(0.06,650);
+ const loudCloseMicWav=makePcmWav(0.55,190);
+ const tmpIn=path.join(os.tmpdir(),'vc-sep-in-'+Date.now()+'.wav');
+ fs.writeFileSync(tmpIn,makePcmWav(0.4,200));
+ let connectedSpace='',calledEndpoint='';
+ const fakeGradio={
+  handle_file:(b)=>b,
+  Client:{
+   connect:async(space)=>{
+    connectedSpace=space;
+    return {
+     view_api:async()=>({named_endpoints:{'/predict_1':{parameters:[{}],returns:[{},{}]}}}),
+     predict:async(ep)=>{
+      calledEndpoint=ep;
+      return {data:[{url:'https://hf.space/s1.wav'},{url:'https://hf.space/s2.wav'}]};
+     },
+    };
+   },
+  },
+ };
+ try {
+  const providers=createProviders({
+   gradioClientImpl:fakeGradio,
+   fetchImpl:async(url)=>{
+    if(String(url).endsWith('s1.wav')) return new Response(quietBgWav,{headers:{'content-type':'audio/wav'}});
+    if(String(url).endsWith('s2.wav')) return new Response(loudCloseMicWav,{headers:{'content-type':'audio/wav'}});
+    throw new Error('Unexpected URL '+url);
+   },
+  });
+  const res=await providers.separateSpeakers(tmpIn,new AbortController().signal);
+  assert.equal(connectedSpace,'mmwmm/ClearVoice');
+  assert.equal(calledEndpoint,'/predict_1');
+  assert.equal(res.speakerCount,2);
+  assert.equal(res.selectedSpeaker,2);
+  assert.deepEqual(res.bytes,loudCloseMicWav);
+  assert.match(res.provider,/ClearVoice-MossFormer2-SS/);
+ } finally {
+  fs.rmSync(tmpIn,{force:true});
+ }
+});

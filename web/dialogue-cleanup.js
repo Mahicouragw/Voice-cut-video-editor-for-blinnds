@@ -25,6 +25,18 @@
     noiseReduction: 72,            // 0..100 (fan, AC, hiss, hum, room tone)
     foregroundPreservation: 60,    // 10..100 (higher = gentler floor, keeps breaths)
     strength: 88,                  // 0..100 overall isolation depth
+    closeMicMode: false,
+  });
+
+  // Engineered for a speaker ~5 cm from the microphone with real background voices & noise.
+  const CLOSE_MIC_PRESET = Object.freeze({
+    dialogueIsolation: true,
+    backgroundVoiceReduction: 95,  // Aggressive distant-speaker rejection
+    transientReduction: 92,        // Strong door slam / knock / clap rejection
+    noiseReduction: 88,            // Deep fan / traffic / room-noise floor
+    foregroundPreservation: 30,    // Tight close-mic floor (-40 dB to -46 dB)
+    strength: 100,
+    closeMicMode: true,
   });
 
   const DEFAULT_SETTINGS = Object.freeze({
@@ -34,6 +46,7 @@
     noiseReduction: 0,
     foregroundPreservation: 60,
     strength: 0,
+    closeMicMode: false,
   });
 
   function clamp(v, lo, hi, fallback) {
@@ -51,6 +64,7 @@
       noiseReduction: Math.round(clamp(s.noiseReduction, 0, 100, DEFAULT_SETTINGS.noiseReduction)),
       foregroundPreservation: Math.round(clamp(s.foregroundPreservation, 10, 100, DEFAULT_SETTINGS.foregroundPreservation)),
       strength: Math.round(clamp(s.strength, 0, 100, DEFAULT_SETTINGS.strength)),
+      closeMicMode: s.closeMicMode === true,
     };
   }
 
@@ -308,9 +322,14 @@
     const hpCh = inCh.map((arr) => highPass(arr, 100, sr));
     if (cancelled()) throw new Error('Cancelled');
 
-    // Deep natural background floor: -34 dB (0.020) at aggressive isolation up to -23 dB (0.070) at max preserve.
+    // Deep natural background floor:
+    // - Gentle mode: -34 dB (0.020) up to -23 dB (0.070)
+    // - Close-mic (5 cm) mode: -46 dB (0.005) up to -32 dB (0.024)
     const preserve = s.foregroundPreservation / 100; // 0.10 .. 1.00
-    const minFloor = 0.015 + preserve * 0.055;         // 0.020 .. 0.070
+    const closeMic = s.closeMicMode === true;
+    const minFloor = closeMic
+      ? 0.004 + preserve * 0.020
+      : 0.015 + preserve * 0.055;
 
     prog(18, 'Suppressing door slams, knocks, and claps…');
     const transientEvents = suppressTransientsInPlace(
@@ -336,29 +355,48 @@
     const imM = new Float32Array(N);
     const frameSpeechScore = new Float32Array(totalFrames);
     const frameEnergy = new Float32Array(totalFrames);
+    const frameCoherence = new Float32Array(totalFrames).fill(1);
 
+    const binProxLo = Math.max(1, Math.floor((120 * N) / sr));
+    const binProxHi = Math.min(bins - 1, Math.ceil((380 * N) / sr));
     const binSpeechLo = Math.max(1, Math.floor((140 * N) / sr));
     const binSpeechHi = Math.min(bins - 1, Math.ceil((3600 * N) / sr));
     const binHiLo = Math.min(bins - 1, Math.ceil((4000 * N) / sr));
     const binHiHi = Math.min(bins - 1, Math.ceil((9000 * N) / sr));
 
-    // Pass A: measure speech-band energy + spectral tonality (harmonic close-mic voice vs flat noise/distant chatter).
+    // Pass A: measure speech-band energy + spectral tonality + stereo directness & proximity warmth.
     for (let k = 0; k < totalFrames; k++) {
       const start = k * hop;
+      let midPow = 0, sidePow = 0;
       for (let i = 0; i < N; i++) {
         const p = start + i;
         let v = 0;
-        if (p < len) for (let c = 0; c < ch; c++) v += hpCh[c][p];
+        if (p < len) {
+          if (ch >= 2 && closeMic) {
+            const l = hpCh[0][p], r = hpCh[1][p];
+            const m = 0.5 * (l + r);
+            const sd = 0.5 * (l - r);
+            midPow += m * m;
+            sidePow += sd * sd;
+          }
+          for (let c = 0; c < ch; c++) v += hpCh[c][p];
+        }
         reM[i] = (v / ch) * win[i];
         imM[i] = 0;
       }
+      const coherence = (ch >= 2 && closeMic)
+        ? Math.max(0.15, Math.min(1, midPow / (midPow + sidePow * 1.8 + 1e-10)))
+        : 1;
+      frameCoherence[k] = coherence;
+
       fft.forward(reM, imM);
-      let spPow = 0, spMagSum = 0, spLogSum = 0;
+      let spPow = 0, spMagSum = 0, spLogSum = 0, proxPow = 0;
       const spBins = Math.max(1, binSpeechHi - binSpeechLo + 1);
       for (let b = binSpeechLo; b <= binSpeechHi; b++) {
         const p2 = reM[b] * reM[b] + imM[b] * imM[b];
         const mag = Math.sqrt(p2) + 1e-8;
         spPow += p2;
+        if (b >= binProxLo && b <= binProxHi) proxPow += p2;
         spMagSum += mag;
         spLogSum += Math.log(mag);
       }
@@ -373,9 +411,12 @@
       for (let b = binHiLo; b <= binHiHi; b++) hiPow += reM[b] * reM[b] + imM[b] * imM[b];
       const hiRms = Math.sqrt(hiPow / hiBins);
       const clarityBoost = Math.min(1.25, Math.max(0.65, spRms / (spRms + hiRms * 0.45 + 1e-7)));
+      // Close-mic proximity boost: 5 cm speaker carries stronger 120-380 Hz direct chest energy.
+      const proxRatio = closeMic ? Math.min(1, proxPow / Math.max(spPow, 1e-9)) : 0;
+      const closeBoost = closeMic ? (0.72 + 0.58 * proxRatio) * Math.pow(coherence, 1.35) : 1;
 
       frameEnergy[k] = spRms;
-      frameSpeechScore[k] = spRms * (0.68 + 0.50 * tonality) * clarityBoost;
+      frameSpeechScore[k] = spRms * (0.68 + 0.50 * tonality) * clarityBoost * closeBoost;
     }
 
     // 3-frame max temporal smoothing (±10.7 ms) protects unvoiced consonants (t/k/p/s/f)
@@ -389,14 +430,16 @@
     }
 
     const sortedScore = Array.from(smoothedScore).sort((a, b) => a - b);
-    const bgScore = sortedScore[Math.floor(sortedScore.length * 0.25)] || 0;
-    const fgRefScore = sortedScore[Math.floor(sortedScore.length * 0.90)] || 0;
+    const bgScore = sortedScore[Math.floor(sortedScore.length * (closeMic ? 0.30 : 0.25))] || 0;
+    const fgRefScore = sortedScore[Math.floor(sortedScore.length * (closeMic ? 0.94 : 0.90))] || 0;
     const bgVoiceAmt = (s.backgroundVoiceReduction / 100) * effectiveStrength;
     const nrAmt = (s.noiseReduction / 100) * effectiveStrength;
 
     // Foreground isolation threshold cleanly separates quieter competing interviews/chatter
     // from the dominant foreground close-mic speaker.
-    const fgRatio = 0.24 + bgVoiceAmt * 0.24; // 0.24 .. 0.48 of dominant lead speech
+    const fgRatio = closeMic
+      ? 0.44 + bgVoiceAmt * 0.20  // 0.44 .. 0.64 (tight 5 cm close-mic lock)
+      : 0.24 + bgVoiceAmt * 0.24; // 0.24 .. 0.48 (gentle dialogue isolation)
     const fgThreshold = bgScore + (fgRefScore - bgScore) * fgRatio;
 
     // Seed stationary noise floor from quietest 25% of frames (accurate even in noisy rooms).
@@ -430,8 +473,9 @@
     const smoothed = new Float32Array(bins);
     const holdCounter = new Int16Array(bins);
     const HOLD_FRAMES = 12;  // ~128 ms hangover stops consonant closures & word gaps from chopping!
+    const effectiveHold = closeMic ? 6 : HOLD_FRAMES; // ~64 ms tight close-mic hangover stops distant tail leak
     const ATTACK = 0.65;     // smooth 15 ms onset prevents hard transient clicking/distortion
-    const RELEASE = 0.085;   // silky natural tail decay
+    const RELEASE = closeMic ? 0.16 : 0.085;
     let frameGain = 1;
     let frameHold = 0;
     let lastProg = 25;
@@ -443,20 +487,20 @@
       let targetFrameGain = 1;
       if (fgRefScore > 1e-5 && bgVoiceAmt > 0.001) {
         if (score >= fgThreshold) {
-          frameHold = HOLD_FRAMES;
+          frameHold = effectiveHold;
           targetFrameGain = 1;
         } else if (frameHold > 0) {
           frameHold--;
           targetFrameGain = 1;
         } else {
-          // Smooth power-1.5 expander pushes distant/background interviews down WITHOUT harsh chatter.
+          // Smooth expander pushes distant/background voices down sharply in close-mic mode.
           const rel = Math.max(0, Math.min(1, (score - bgScore) / Math.max(1e-6, fgThreshold - bgScore)));
-          const knee = rel * Math.sqrt(rel);
-          const floorGain = Math.max(minFloor, 1 - bgVoiceAmt * 1.15);
-          targetFrameGain = floorGain + (1 - floorGain) * knee * 0.55;
+          const knee = closeMic ? Math.pow(rel, 2.2) : rel * Math.sqrt(rel);
+          const floorGain = Math.max(minFloor, 1 - bgVoiceAmt * (closeMic ? 1.25 : 1.15));
+          targetFrameGain = floorGain + (1 - floorGain) * knee * (closeMic ? 0.25 : 0.55);
         }
       }
-      frameGain += (targetFrameGain - frameGain) * (targetFrameGain > frameGain ? 0.65 : 0.09);
+      frameGain += (targetFrameGain - frameGain) * (targetFrameGain > frameGain ? (closeMic ? 0.72 : 0.65) : (closeMic ? 0.18 : 0.09));
 
       for (let i = 0; i < N; i++) {
         const p = start + i;
@@ -471,21 +515,21 @@
         const est = noiseEst[b];
         if (nrAmt > 0.001) {
           // Adaptive noise floor tracking (only tracks down fast, up slowly so speech never raises floor).
-          if (mag < est) noiseEst[b] += (mag - est) * 0.08;
-          else if (frameGain < 0.4) noiseEst[b] += (mag - est) * 0.015;
+          if (mag < est) noiseEst[b] += (mag - est) * (closeMic ? 0.12 : 0.08);
+          else if (frameGain < 0.4) noiseEst[b] += (mag - est) * (closeMic ? 0.03 : 0.015);
           else noiseEst[b] += (mag - est) * 0.001;
 
           // Wiener-style SNR mask: suppresses stationary room/fan/hiss without thinning active foreground speech.
-          const overSub = 1.15 + nrAmt * 1.45;
+          const overSub = closeMic ? (1.65 + nrAmt * 1.85) : (1.15 + nrAmt * 1.45);
           const postSnr = mag / Math.max(est * overSub, 1e-8);
           let tBin;
           if (postSnr > 1.25) {
-            holdCounter[b] = HOLD_FRAMES;
+            holdCounter[b] = effectiveHold;
             tBin = frameGain > 0.85 ? 1 : Math.min(1, (postSnr - 0.25) / postSnr);
           } else {
             if (holdCounter[b] > 0) holdCounter[b]--;
             const snrMask = Math.max(0, (mag * mag - est * est * overSub) / Math.max(mag * mag, 1e-12));
-            tBin = holdCounter[b] > 0 ? Math.max(minFloor, Math.sqrt(snrMask) * 0.92) : Math.max(minFloor, 1 - nrAmt * 0.95);
+            tBin = holdCounter[b] > 0 ? Math.max(minFloor, Math.sqrt(snrMask) * 0.92) : Math.max(minFloor, 1 - nrAmt * (closeMic ? 0.99 : 0.95));
           }
           binGain[b] += (tBin - binGain[b]) * (tBin > binGain[b] ? ATTACK : RELEASE);
         } else {
@@ -525,6 +569,19 @@
         for (let i = 0; i < N; i++) {
           const p = start + i;
           if (p < len) dst[p] += reC[i] * win[i];
+        }
+      }
+      // Stereo diffuse-field side rejection in close-mic mode: collapses off-axis room noise/voices.
+      if (ch >= 2 && closeMic) {
+        const coh = frameCoherence[k];
+        const sideKeep = Math.min(1, coh * coh * 0.25);
+        const outL = out[0], outR = out[1];
+        const end = Math.min(len, start + hop);
+        for (let p = start; p < end; p++) {
+          const mid = 0.5 * (outL[p] + outR[p]);
+          const side = 0.5 * (outL[p] - outR[p]) * sideKeep;
+          outL[p] = mid + side;
+          outR[p] = mid - side;
         }
       }
 
@@ -569,11 +626,12 @@
 
   const api = {
     CLEAR_FOREGROUND_PRESET,
+    CLOSE_MIC_PRESET,
     DEFAULT_SETTINGS,
     normalizeSettings,
     detectTransients,
     processBuffer,
-    version: '2.1.0',
+    version: '2.2.0',
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutDialogueCleanup = api;
