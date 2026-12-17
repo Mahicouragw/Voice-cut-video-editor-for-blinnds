@@ -591,10 +591,11 @@
     return window.VoiceCutDialogueCleanup
       ? window.VoiceCutDialogueCleanup.normalizeSettings({
           dialogueIsolation: Boolean($('#dialogueIsolationToggle')?.checked),
+          closeMicMode: Boolean($('#dialogueCloseMicToggle')?.checked),
           backgroundVoiceReduction: Number($('#dialogueBgVoice')?.value || 0),
           transientReduction: Number($('#dialogueTransient')?.value || 0),
           noiseReduction: Number($('#dialogueNoise')?.value || 0),
-          foregroundPreservation: Number($('#dialoguePreserve')?.value || 85),
+          foregroundPreservation: Number($('#dialoguePreserve')?.value || 50),
           strength: Number($('#dialogueStrength')?.value || 0),
         })
       : null;
@@ -605,11 +606,102 @@
     const set = (id, v) => { const el = $('#' + id); if (el) el.value = String(v); };
     const txt = (id, v) => { const el = $('#' + id); if (el) el.textContent = String(v); };
     const chk = $('#dialogueIsolationToggle'); if (chk) chk.checked = s.dialogueIsolation;
+    const cm = $('#dialogueCloseMicToggle'); if (cm) cm.checked = Boolean(s.closeMicMode);
     set('dialogueBgVoice', s.backgroundVoiceReduction); txt('dialogueBgVoiceVal', s.backgroundVoiceReduction);
     set('dialogueTransient', s.transientReduction); txt('dialogueTransientVal', s.transientReduction);
     set('dialogueNoise', s.noiseReduction); txt('dialogueNoiseVal', s.noiseReduction);
     set('dialoguePreserve', s.foregroundPreservation); txt('dialoguePreserveVal', s.foregroundPreservation);
     set('dialogueStrength', s.strength); txt('dialogueStrengthVal', s.strength);
+  }
+  function installCleanedOriginalClip(wavFile, duration, settings, statusMsg) {
+    const wavUrl = URL.createObjectURL(wavFile);
+    project.originalAudio = project.originalAudio || {};
+    project.originalAudio.dialogueCleanup = settings;
+    project.originalAudio.enhanced = true;
+    project.originalAudio.enhancedUsesOriginalVolume = true;
+    project.originalAudio.enhancedUsesOriginalFades = true;
+    project.originalAudio.enhancedMuted = false;
+    for (const oldClip of project.clips.filter(c => c.isEnhancedOriginal)) {
+      disposeAudioNodeForClip(oldClip.id);
+      if (oldClip.url && String(oldClip.url).startsWith('blob:')) {
+        try { URL.revokeObjectURL(oldClip.url); } catch {}
+      }
+    }
+    project.clips = project.clips.filter(c => !c.isEnhancedOriginal);
+    const cleanedClip = {
+      id: 'enhanced_orig_' + Date.now(),
+      type: 'voiceover',
+      name: 'Cleaned Dialogue (Original preserved)',
+      file: wavFile,
+      url: wavUrl,
+      duration: Math.max(0.05, Number(duration) || project.duration || 0.05),
+      startTime: 0,
+      trimStart: 0,
+      trimEnd: 0,
+      volume: project.originalAudio.volume ?? 100,
+      fadeIn: 0,
+      fadeOut: 0,
+      muted: false,
+      noiseReduction: 'off',
+      isEnhancedOriginal: true,
+      reverb: project.originalAudio.reverb || null,
+    };
+    project.clips.push(cleanedClip);
+    createAudioNodeForClip(cleanedClip);
+    dialogueCompareOriginal = false;
+    const btnAB = $('#btnToggleDialogueAB');
+    if (btnAB) { btnAB.disabled = false; btnAB.textContent = 'Compare: Switching to Original'; }
+    pushHistory();
+    renderAll();
+    const statusEl = $('#dialogueCleanupStatus');
+    if (statusEl) statusEl.textContent = statusMsg;
+    announce(statusMsg);
+  }
+  async function runNeuralVoiceSeparation() {
+    if (dialogueBusy || isExporting || cleanupBusy) { announce('Wait for the current operation to finish.', true); return; }
+    if (!project.videoFile) { announce('Load a video first.', true); return; }
+    const statusEl = $('#dialogueCleanupStatus');
+    const setStatus = (m) => { if (statusEl) statusEl.textContent = m; };
+    const btnSep = $('#btnSeparateVoiceAI');
+    dialogueBusy = true;
+    if (btnSep) btnSep.disabled = true;
+    const epoch = mediaEpoch, id = project.id;
+    try {
+      setStatus('Preparing audio for neural voice separation…');
+      let uploadFile = project.videoFile;
+      try { uploadFile = await shrinkAudioFile(project.videoFile, 0, Infinity, 48000); } catch {}
+      const blob = await requestServerUpload('/api/isolate?mode=separate', uploadFile, {
+        cloud: true,
+        consent: 'Upload original audio to separate your close-mic voice from background voices and noise using neural AI (ElevenLabs or free ClearVoice MossFormer2)? Maximum 10 minutes and 100 MB. Temporary files expire within 15 minutes.',
+        onProgress: (pct) => {
+          setStatus(pct >= 100 ? 'Separating your voice from background voices & noise…' : 'Uploading audio: ' + pct + '%');
+        },
+      });
+      if (epoch !== mediaEpoch || id !== project.id) return;
+      if (!(blob instanceof Blob) || blob.size < 44) throw new Error('Neural voice separator returned empty audio.');
+      const method = (lastResponseHeaders?.get('X-Processing-Method') || 'Neural Voice Separation').trim();
+      const speaker = (lastResponseHeaders?.get('X-Selected-Speaker') || '1').trim();
+      const wavFile = new File([blob], 'dialogue-separated.wav', { type: blob.type || 'audio/wav' });
+      ensureAudioContext();
+      const buf = await wavFile.arrayBuffer();
+      const decoded = await audioContext.decodeAudioData(buf.slice(0));
+      if (epoch !== mediaEpoch || id !== project.id) return;
+      installCleanedOriginalClip(
+        wavFile,
+        decoded.duration,
+        project.originalAudio?.dialogueCleanup || null,
+        'Neural voice separation applied via ' + method + ' (speaker ' + speaker + ' selected). Original audio is preserved. Use Compare to switch between original and separated voice.'
+      );
+    } catch (e) {
+      const msg = e?.message === 'SERVICE_UNAVAILABLE'
+        ? 'Neural voice separation server is unavailable right now. Use "Close-Mic Only (5 cm) — Max Isolation" offline now, or add ELEVENLABS_API_KEY in Render Environment.'
+        : 'Neural voice separation stopped: ' + (e?.message || e);
+      setStatus(msg);
+      announce(msg, true);
+    } finally {
+      dialogueBusy = false;
+      if (btnSep) btnSep.disabled = false;
+    }
   }
   async function runDialogueCleanupProcess() {
     if (dialogueBusy || isExporting || cleanupBusy) { announce('Wait for the current operation to finish.', true); return; }
@@ -737,6 +829,10 @@
       project.originalAudio = project.originalAudio || {};
       project.originalAudio.dialogueCleanup = readDialogueSettingsFromUI();
     });
+    $('#dialogueCloseMicToggle')?.addEventListener('change', () => {
+      project.originalAudio = project.originalAudio || {};
+      project.originalAudio.dialogueCleanup = readDialogueSettingsFromUI();
+    });
     $('#btnPresetClearVoice')?.addEventListener('click', async () => {
       if (!window.VoiceCutDialogueCleanup) return;
       syncDialogueUI(window.VoiceCutDialogueCleanup.CLEAR_FOREGROUND_PRESET);
@@ -745,6 +841,15 @@
       announce('Clear Foreground Voice preset loaded.');
       if (project.videoFile) await runDialogueCleanupProcess();
     });
+    $('#btnPresetCloseMic')?.addEventListener('click', async () => {
+      if (!window.VoiceCutDialogueCleanup?.CLOSE_MIC_PRESET) return;
+      syncDialogueUI(window.VoiceCutDialogueCleanup.CLOSE_MIC_PRESET);
+      project.originalAudio = project.originalAudio || {};
+      project.originalAudio.dialogueCleanup = { ...window.VoiceCutDialogueCleanup.CLOSE_MIC_PRESET };
+      announce('Close-Mic Only (5 cm) isolation preset loaded.');
+      if (project.videoFile) await runDialogueCleanupProcess();
+    });
+    $('#btnSeparateVoiceAI')?.addEventListener('click', runNeuralVoiceSeparation);
     $('#btnRunDialogueCleanup')?.addEventListener('click', runDialogueCleanupProcess);
     $('#btnToggleDialogueAB')?.addEventListener('click', () => {
       const cleaned = project.clips.find(c => c.isEnhancedOriginal);
@@ -1703,8 +1808,8 @@
         attachments: attMeta,
       });
       if (!plan.matched) {
-        const msg = /billing or credits/i.test(prefixNote)
-          ? prefixNote + ' Could not map that phrasing in the built-in planner. Add a free GROQ_API_KEY (or remove the exhausted OPENAI_API_KEY) in Render Environment, or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.'
+        const msg = /billing or credits|Groq LLM|rejected|PROVIDER_AUTH|PROVIDER_UNAVAILABLE|EMPTY_LLM/i.test(prefixNote)
+          ? prefixNote + ' Could not map that phrasing in the built-in planner. Check GROQ_API_KEY in Render Environment (and ensure Render finished redeploying), or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.'
           : (prefixNote ? prefixNote + ' ' : '') + 'I could not map that request without a working cloud AI key. Add a free GROQ_API_KEY in Render Environment (see instructions below), or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.';
         appendAgentMessage({ role: 'orchestrator', badge: 'DIR', name: 'Director Orchestrator', state: 'needs-setup', text: msg });
         setStatus(msg);
@@ -1841,10 +1946,10 @@
       return 'Cloud AI rate limit reached (Groq/OpenAI quota). Wait a moment and retry.';
     }
     if (code === 'PROVIDER_BILLING' || status === 402) {
-      return 'Cloud AI provider requires billing or credits.';
+      return msg || 'Cloud AI provider requires billing or credits.';
     }
     if (code === 'PROVIDER_AUTH') {
-      return 'Cloud AI provider rejected GROQ_API_KEY (check for extra spaces, quotes, or revoked key in Render).';
+      return msg || 'Cloud AI provider rejected GROQ_API_KEY (check for extra spaces, quotes, or revoked key in Render).';
     }
     return 'Cloud AI unavailable (' + (msg || 'network issue') + ').';
   }

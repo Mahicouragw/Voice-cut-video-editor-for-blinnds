@@ -109,12 +109,13 @@ function cleanProviderKey(v) {
   if((s.startsWith('"')&&s.endsWith('"'))||(s.startsWith("'")&&s.endsWith("'"))) s=s.slice(1,-1).trim();
   return s||undefined;
 }
-function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cfAccountId,cfApiToken,pollinationsKey,falKey,replicateToken,hfToken,gradioClientImpl,edgeTtsImpl,googleTtsImpl,fetchImpl=fetch}={}) {
+function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cfAccountId,cfApiToken,pollinationsKey,falKey,replicateToken,hfToken,voiceSeparationSpace,gradioClientImpl,edgeTtsImpl,googleTtsImpl,fetchImpl=fetch}={}) {
   openaiKey=cleanProviderKey(openaiKey);elevenKey=cleanProviderKey(elevenKey);groqKey=cleanProviderKey(groqKey);
   deepgramKey=cleanProviderKey(deepgramKey);assemblyKey=cleanProviderKey(assemblyKey);
   cfAccountId=cleanProviderKey(cfAccountId);cfApiToken=cleanProviderKey(cfApiToken);
   pollinationsKey=cleanProviderKey(pollinationsKey);falKey=cleanProviderKey(falKey);
   replicateToken=cleanProviderKey(replicateToken);hfToken=cleanProviderKey(hfToken);
+  voiceSeparationSpace=cleanProviderKey(voiceSeparationSpace);
   const captionKeys={openai:openaiKey,groq:groqKey,deepgram:deepgramKey,assemblyai:assemblyKey};
   const envNames={openai:'OPENAI_API_KEY',groq:'GROQ_API_KEY',deepgram:'DEEPGRAM_API_KEY',assemblyai:'ASSEMBLYAI_API_KEY'};
   const cfReady=Boolean(cfAccountId&&cfApiToken);
@@ -122,21 +123,97 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
     if(gradioClientImpl) return gradioClientImpl;
     return import('@gradio/client');
   }
-  function extractGradioMediaUrl(data) {
+  function extractAllGradioMediaUrls(data) {
+    const out=[];
     const visit=(v)=>{
-      if(!v) return null;
-      if(typeof v==='string'&&/^https?:\/\//i.test(v)) return v;
-      if(Array.isArray(v)) { for(const item of v){ const hit=visit(item); if(hit) return hit; } return null; }
+      if(!v) return;
+      if(typeof v==='string'&&/^https?:\/\//i.test(v)) { if(!out.includes(v)) out.push(v); return; }
+      if(Array.isArray(v)) { for(const item of v) visit(item); return; }
       if(typeof v==='object') {
-        if(typeof v.url==='string'&&/^https?:\/\//i.test(v.url)) return v.url;
-        if(v.video) { const hit=visit(v.video); if(hit) return hit; }
-        if(v.audio) { const hit=visit(v.audio); if(hit) return hit; }
-        if(v.image) { const hit=visit(v.image); if(hit) return hit; }
-        for(const val of Object.values(v)) { const hit=visit(val); if(hit) return hit; }
+        if(typeof v.url==='string'&&/^https?:\/\//i.test(v.url)) { if(!out.includes(v.url)) out.push(v.url); return; }
+        if(v.video) visit(v.video);
+        if(v.audio) visit(v.audio);
+        if(v.image) visit(v.image);
+        for(const val of Object.values(v)) visit(val);
       }
-      return null;
     };
-    return visit(data);
+    visit(data);
+    return out;
+  }
+  function scoreCloseMicWav(buf) {
+    // Pure-Node PCM WAV scorer: favors the loud, consistent, low-mid proximity speaker (5 cm from mic)
+    // over quieter distant room chatter. Falls back to raw byte size if non-PCM.
+    if(!Buffer.isBuffer(buf)||buf.length<44) return 0;
+    if(buf.subarray(0,4).toString('ascii')!=='RIFF'||buf.subarray(8,12).toString('ascii')!=='WAVE') return buf.length/1024;
+    let offset=12,sampleRate=16000,channels=1,bitsPerSample=16,audioFormat=1,dataOffset=0,dataSize=0;
+    while(offset+8<=buf.length) {
+      const id=buf.subarray(offset,offset+4).toString('ascii');
+      const sz=buf.readUInt32LE(offset+4);
+      const body=offset+8;
+      if(id==='fmt '&&sz>=16&&body+16<=buf.length) {
+        audioFormat=buf.readUInt16LE(body);
+        channels=Math.max(1,buf.readUInt16LE(body+2));
+        sampleRate=Math.max(8000,buf.readUInt32LE(body+4));
+        bitsPerSample=buf.readUInt16LE(body+14);
+      } else if(id==='data') {
+        dataOffset=body;
+        dataSize=Math.min(sz,buf.length-body);
+        break;
+      }
+      offset=body+sz+(sz&1);
+    }
+    if(!dataOffset||dataSize<4||(audioFormat!==1&&audioFormat!==3)) return buf.length/1024;
+    const bytesPerSample=bitsPerSample===32?4:bitsPerSample===24?3:bitsPerSample===8?1:2;
+    const frameBytes=bytesPerSample*channels;
+    const totalFrames=Math.floor(dataSize/frameBytes);
+    if(totalFrames<16) return 0;
+    const readSample=(pos)=>{
+      if(audioFormat===3&&bitsPerSample===32) return buf.readFloatLE(pos);
+      if(bitsPerSample===16) return buf.readInt16LE(pos)/32768;
+      if(bitsPerSample===24) {
+        let v=buf[pos]|(buf[pos+1]<<8)|(buf[pos+2]<<16);
+        if(v&0x800000) v-=0x1000000;
+        return v/8388608;
+      }
+      if(bitsPerSample===32) return buf.readInt32LE(pos)/2147483648;
+      return (buf[pos]-128)/128;
+    };
+    const blockLen=Math.max(64,Math.round(sampleRate*0.02));
+    const lpAlpha=1-Math.exp((-2*Math.PI*380)/sampleRate);
+    let lp=0;
+    const blockRms=[];
+    let activeProx=0,activeTotal=0,activeFrames=0;
+    for(let f=0;f<totalFrames;f+=blockLen) {
+      const end=Math.min(totalFrames,f+blockLen);
+      let sum=0,sumProx=0;
+      for(let i=f;i<end;i++) {
+        let s=0;
+        const base=dataOffset+i*frameBytes;
+        for(let c=0;c<channels;c++) s+=readSample(base+c*bytesPerSample);
+        s/=channels;
+        lp+=lpAlpha*(s-lp);
+        sum+=s*s;
+        sumProx+=lp*lp;
+      }
+      const n=Math.max(1,end-f);
+      const r=Math.sqrt(sum/n);
+      blockRms.push(r);
+      if(r>0.015) {
+        activeTotal+=sum;
+        activeProx+=sumProx;
+        activeFrames+=n;
+      }
+    }
+    blockRms.sort((a,b)=>a-b);
+    const p90=blockRms[Math.floor(blockRms.length*0.90)]||0;
+    const p70=blockRms[Math.floor(blockRms.length*0.70)]||0;
+    const activeRms=activeFrames?Math.sqrt(activeTotal/activeFrames):0;
+    const proximityRatio=activeTotal>1e-8?Math.min(1,activeProx/activeTotal):0;
+    // Close-mic voice (5 cm) dominates loudness (p90/activeRms) and low-mid proximity warmth.
+    return (p90*0.50+activeRms*0.35+p70*0.15)*(0.85+0.40*proximityRatio);
+  }
+  function extractGradioMediaUrl(data) {
+    return extractAllGradioMediaUrls(data)[0]||null;
   }
   async function downloadHfMedia(mediaUrl,signal,label,maxBytes=100*1024*1024,defaultMime='application/octet-stream') {
     const headers=hfToken&&/hf\.space|huggingface\.co/i.test(mediaUrl)?{Authorization:'Bearer '+hfToken}:{};
@@ -152,6 +229,7 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
       captions:Object.values(captionKeys).some(Boolean),
       captionEdit:Boolean(groqKey||openaiKey||hfToken),
       isolation:!!elevenKey,
+      neuralSeparation:true,
       captionProviders:{openai:!!openaiKey,groq:!!groqKey,deepgram:!!deepgramKey,assemblyai:!!assemblyKey},
       imageGen:true,
       videoGen:true,
@@ -258,6 +336,72 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
       const type=response.headers.get('content-type')||'';
       if(!type.startsWith('audio/') && !type.startsWith('application/octet-stream')) {await response.body?.cancel();throw new ServiceError(502,'BAD_AUDIO_RESPONSE','ElevenLabs did not return audio.');}
       return readBounded(response,128*1024*1024,signal);
+    },
+    async separateSpeakers(file,signal) {
+      // Real neural voice separation for close-mic (5 cm) speaker extraction:
+      // 1) ElevenLabs Audio Isolation if configured (commercial noise + voice removal).
+      // 2) Free keyless Hugging Face ClearVoice MossFormer2_SS_16K 2-speaker neural separation,
+      //    picking the louder close-mic speaker by active RMS + 120-380 Hz proximity energy.
+      if(elevenKey) {
+        try {
+          const bytes=await this.isolate(file,signal);
+          return {bytes,mime:'audio/mpeg',provider:'ElevenLabs-Voice-Isolator',speakerCount:1,selectedSpeaker:1};
+        } catch(e) {
+          if(signal?.aborted) throw e;
+          console.error('[VoiceCut] ElevenLabs isolation failed, trying free ClearVoice MossFormer2:',e?.code||e?.message||e);
+        }
+      }
+      const wavData=await fs.readFile(file);
+      signal?.throwIfAborted();
+      const {Client,handle_file}=await loadGradioClient();
+      const opts=hfToken?{token:hfToken}:{};
+      const spaces=[voiceSeparationSpace,'mmwmm/ClearVoice','alibabasglab/ClearVoice'].filter(Boolean);
+      const audioBlob=new Blob([wavData],{type:'audio/wav'});
+      let lastErr=null;
+      for(const space of spaces) {
+        try {
+          signal?.throwIfAborted();
+          const app=await Client.connect(space,opts);
+          let endpoint='/predict_1';
+          if(typeof app.view_api==='function') {
+            try {
+              const api=await app.view_api();
+              const named=api?.named_endpoints||{};
+              const pick=Object.entries(named).find(([name,meta])=>/separat|\bss\b|predict_1/i.test(name)&&Array.isArray(meta?.returns)&&meta.returns.length===2)
+                ||Object.entries(named).find(([,meta])=>Array.isArray(meta?.returns)&&meta.returns.length===2&&Array.isArray(meta?.parameters)&&meta.parameters.length===1);
+              if(pick) endpoint=pick[0];
+            } catch {}
+          }
+          const inputRef=handle_file?handle_file(audioBlob):audioBlob;
+          const res=await app.predict(endpoint,[inputRef]);
+          signal?.throwIfAborted();
+          const urls=extractAllGradioMediaUrls(res?.data);
+          if(!urls.length) throw new ServiceError(502,'BAD_AUDIO_RESPONSE',`${space} returned no separated speaker audio.`);
+          const candidates=[];
+          for(const url of urls.slice(0,2)) {
+            const dl=await downloadHfMedia(url,signal,'ClearVoice MossFormer2',64*1024*1024,'audio/wav');
+            candidates.push({bytes:dl.bytes,mime:dl.mime,score:scoreCloseMicWav(dl.bytes)});
+          }
+          let bestIdx=0;
+          for(let i=1;i<candidates.length;i++) {
+            if(candidates[i].score>candidates[bestIdx].score) bestIdx=i;
+          }
+          const best=candidates[bestIdx];
+          return {
+            bytes:best.bytes,
+            mime:best.mime||'audio/wav',
+            provider:`ClearVoice-MossFormer2-SS (${space})`,
+            speakerCount:candidates.length,
+            selectedSpeaker:bestIdx+1,
+          };
+        } catch(e) {
+          if(signal?.aborted) throw e;
+          lastErr=e;
+          console.error(`[VoiceCut] ClearVoice space ${space} failed:`,e?.code||e?.message||e);
+        }
+      }
+      throw new ServiceError(503,'SEPARATION_UNAVAILABLE',
+        'Neural voice separation space is temporarily unavailable ('+(lastErr?.message||'could not reach ClearVoice MossFormer2')+'). Try Close-Mic Only (5 cm) on-device isolation now, or add ELEVENLABS_API_KEY in Render Environment.');
     },
     async generateImage({prompt,aspectRatio='16:9',preset='general',seed,model='auto'},signal) {
       const cleanPrompt=String(prompt||'').trim().slice(0,1800);
@@ -867,25 +1011,51 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
         ...(systemPrompt?[{role:'system',content:String(systemPrompt).slice(0,6000)}]:[]),
         {role:'user',content:cleanUser},
       ];
+      const stripThink=(s)=>String(s||'').replace(/<think>[\s\S]*?<\/think>/gi,'').trim();
       const runGroqLlm=async()=>{
         if(!groqKey) throw new ServiceError(503,'KEY_NOT_CONFIGURED','GROQ_API_KEY is not configured.');
-        const response=await fetchImpl('https://api.groq.com/openai/v1/chat/completions',{
-          method:'POST',
-          headers:{Authorization:'Bearer '+groqKey,'Content-Type':'application/json'},
-          body:JSON.stringify({
-            model:'llama-3.3-70b-versatile',
-            messages,
-            temperature:0.35,
-            max_tokens:3500,
-            ...(jsonMode?{response_format:{type:'json_object'}}:{}),
-          }),
-          signal,redirect:'error',
-        });
-        await requireSuccess(response,'Groq LLM');
-        const payload=await readJSON(response,2*1024*1024,signal,'Groq LLM');
-        const content=String(payload?.choices?.[0]?.message?.content||'').trim();
-        if(!content) throw new ServiceError(502,'EMPTY_LLM_RESPONSE','Groq LLM returned an empty response.');
-        return {text:content,provider:'Groq Llama-3.3-70B'};
+        // Groq retired llama-3.3-70b-versatile / llama-3.1-8b-instant for free/dev keys on Aug 16, 2026.
+        // Use current Groq production replacements first, with clean fallback & non-JSON retry on 400.
+        const groqModels=['openai/gpt-oss-120b','openai/gpt-oss-20b'];
+        let groqErr=null;
+        for(const model of groqModels) {
+          const modes=jsonMode?[true,false]:[false];
+          for(const useJson of modes) {
+            try {
+              const response=await fetchImpl('https://api.groq.com/openai/v1/chat/completions',{
+                method:'POST',
+                headers:{Authorization:'Bearer '+groqKey,'Content-Type':'application/json'},
+                body:JSON.stringify({
+                  model,
+                  messages,
+                  temperature:0.35,
+                  max_completion_tokens:4096,
+                  reasoning_effort:'low',
+                  include_reasoning:false,
+                  ...(useJson?{response_format:{type:'json_object'}}:{}),
+                }),
+                signal,redirect:'error',
+              });
+              if(!response.ok&&response.status===400&&useJson) {
+                const detail=await response.text().catch(()=>'');
+                console.error('[VoiceCut] Groq LLM JSON-mode HTTP 400 on',model,detail.slice(0,200));
+                continue;
+              }
+              await requireSuccess(response,`Groq LLM (${model})`);
+              const payload=await readJSON(response,2*1024*1024,signal,'Groq LLM');
+              const content=stripThink(payload?.choices?.[0]?.message?.content||'');
+              if(!content) throw new ServiceError(502,'EMPTY_LLM_RESPONSE',`Groq LLM (${model}) returned an empty response.`);
+              return {text:content,provider:`Groq ${model}`};
+            } catch(e) {
+              if(signal?.aborted) throw e;
+              groqErr=e;
+              // Do not retry other models on auth errors (invalid/revoked key).
+              if(e?.code==='PROVIDER_AUTH') throw e;
+              break;
+            }
+          }
+        }
+        throw groqErr||new ServiceError(502,'PROVIDER_UNAVAILABLE','Groq LLM failed across available models.');
       };
       const runOpenAiLlm=async()=>{
         if(!openaiKey) throw new ServiceError(503,'KEY_NOT_CONFIGURED','OPENAI_API_KEY is not configured.');
@@ -942,6 +1112,12 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
         return {text:content,provider:'Cloudflare Llama-3.3-70B'};
       };
       const runPollinationsFreeLlm=async()=>{
+        // Pollinations Classic API enforces a 16,000-character prompt cap (HTTP 413) and
+        // per-IP rate limits (returning HTTP 402 when exhausted). Skip cleanly when oversized.
+        const totalChars=messages.reduce((n,m)=>n+String(m?.content||'').length,0);
+        if(totalChars>15500) {
+          throw new ServiceError(413,'PROMPT_TOO_LARGE','Pollinations Free LLM skipped (prompt exceeds 15,500 chars).');
+        }
         const response=await fetchImpl('https://text.pollinations.ai/openai',{
           method:'POST',
           headers:{'Content-Type':'application/json'},
@@ -958,29 +1134,38 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
         const text=raw.toString('utf8').trim();
         try {
           const payload=JSON.parse(text);
-          content=String(payload?.choices?.[0]?.message?.content||payload?.content||'').trim();
+          content=stripThink(payload?.choices?.[0]?.message?.content||payload?.content||'');
         } catch {
-          content=text;
+          content=stripThink(text);
         }
         if(!content) throw new ServiceError(502,'EMPTY_LLM_RESPONSE','Pollinations Free LLM returned an empty response.');
         return {text:content,provider:'Pollinations Free'};
       };
       const chain=[];
-      if(groqKey) chain.push(runGroqLlm);
-      if(openaiKey) chain.push(runOpenAiLlm);
-      if(hfToken) chain.push(runHfLlm);
-      if(cfReady) chain.push(runCfLlm);
-      // Keyless fallback so an exhausted/402 paid key (e.g. OpenAI billing) never bricks AI Editor Chat.
-      chain.push(runPollinationsFreeLlm);
+      if(groqKey) chain.push({name:'Groq',isPrimary:true,run:runGroqLlm});
+      if(openaiKey) chain.push({name:'OpenAI',isPrimary:true,run:runOpenAiLlm});
+      if(hfToken) chain.push({name:'HuggingFace',isPrimary:true,run:runHfLlm});
+      if(cfReady) chain.push({name:'Cloudflare',isPrimary:true,run:runCfLlm});
+      // Keyless fallback only when configured providers fail or no key is present.
+      chain.push({name:'PollinationsFree',isPrimary:false,run:runPollinationsFreeLlm});
+      let primaryErr=null;
       let lastErr=null;
+      const errors=[];
       for(const step of chain) {
         try {
           signal?.throwIfAborted();
-          return await step();
+          return await step.run();
         } catch(e) {
           if(signal?.aborted) throw e;
+          if(step.isPrimary&&!primaryErr) primaryErr=e;
           lastErr=e;
+          errors.push(`${step.name}: ${e?.code||'ERR'}`);
         }
+      }
+      // Never let a fallback Pollinations 402 hide the real error from a configured primary key (e.g. GROQ_API_KEY)!
+      if(primaryErr) {
+        const detail=errors.length>1?` (${errors.join('; ')})`:'';
+        throw new ServiceError(primaryErr.status||503,primaryErr.code||'PROVIDER_UNAVAILABLE',`${primaryErr.message}${detail}`);
       }
       throw lastErr||new ServiceError(503,'KEY_NOT_CONFIGURED','No LLM key configured for cloud prompt planning.');
     },

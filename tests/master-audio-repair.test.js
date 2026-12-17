@@ -669,3 +669,40 @@ test('export TalkBack stops fluctuating/double-reading and server AI 60/day limi
   assert.match(renderYaml, /MAX_AI_REQUESTS_PER_HOUR[\s\S]{0,30}'200'/);
   assert.match(renderYaml, /MAX_AI_PER_IP_PER_DAY[\s\S]{0,30}'300'/);
 });
+
+test('CLOSE_MIC_PRESET isolates a centered 5 cm close-mic voice over diffuse stereo background chatter and room noise', async () => {
+  const len = Math.round(SR * 2.4);
+  const left = new Float32Array(len);
+  const right = new Float32Array(len);
+  let seed = 424242;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return (seed / 0xffffffff) * 2 - 1; };
+  // 0..1.0s: diffuse stereo background voice (anti-correlated L/R + higher room pitch) + fan noise
+  // 1.0..2.2s: centered 5 cm close-mic voice (strong L===R coherence + 190 Hz proximity warmth)
+  for (let i = 0; i < len; i++) {
+    const t = i / SR;
+    const nL = rnd() * 0.015;
+    const nR = rnd() * 0.015;
+    const bgChatter = (t < 1.0) ? (0.09 * Math.sin(2 * Math.PI * 520 * t) + 0.06 * Math.sin(2 * Math.PI * 830 * t)) : 0;
+    const fgClose = (t >= 1.0 && t < 2.2) ? (0.48 * Math.sin(2 * Math.PI * 190 * t) + 0.22 * Math.sin(2 * Math.PI * 570 * t)) : 0;
+    left[i] = fgClose + bgChatter + nL;
+    right[i] = fgClose - bgChatter + nR;
+  }
+  const res = await dialogue.processBuffer(
+    makeBuffer([left, right], SR),
+    dialogue.CLOSE_MIC_PRESET,
+    null,
+    (ch, l, sr) => makeBuffer(Array.from({ length: ch }, () => new Float32Array(l)), sr)
+  );
+  const yL = res.buffer.getChannelData(0);
+  const yR = res.buffer.getChannelData(1);
+  const bgBefore = (rms(left, Math.round(0.1 * SR), Math.round(0.9 * SR)) + rms(right, Math.round(0.1 * SR), Math.round(0.9 * SR))) / 2;
+  const bgAfter = (rms(yL, Math.round(0.1 * SR), Math.round(0.9 * SR)) + rms(yR, Math.round(0.1 * SR), Math.round(0.9 * SR))) / 2;
+  const fgBefore = rms(left, Math.round(1.2 * SR), Math.round(2.0 * SR));
+  const fgAfter = rms(yL, Math.round(1.2 * SR), Math.round(2.0 * SR));
+  assert.ok(bgAfter < bgBefore * 0.12, `Close-mic mode must strongly reject diffuse background voices (before=${bgBefore.toFixed(4)}, after=${bgAfter.toFixed(4)})`);
+  assert.ok(fgAfter > fgBefore * 0.72, `Close-mic centered foreground voice must stay strong (before=${fgBefore.toFixed(4)}, after=${fgAfter.toFixed(4)})`);
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(htmlSource, /id="btnPresetCloseMic"/);
+  assert.match(htmlSource, /id="btnSeparateVoiceAI"/);
+  assert.match(htmlSource, /id="dialogueCloseMicToggle"/);
+});

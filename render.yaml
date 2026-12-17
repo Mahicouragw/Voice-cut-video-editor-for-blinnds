@@ -27,6 +27,8 @@ services:
         sync: false
       - key: HF_TOKEN
         sync: false
+      - key: VOICE_SEPARATION_SPACE
+        sync: false
       - key: POLLINATIONS_API_KEY
         sync: false
       - key: FAL_KEY
