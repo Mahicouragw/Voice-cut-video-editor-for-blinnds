@@ -1829,6 +1829,12 @@
     if (code === 'ORIGIN_DENIED' || status === 403) {
       return 'Backend blocked this website origin (403 ORIGIN_DENIED). Verify ALLOWED_ORIGIN in Render Environment.';
     }
+    if (code === 'IP_QUOTA') {
+      return msg || 'Too many AI requests from your network for now. Wait a bit and retry (on-device editing and exporting still work offline).';
+    }
+    if (code === 'HOURLY_LIMIT') {
+      return msg || 'The server hourly AI limit was reached. Wait a moment and retry (on-device editing and exporting still work offline).';
+    }
     if (code === 'PROVIDER_QUOTA' || status === 429) {
       return 'Cloud AI rate limit reached (Groq/OpenAI quota). Wait a moment and retry.';
     }
@@ -4520,7 +4526,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     // see or hear, so only a changed percent touches the page.
     let lastPercent = -1;
     const reportProgress = (elapsed) => {
-      const percent = Math.min(99, Math.round(100 * elapsed / exportDuration));
+      const percent = Math.max(lastPercent, Math.min(99, Math.round(100 * elapsed / exportDuration)));
       if (percent === lastPercent) return;
       lastPercent = percent;
       $('#exportProgressBar').style.width = percent + '%'; $('#exportProgressBar').setAttribute('aria-valuenow', String(percent));
@@ -5255,7 +5261,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // recorder, which the exported picture shows as flicker.
       let lastPercent = -1;
       const reportProgress = (elapsed) => {
-        const percent = Math.min(99, Math.round(100*elapsed/exportDuration));
+        const percent = Math.max(lastPercent, Math.min(99, Math.round(100*elapsed/exportDuration)));
         if (percent === lastPercent) return;
         lastPercent = percent;
         $('#exportProgressBar').style.width = percent+'%'; $('#exportProgressBar').setAttribute('aria-valuenow',String(percent));

@@ -26,8 +26,8 @@ function createApp(options={}) {
   const publicMode=options.public??process.env.PUBLIC_MODE==='true';
   const key=options.key||process.env.SERVER_ACCESS_KEY;
   if(!publicMode&&(!key||key.length<32)) throw new Error('Set SERVER_ACCESS_KEY to a random secret of at least 32 characters, or explicitly set PUBLIC_MODE=true with quotas.');
-  const perIpHour=Number(process.env.MAX_AI_PER_IP_PER_HOUR||12),perIpDay=Number(process.env.MAX_AI_PER_IP_PER_DAY||60);
-  if(!Number.isInteger(perIpHour)||perIpHour<1||perIpHour>100||!Number.isInteger(perIpDay)||perIpDay<1||perIpDay>500) throw new Error('Per-IP quotas must be within 1-100/hour and 1-500/day.');
+  const perIpHour=Number(process.env.MAX_AI_PER_IP_PER_HOUR||60),perIpDay=Number(process.env.MAX_AI_PER_IP_PER_DAY||300);
+  if(!Number.isInteger(perIpHour)||perIpHour<1||perIpHour>300||!Number.isInteger(perIpDay)||perIpDay<1||perIpDay>2000) throw new Error('Per-IP quotas must be within 1-300/hour and 1-2000/day.');
   const origin=options.origin||process.env.ALLOWED_ORIGIN;
   if(!origin||new URL(origin).origin!==origin||!origin.startsWith('https://')) throw new Error('ALLOWED_ORIGIN must be an exact HTTPS origin.');
   const origins=new Set([origin]);
@@ -52,8 +52,8 @@ function createApp(options={}) {
   });
   const root=options.root||path.join(os.tmpdir(),'voicecut-temporary');
   const lifetime=Math.min(TTL,options.ttlMs||TTL); // Shorter deadline only used by tests.
-  const jobsPerHour=Number(process.env.MAX_AI_REQUESTS_PER_HOUR||60);
-  if(!Number.isInteger(jobsPerHour)||jobsPerHour<1||jobsPerHour>100) throw new Error('MAX_AI_REQUESTS_PER_HOUR must be between 1 and 100.');
+  const jobsPerHour=Number(process.env.MAX_AI_REQUESTS_PER_HOUR||200);
+  if(!Number.isInteger(jobsPerHour)||jobsPerHour<1||jobsPerHour>500) throw new Error('MAX_AI_REQUESTS_PER_HOUR must be between 1 and 500.');
   fs.mkdirSync(root,{recursive:true,mode:0o700});
   for(const name of fs.readdirSync(root)) fs.rmSync(path.join(root,name),{recursive:true,force:true});
   const app=express();app.disable('x-powered-by');
@@ -71,6 +71,25 @@ function createApp(options={}) {
     next();
   });
   const clientIp=req=>(String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket?.remoteAddress||'unknown').slice(0,80);
+  const checkIpQuota=(req,res)=>{
+    if(!publicMode) return true;
+    const ip=clientIp(req),now=Date.now();
+    const log=(ipAttempts.get(ip)||[]).filter(t=>now-t<86400000);
+    const hourLog=log.filter(t=>now-t<3600000);
+    if(hourLog.length>=perIpHour) {
+      const waitMin=Math.max(1,Math.ceil((3600000-(now-hourLog[0]))/60000));
+      res.status(429).json({code:'IP_QUOTA',error:`Hourly AI limit reached (${perIpHour}/hour for this network). Try again in about ${waitMin} minute${waitMin===1?'':'s'}.`});
+      return false;
+    }
+    if(log.length>=perIpDay) {
+      const waitMin=Math.max(1,Math.ceil((86400000-(now-log[0]))/60000));
+      res.status(429).json({code:'IP_QUOTA',error:`Daily AI limit reached (${perIpDay}/day for this network). Try again in about ${waitMin} minute${waitMin===1?'':'s'}.`});
+      return false;
+    }
+    log.push(now);ipAttempts.set(ip,log);
+    if(ipAttempts.size>10000) ipAttempts.clear();
+    return true;
+  };
   const authorized=(req,res,next)=>{
     if(publicMode) return next();
     const a=Buffer.from(req.headers.authorization||''),b=Buffer.from('Bearer '+key);
@@ -95,13 +114,7 @@ function createApp(options={}) {
     let provider=String(req.query.provider||'auto');
     if(provider==='auto') provider=CAPTION_ORDER.find(id=>captionKeys[id])||'openai';
     if(kind==='captions'&&!CAPTION_LABELS[provider]) return res.status(400).json({code:'UNKNOWN_PROVIDER',error:'Unknown caption provider.'});
-    if(publicMode&&usesAI) {
-      const ip=clientIp(req),now=Date.now();
-      const log=(ipAttempts.get(ip)||[]).filter(t=>now-t<86400000);
-      if(log.filter(t=>now-t<3600000).length>=perIpHour||log.length>=perIpDay) return res.status(429).json({code:'IP_QUOTA',error:'Too many AI requests from this address. Try again later.'});
-      log.push(now);ipAttempts.set(ip,log);
-      if(ipAttempts.size>10000) ipAttempts.clear();
-    }
+    if(publicMode&&usesAI&&!checkIpQuota(req,res)) return;
     if(cloud) {
       if(req.headers['x-upload-consent']!=='yes') return res.status(400).json({code:'CONSENT_REQUIRED',error:'Explicit cloud-processing consent is required.'});
       const ready=kind==='captions'?captionKeys[provider]:providers.configured.isolation;
@@ -293,13 +306,7 @@ function createApp(options={}) {
   const jsonParser=express.json({limit:'12mb'});
   const jsonJob=(kind)=>async(req,res)=>{
     if(active) return res.status(429).json({code:'BUSY',error:'Another job is running. Wait before trying again.'});
-    if(publicMode) {
-      const ip=clientIp(req),now=Date.now();
-      const log=(ipAttempts.get(ip)||[]).filter(t=>now-t<86400000);
-      if(log.filter(t=>now-t<3600000).length>=perIpHour||log.length>=perIpDay) return res.status(429).json({code:'IP_QUOTA',error:'Too many AI requests from this address. Try again later.'});
-      log.push(now);ipAttempts.set(ip,log);
-      if(ipAttempts.size>10000) ipAttempts.clear();
-    }
+    if(publicMode&&!checkIpQuota(req,res)) return;
     attempts=attempts.filter(t=>Date.now()-t<3600000);
     if(attempts.length>=jobsPerHour) return res.status(429).json({code:'HOURLY_LIMIT',error:'The server hourly AI request limit was reached. Wait before retrying.'});
     attempts.push(Date.now());
@@ -791,13 +798,7 @@ function createApp(options={}) {
     if(!String(body.prompt||'').trim()) return res.status(400).json({code:'EMPTY_PROMPT',error:'Describe the video you want to create first.'});
     if(body.imageDataUrl&&req.headers['x-upload-consent']!=='yes') return res.status(400).json({code:'CONSENT_REQUIRED',error:'Explicit cloud-processing consent is required when uploading an image.'});
     if(!providers.generateVideo) return res.status(503).json({code:'KEY_NOT_CONFIGURED',error:'Video generation is not available on this server.'});
-    if(publicMode) {
-      const ip=clientIp(req),now=Date.now();
-      const log=(ipAttempts.get(ip)||[]).filter(t=>now-t<86400000);
-      if(log.filter(t=>now-t<3600000).length>=perIpHour||log.length>=perIpDay) return res.status(429).json({code:'IP_QUOTA',error:'Too many AI requests from this address. Try again later.'});
-      log.push(now);ipAttempts.set(ip,log);
-      if(ipAttempts.size>10000) ipAttempts.clear();
-    }
+    if(publicMode&&!checkIpQuota(req,res)) return;
     attempts=attempts.filter(t=>Date.now()-t<3600000);
     if(attempts.length>=jobsPerHour) return res.status(429).json({code:'HOURLY_LIMIT',error:'The server hourly AI request limit was reached. Wait before retrying.'});
     attempts.push(Date.now());
