@@ -327,7 +327,12 @@ function createApp(options={}) {
           const transcript=await providers.transcribe(speech,language,signal,provider);signal.throwIfAborted();
           let cues;
           try {cues=Captions.fromTranscript(transcript,duration);}catch {throw new ServiceError(502,'INVALID_TIMESTAMPS','Provider returned invalid caption timestamps. Please retry or add captions manually.');}
-          res.json({provider:CAPTION_LABELS[provider],language:String(transcript.language||language||'und').slice(0,60),duration,cues,reviewRequired:true});cleanup();return;
+          const words=Array.isArray(transcript.words)?transcript.words.slice(0,4000).map(w=>({
+            word:String(w?.word||w?.text||'').trim().slice(0,80),
+            start:Number(w?.start),
+            end:Number(w?.end),
+          })).filter(w=>w.word&&Number.isFinite(w.start)&&Number.isFinite(w.end)&&w.end>=w.start):[];
+          res.json({provider:CAPTION_LABELS[provider],language:String(transcript.language||language||'und').slice(0,60),duration,cues,words,reviewRequired:true});cleanup();return;
         }
         const audio=await providers.isolate(speech,signal);signal.throwIfAborted();
         const isolated=path.join(req.workdir,'isolated-audio');fs.writeFileSync(isolated,audio);
@@ -867,10 +872,21 @@ function createApp(options={}) {
       completedSceneNumbers:[...sceneCache.keys()].map(i=>i+1),
       providersUsed:[],
       audioWarnings:[],
+      sceneWarnings:[],
+      musicVolume:Number.isFinite(Number(body.musicVolume))?Math.max(0,Math.min(100,Number(body.musicVolume))):15,
       error:null,
       videoBytes:null,
+      rawVisualBytes:null,
+      visualDurationSec:0,
       narrationBytes:null,
       narrationMime:null,
+      narrationWavBytes:null,
+      musicBytes:null,
+      musicMime:null,
+      musicWavBytes:null,
+      sfxBytes:null,
+      sfxMime:null,
+      sfxWavBytes:null,
       durationSec:0,
       workdir,
       controller,
@@ -903,6 +919,7 @@ function createApp(options={}) {
             voicePreference:body.voicePreference||'auto',
             musicPreference:body.musicPreference||'auto',
             sfxPreference:body.sfxPreference||'auto',
+            musicVolume:Number.isFinite(Number(body.musicVolume))?Math.max(0,Math.min(100,Number(body.musicVolume))):undefined,
           },
           workdir,
           existingAnalysis:parentJob?.analysis||null,
@@ -921,15 +938,22 @@ function createApp(options={}) {
         },controller.signal);
         clearTimeout(timer);
         jobState.videoBytes=out.bytes;
+        jobState.rawVisualBytes=out.rawVisualBytes||null;
+        jobState.visualDurationSec=out.visualDurationSec||out.durationSec;
+        jobState.musicVolume=Number.isFinite(Number(out.musicVolume))?Number(out.musicVolume):15;
         jobState.narrationBytes=out.narrationAudioBytes;
         jobState.narrationMime=out.narrationMime;
+        jobState.narrationWavBytes=out.narrationWavBytes||null;
         jobState.musicBytes=out.musicAudioBytes;
         jobState.musicMime=out.musicMime;
+        jobState.musicWavBytes=out.musicWavBytes||null;
         jobState.sfxBytes=out.sfxAudioBytes;
         jobState.sfxMime=out.sfxMime;
+        jobState.sfxWavBytes=out.sfxWavBytes||null;
         jobState.durationSec=out.durationSec;
         jobState.providersUsed=out.providersUsed;
         jobState.audioWarnings=Array.isArray(out.audioWarnings)?out.audioWarnings:[];
+        jobState.sceneWarnings=Array.isArray(out.sceneWarnings)?out.sceneWarnings:[];
         jobState.analysis=out.analysis;
         jobState.plan=out.plan;
         jobState.sceneCount=out.plan.scenes.length;
@@ -968,10 +992,13 @@ function createApp(options={}) {
       durationSec:st.durationSec,
       providersUsed:st.providersUsed,
       audioWarnings:st.audioWarnings||[],
+      sceneWarnings:st.sceneWarnings||[],
+      musicVolume:Number.isFinite(Number(st.musicVolume))?Number(st.musicVolume):15,
       error:st.error,
       hasNarrationAudio:Boolean(st.narrationBytes),
       hasMusicAudio:Boolean(st.musicBytes),
       hasSfxAudio:Boolean(st.sfxBytes),
+      canRemixMusic:Boolean(st.rawVisualBytes&&st.musicWavBytes),
       analysis:st.analysis?{
         title:st.analysis.title,
         subject:st.analysis.subject,
@@ -1016,6 +1043,54 @@ function createApp(options={}) {
     if(!st||!st.sfxBytes) return res.status(404).json({code:'NOT_FOUND',error:'Sound effects stem is not available for this generation.'});
     res.set('Content-Type',st.sfxMime||'audio/wav');
     res.send(st.sfxBytes);
+  });
+  app.post('/api/studio/jobs/:id/remix',authorized,express.json({limit:'32kb'}),async(req,res)=>{
+    pruneStudioJobs();
+    const st=studioJobs.get(req.params.id);
+    if(!st||st.status!=='completed'||!st.rawVisualBytes) {
+      return res.status(404).json({code:'NOT_FOUND',error:'Remixing is unavailable because this job expired or has no saved visual master.'});
+    }
+    const rawPct=Number(req.body?.musicVolume);
+    if(!Number.isFinite(rawPct)||rawPct<0||rawPct>100) {
+      return res.status(400).json({code:'BAD_MUSIC_VOLUME',error:'Music volume must be a number between 0 and 100.'});
+    }
+    const musicVolumePct=Math.round(rawPct*10)/10;
+    const remixDir=fs.mkdtempSync(path.join(root,'studio-remix-'));
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),60000);
+    try {
+      const visualPath=path.join(remixDir,'visual.mp4');
+      fs.writeFileSync(visualPath,st.rawVisualBytes);
+      const stems={
+        voiceWav:null,
+        musicWav:null,
+        sfxWav:null,
+        finalDurationSec:st.durationSec||st.visualDurationSec,
+      };
+      if(st.narrationWavBytes){stems.voiceWav=path.join(remixDir,'voice.wav');fs.writeFileSync(stems.voiceWav,st.narrationWavBytes);}
+      if(st.musicWavBytes){stems.musicWav=path.join(remixDir,'music.wav');fs.writeFileSync(stems.musicWav,st.musicWavBytes);}
+      if(st.sfxWavBytes){stems.sfxWav=path.join(remixDir,'sfx.wav');fs.writeFileSync(stems.sfxWav,st.sfxWavBytes);}
+      const studio=createStudioPipeline({providers});
+      const out=await studio.exportService.renderMasterMp4({
+        visualPath,
+        visualDurationSec:st.visualDurationSec||st.durationSec,
+        stems,
+        musicVolumePct,
+        workdir:remixDir,
+      },controller.signal);
+      st.videoBytes=out.bytes;
+      st.musicVolume=musicVolumePct;
+      res.set('Content-Type','video/mp4');
+      res.set('X-Music-Volume',String(musicVolumePct));
+      res.send(out.bytes);
+    } catch(err) {
+      if(!res.headersSent) {
+        res.status(502).json({code:'REMIX_FAILED',error:err?.message||'Could not re-mix background music volume.'});
+      }
+    } finally {
+      clearTimeout(timer);
+      fs.rmSync(remixDir,{recursive:true,force:true});
+    }
   });
   app.post('/api/studio/jobs/:id/cancel',authorized,(req,res)=>{
     const st=studioJobs.get(req.params.id);

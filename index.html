@@ -489,6 +489,26 @@
           <audio id="studioNarrationAudio" controls style="width:100%;" aria-label="Generated voice narration audio preview"></audio>
         </div>
 
+        <!-- Post-generation Background Music Volume Adjustment (re-mixes without regenerating visuals) -->
+        <div id="studioMusicMixBox" class="card hidden" style="margin:14px 0 0; padding:12px 14px;" role="group" aria-labelledby="studioMusicMixHeading">
+          <h3 id="studioMusicMixHeading" style="margin:0 0 6px; font-size:16px;">Adjust Background Music Volume</h3>
+          <p style="font-size:13px; color:var(--text2); margin:0 0 10px;">Lower or raise the background music after generation without regenerating the video.</p>
+          <div class="flex gap-8 wrap" role="group" aria-label="Music volume quick presets" style="margin-bottom:10px;">
+            <button type="button" class="btn-studio-music-pct" data-pct="0" aria-label="Mute background music, 0 percent">0% Mute</button>
+            <button type="button" class="btn-studio-music-pct" data-pct="5" aria-label="Set background music volume to 5 percent">5%</button>
+            <button type="button" class="btn-studio-music-pct" data-pct="6" aria-label="Set background music volume to 6 percent">6%</button>
+            <button type="button" class="btn-studio-music-pct" data-pct="10" aria-label="Set background music volume to 10 percent">10%</button>
+            <button type="button" class="btn-studio-music-pct" data-pct="15" aria-label="Set background music volume to 15 percent">15%</button>
+            <button type="button" class="btn-studio-music-pct" data-pct="20" aria-label="Set background music volume to 20 percent">20%</button>
+          </div>
+          <div class="flex gap-8 wrap items-center">
+            <label for="studioMusicVolumeSlider" style="margin:0; white-space:nowrap;">Music volume: <strong id="studioMusicVolumeText">15%</strong></label>
+            <input type="range" id="studioMusicVolumeSlider" min="0" max="100" step="1" value="15" aria-label="Background music volume percent" style="flex:1; min-width:140px;">
+            <button type="button" id="btnStudioApplyMusicVol" class="primary" aria-label="Apply background music volume to generated video">Apply Music Volume</button>
+          </div>
+          <p id="studioMusicMixStatus" role="status" aria-live="polite" style="font-size:13px; color:var(--text2); margin:8px 0 0;"></p>
+        </div>
+
         <!-- Primary Action Buttons -->
         <div class="flex gap-8 wrap mt-16" role="group" aria-label="Completed video actions">
           <button type="button" id="btnStudioDownload" class="primary" aria-label="Download Video as MP4, button">⬇ Download Video (MP4)</button>
@@ -1199,6 +1219,7 @@
       </div>
       <p>Generation replaces the current caption list after confirmation. Only the chosen source is transcribed, not the final mix. To caption all mixed speech, export the mix and import that video into a new project. Sources must be at most 10 minutes. Large video files are fine: only a small audio copy is sent.</p>
       <button id="btnGenerateCaptions" class="primary">Generate Captions</button>
+      <button id="btnWordByWordCaptions" aria-label="Word-by-word timing, match each spoken word to its exact character duration, button">Word-by-word timing</button>
       <button id="btnRetryCaptions" class="hidden">Retry</button>
       <button id="btnCancelCaptions" disabled>Cancel caption request</button>
       <p id="captionStatus" role="status" aria-live="polite">No captions yet. Generate captions or add one manually.</p>

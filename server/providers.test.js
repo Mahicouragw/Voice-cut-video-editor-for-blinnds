@@ -23,13 +23,18 @@ test('provider authentication and quota errors are sanitized and never auto-retr
  }
 }));
 test('missing provider key fails locally before network',()=>withFile(async file=>{let calls=0;const p=createProviders({fetchImpl:async()=>calls++});await assert.rejects(p.transcribe(file,'',new AbortController().signal),e=>e.code==='KEY_NOT_CONFIGURED');assert.equal(calls,0);}));
-test('Groq contract uses OpenAI-compatible endpoint with whisper-large-v3-turbo',()=>withFile(async file=>{
+test('Groq contract uses whisper-large-v3 for auto-detect/Telugu and turbo for explicit English',()=>withFile(async file=>{
+ const models=[];
  const p=createProviders({groqKey:'PRIVATE-GROQ',fetchImpl:async(url,request)=>{
   assert.equal(url,'https://api.groq.com/openai/v1/audio/transcriptions');assert.equal(request.headers.Authorization,'Bearer PRIVATE-GROQ');
-  assert.equal(request.body.get('model'),'whisper-large-v3-turbo');assert.equal(request.body.get('response_format'),'verbose_json');assert.deepEqual(request.body.getAll('timestamp_granularities[]'),['word','segment']);
-  return Response.json({words:[{word:'hi',start:0,end:0.5}],language:'english'});
+  models.push(request.body.get('model'));
+  assert.equal(request.body.get('response_format'),'verbose_json');assert.deepEqual(request.body.getAll('timestamp_granularities[]'),['word','segment']);
+  return Response.json({words:[{word:'hi',start:0,end:0.5}],language:'telugu'});
  }});
- assert.equal((await p.transcribe(file,'',new AbortController().signal,'groq')).language,'english');
+ assert.equal((await p.transcribe(file,'',new AbortController().signal,'groq')).language,'telugu');
+ assert.equal((await p.transcribe(file,'te',new AbortController().signal,'groq')).language,'telugu');
+ assert.equal((await p.transcribe(file,'en',new AbortController().signal,'groq')).language,'telugu');
+ assert.deepEqual(models,['whisper-large-v3','whisper-large-v3','whisper-large-v3-turbo']);
 }));
 test('Deepgram contract uses Token auth and normalizes timed words',()=>withFile(async file=>{
  const p=createProviders({deepgramKey:'PRIVATE-DEEPGRAM',fetchImpl:async(url,request)=>{

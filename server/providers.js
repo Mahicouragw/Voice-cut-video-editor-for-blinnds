@@ -285,10 +285,15 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
       if(!key) throw new ServiceError(503,'KEY_NOT_CONFIGURED',envNames[provider]+' is missing from the server Environment settings.');
       const data=await fs.readFile(file);signal.throwIfAborted();
       if(provider==='openai'||provider==='groq') {
+        const cleanLang=String(language||'').trim().toLowerCase();
+        const indicAuto=new Set(['te','hi','ta','kn','ml','mr','bn','ur','or']);
+        // Use full whisper-large-v3 (10.3% WER) for auto-detect and Indic languages (e.g. Telugu/Hindi),
+        // because pruned whisper-large-v3-turbo (12% WER) frequently mis-detects Telugu as English.
+        const groqModel=(!cleanLang||indicAuto.has(cleanLang))?'whisper-large-v3':'whisper-large-v3-turbo';
         const form=new FormData();form.append('file',new Blob([data],{type:'audio/mpeg'}),'speech.mp3');
-        form.append('model',provider==='groq'?'whisper-large-v3-turbo':'whisper-1');form.append('response_format','verbose_json');
+        form.append('model',provider==='groq'?groqModel:'whisper-1');form.append('response_format','verbose_json');
         form.append('timestamp_granularities[]','word');form.append('timestamp_granularities[]','segment');
-        if(language) form.append('language',language);
+        if(cleanLang) form.append('language',cleanLang);
         const url=provider==='groq'?'https://api.groq.com/openai/v1/audio/transcriptions':'https://api.openai.com/v1/audio/transcriptions';
         const name=provider==='groq'?'Groq':'OpenAI';
         const response=await fetchImpl(url,{method:'POST',headers:{Authorization:'Bearer '+key},body:form,signal,redirect:'error'});
