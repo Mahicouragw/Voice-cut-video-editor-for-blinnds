@@ -706,3 +706,48 @@ test('CLOSE_MIC_PRESET isolates a centered 5 cm close-mic voice over diffuse ste
   assert.match(htmlSource, /id="btnSeparateVoiceAI"/);
   assert.match(htmlSource, /id="dialogueCloseMicToggle"/);
 });
+
+test('captions word-by-word timing honors exact word timestamps and proportional grapheme weights', () => {
+  const captions = require(path.join(__dirname, '..', 'web', 'captions.js'));
+  const exact = captions.wordByWordFromTranscript({
+    words: [
+      { word: 'Hello', start: 0.2, end: 0.7 },
+      { word: 'world', start: 0.8, end: 1.5 },
+    ],
+  }, 3);
+  assert.equal(exact.length, 2);
+  assert.equal(exact[0].text, 'Hello');
+  assert.ok(Math.abs((exact[0].end - exact[0].start) - 0.5) < 0.01);
+  assert.equal(exact[1].text, 'world');
+  assert.ok(Math.abs((exact[1].end - exact[1].start) - 0.7) < 0.01);
+
+  const prop = captions.wordByWordFromCues([{ start: 0, end: 2.0, text: 'I wonderful' }], 5);
+  assert.equal(prop.length, 2);
+  assert.equal(prop[0].text, 'I');
+  assert.equal(prop[1].text, 'wonderful');
+  assert.ok((prop[1].end - prop[1].start) > (prop[0].end - prop[0].start) * 5,
+    'Longer word must remain on screen proportionally longer than a 1-letter word');
+
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(htmlSource, /id="btnWordByWordCaptions"/);
+});
+
+test('Studio lowers default music volume, exposes 5/6/10/15/20% post-gen remix UI, and retries multi-scene generation', () => {
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server', 'server.js'), 'utf8');
+  const pipelineSource = fs.readFileSync(path.join(__dirname, '..', 'server', 'studio-pipeline.js'), 'utf8');
+  const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+
+  assert.match(htmlSource, /id="studioMusicMixBox"/);
+  for (const pct of ['0', '5', '6', '10', '15', '20']) {
+    assert.match(htmlSource, new RegExp(`data-pct="${pct}"`));
+  }
+  assert.match(htmlSource, /id="btnStudioApplyMusicVol"/);
+  assert.match(serverSource, /app\.post\('\/api\/studio\/jobs\/:id\/remix'/);
+  assert.match(pipelineSource, /defaultMusicPct = hasVoice \? 15 : 30/);
+  assert.match(pipelineSource, /explicitMultiScene/);
+  assert.match(pipelineSource, /for \(let attempt = 1; attempt <= 2; attempt\+\+\)/);
+  assert.match(appSource, /\/api\/studio\/jobs\/\$\{encodeURIComponent\(comp\.jobId\)\}\/remix/);
+  assert.doesNotMatch(appSource, /fetch\(`\$\{BACKEND_URL\}/);
+});
+

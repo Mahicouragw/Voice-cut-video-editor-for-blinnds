@@ -425,10 +425,11 @@ class PromptAnalyzer {
 
     // Determine target scene count based on requested duration and mode
     // Single clip up to ~8s; multi-scene genuine AI clips for longer durations (e.g. 15s -> 2, 30s -> 4, 60s -> 8, 90s -> 11, 120s -> 14)
+    const explicitMultiScene = /\b(multiple\s+scenes|next\s+scene|then\s+show|sequence|scene\s*[2-9]|cut\s+to|after\s+that|second\s+scene)\b/i.test(cleanPrompt);
     const idealClipSec = clampedDuration <= 8 ? clampedDuration : 7.5;
-    const targetSceneCount = mode === 'image-to-video' && clampedDuration <= 10 && !/\b(multiple\s+scenes|next\s+scene|then\s+show|sequence)\b/i.test(cleanPrompt)
+    const targetSceneCount = mode === 'image-to-video' && clampedDuration <= 10 && !explicitMultiScene
       ? 1
-      : Math.max(1, Math.min(16, Math.ceil(clampedDuration / idealClipSec)));
+      : Math.max(explicitMultiScene ? 2 : 1, Math.min(16, Math.ceil(clampedDuration / idealClipSec)));
 
     let llmPlan = null;
     if (typeof this.providers?.completeChat === 'function') {
@@ -703,7 +704,7 @@ class VideoGenerationService {
     return null;
   }
 
-  async generateScenes({ plan, analysis, initialImageDataUrl, workdir, sceneCache = null, regenerateSceneIndex = null, onProgress }, signal) {
+  async generateScenes({ plan, analysis, initialImageDataUrl, workdir, sceneCache = null, regenerateSceneIndex = null, sceneWarnings = null, onProgress }, signal) {
     const generatedScenes = [];
     let continuityFrameDataUrl = initialImageDataUrl || null;
 
@@ -744,16 +745,39 @@ class VideoGenerationService {
         ? initialImageDataUrl
         : (analysis.mode === 'image-to-video' && continuityFrameDataUrl ? continuityFrameDataUrl : null);
 
-      const res = await this.providers.generateVideo({
-        prompt: scene.visualPrompt,
-        aspectRatio: analysis.aspectRatio,
-        duration: scene.providerDurationSec,
-        imageDataUrl: useImage,
-        model: 'auto',
-      }, signal);
+      let res = null;
+      let lastErr = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          // If continuity image-to-video failed on attempt 1 for a later scene, retry as text-to-video with scene prompt.
+          const imgForAttempt = (attempt === 2 && i > 0 && useImage && useImage !== initialImageDataUrl) ? null : useImage;
+          res = await this.providers.generateVideo({
+            prompt: scene.visualPrompt,
+            aspectRatio: analysis.aspectRatio,
+            duration: scene.providerDurationSec,
+            imageDataUrl: imgForAttempt,
+            model: 'auto',
+          }, signal);
+          if (res?.bytes && res.bytes.length >= 100) break;
+          throw new ServiceError(502, 'BAD_VIDEO_RESPONSE', `AI video provider returned empty media for scene ${i + 1}.`);
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          lastErr = err;
+          if (attempt < 2) await new Promise(r => setTimeout(r, 600));
+        }
+      }
 
       if (!res?.bytes || res.bytes.length < 100) {
-        throw new ServiceError(502, 'BAD_VIDEO_RESPONSE', `AI video provider returned empty media for scene ${i + 1}.`);
+        if (generatedScenes.length > 0 && i > 0) {
+          // Preserve earlier completed scenes and surface an explicit warning so the user can retry just the missing scene.
+          const message = String(lastErr?.message || lastErr || 'Unknown error');
+          if (Array.isArray(sceneWarnings)) {
+            sceneWarnings.push({ sceneNumber: i + 1, message });
+          }
+          console.warn(`[voicecut-studio] scene ${i + 1} generation failed after retry: ${message}`);
+          continue;
+        }
+        throw lastErr || new ServiceError(502, 'BAD_VIDEO_RESPONSE', `AI video provider returned empty media for scene ${i + 1}.`);
       }
 
       const rawPath = path.join(workdir, `scene-raw-${i}.mp4`);
@@ -1191,7 +1215,7 @@ class ExportService {
     this.ffmpegBin = ffmpegBin;
   }
 
-  async renderMasterMp4({ visualPath, visualDurationSec, stems, workdir, onProgress }, signal) {
+  async renderMasterMp4({ visualPath, visualDurationSec, stems, musicVolumePct = null, workdir, onProgress }, signal) {
     onProgress?.({ stage: 'exporting', label: 'Preparing Download' });
     const finalDur = stems.finalDurationSec || visualDurationSec;
     const outPath = path.join(workdir, 'studio-master.mp4');
@@ -1236,13 +1260,20 @@ class ExportService {
       if (s.type === 'sfx') sfxIdx = idx + 1;
     });
 
-    if (hasVoice && musicIdx > 0) {
-      // Dynamic sidechain ducking: music lowers smoothly while narration speaks and rises in pauses!
+    const defaultMusicPct = hasVoice ? 15 : 30;
+    const resolvedMusicPct = (musicVolumePct !== null && Number.isFinite(Number(musicVolumePct)))
+      ? Math.max(0, Math.min(100, Number(musicVolumePct)))
+      : defaultMusicPct;
+    const musicGain = (resolvedMusicPct / 100).toFixed(3);
+    const fallbackMusicGain = (hasVoice ? Math.min(resolvedMusicPct / 100, 0.25) : resolvedMusicPct / 100).toFixed(3);
+
+    if (hasVoice && musicIdx > 0 && resolvedMusicPct > 0) {
+      // Dynamic sidechain ducking at the user's chosen music level (default 15%, adjustable 0-100% including 5%/6%/10%/20%).
       filterChains.push(
         `[${voiceIdx}:a]apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS,asplit=2[vmain][vsc]`
       );
       filterChains.push(
-        `[${musicIdx}:a]volume=0.52,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mraw]`
+        `[${musicIdx}:a]volume=${musicGain},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mraw]`
       );
       filterChains.push(
         `[mraw][vsc]sidechaincompress=threshold=0.025:ratio=6:attack=35:release=420:makeup=1[mduck]`
@@ -1253,8 +1284,8 @@ class ExportService {
         filterChains.push(`[${voiceIdx}:a]volume=1.0,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[vmain]`);
         mixLabels.push('[vmain]');
       }
-      if (musicIdx > 0) {
-        filterChains.push(`[${musicIdx}:a]volume=0.65,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mmain]`);
+      if (musicIdx > 0 && resolvedMusicPct > 0) {
+        filterChains.push(`[${musicIdx}:a]volume=${musicGain},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mmain]`);
         mixLabels.push('[mmain]');
       }
     }
@@ -1263,6 +1294,18 @@ class ExportService {
       const sfxGain = hasVoice ? '0.38' : '0.72';
       filterChains.push(`[${sfxIdx}:a]volume=${sfxGain},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[sfxmain]`);
       mixLabels.push('[sfxmain]');
+    }
+
+    if (!mixLabels.length) {
+      // Every audio stem was muted (e.g. music set to 0% with no narration/SFX): output clean visual-only MP4.
+      await runFfmpegBin(this.ffmpegBin, [
+        '-nostdin', '-v', 'error', '-threads', '2',
+        '-i', visualPath,
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
+        '-an', '-movflags', '+faststart',
+        '-y', outPath,
+      ], signal);
+      return { masteredPath: outPath, bytes: fs.readFileSync(outPath), durationSec: finalDur, musicVolumePct: resolvedMusicPct };
     }
 
     const fadeOutStart = Math.max(0, finalDur - 0.3).toFixed(3);
@@ -1288,7 +1331,7 @@ class ExportService {
       const simpleArgs = ['-nostdin', '-v', 'error', '-threads', '2', '-i', visualPath];
       activeStems.forEach(s => simpleArgs.push('-i', s.path));
       const parts = activeStems.map((s, idx) => {
-        const g = s.type === 'voice' ? '1.00' : (s.type === 'music' ? (hasVoice ? '0.26' : '0.60') : (hasVoice ? '0.36' : '0.72'));
+        const g = s.type === 'voice' ? '1.00' : (s.type === 'music' ? fallbackMusicGain : (hasVoice ? '0.36' : '0.72'));
         return `[${idx + 1}:a]volume=${g},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[sa${idx}]`;
       });
       const inputs = activeStems.map((_, idx) => `[sa${idx}]`).join('');
@@ -1310,7 +1353,7 @@ class ExportService {
       await runFfmpegBin(this.ffmpegBin, simpleArgs, signal);
     }
 
-    return { masteredPath: outPath, bytes: fs.readFileSync(outPath), durationSec: finalDur };
+    return { masteredPath: outPath, bytes: fs.readFileSync(outPath), durationSec: finalDur, musicVolumePct: resolvedMusicPct };
   }
 }
 
@@ -1368,6 +1411,7 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
       }
       onProgress?.({ stage: 'planning', label: 'Planning Video Scenes', analysis, plan, sceneCount: plan.scenes.length });
 
+      const sceneWarnings = [];
       const generatedScenes = await videoService.generateScenes({
         plan,
         analysis,
@@ -1375,6 +1419,7 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         workdir,
         sceneCache,
         regenerateSceneIndex,
+        sceneWarnings,
         onProgress,
       }, signal);
       signal?.throwIfAborted();
@@ -1455,28 +1500,44 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
       }, signal);
       signal?.throwIfAborted();
 
+      const initialMusicVolume = Number.isFinite(Number(input.musicVolume))
+        ? Math.max(0, Math.min(100, Number(input.musicVolume)))
+        : (voice ? 15 : 30);
+
       const exported = await exportService.renderMasterMp4({
         visualPath: assembled.visualPath,
         visualDurationSec: assembled.visualDurationSec,
         stems,
+        musicVolumePct: initialMusicVolume,
         workdir,
         onProgress,
       }, signal);
 
+      const rawVisualBytes = assembled.visualPath && fs.existsSync(assembled.visualPath)
+        ? fs.readFileSync(assembled.visualPath)
+        : null;
+
       return {
         bytes: exported.bytes,
+        rawVisualBytes,
+        visualDurationSec: assembled.visualDurationSec || exported.durationSec,
+        musicVolume: initialMusicVolume,
         mime: 'video/mp4',
         durationSec: exported.durationSec,
         providersUsed: methods,
         audioWarnings,
+        sceneWarnings,
         analysis,
         plan,
         narrationAudioBytes: voice?.bytes || null,
         narrationMime: voice?.mime || null,
+        narrationWavBytes: stems.voiceWav && fs.existsSync(stems.voiceWav) ? fs.readFileSync(stems.voiceWav) : null,
         musicAudioBytes: music?.bytes || null,
         musicMime: music?.mime || null,
+        musicWavBytes: stems.musicWav && fs.existsSync(stems.musicWav) ? fs.readFileSync(stems.musicWav) : null,
         sfxAudioBytes: sfx && sfx.kind === 'audio' ? fs.readFileSync(sfx.rawPath) : (stems.sfxWav ? fs.readFileSync(stems.sfxWav) : null),
-        sfxMime: stems.sfxWav ? 'audio/wav' : 'audio/wav',
+        sfxMime: 'audio/wav',
+        sfxWavBytes: stems.sfxWav && fs.existsSync(stems.sfxWav) ? fs.readFileSync(stems.sfxWav) : null,
       };
     },
   };

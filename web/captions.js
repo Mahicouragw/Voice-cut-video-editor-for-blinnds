@@ -163,6 +163,65 @@
     } else throw new Error('Provider did not return timed words or segments.');
     return validate(cues,duration);
   }
+  // Emit 1 cue per spoken word using exact word timestamps when available,
+  // or proportional grapheme/character-length weights when splitting phrase segments.
+  function splitSpanByWordChars(start,end,text,maxDur) {
+    const words=cleanText(text).split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const safeEnd=Math.min(maxDur||Infinity,end);
+    const totalDur=safeEnd-start;
+    if (!Number.isFinite(totalDur)||totalDur<=0) return [];
+    if (words.length===1) return [{start,end:safeEnd,text:words[0]}];
+    const weights=words.map(w=>Math.max(1,graphemeLength(w)));
+    const weightSum=weights.reduce((a,b)=>a+b,0);
+    const out=[];
+    let cursor=start;
+    for (let i=0;i<words.length;i++) {
+      const share=(weights[i]/weightSum)*totalDur;
+      const wEnd=i===words.length-1?safeEnd:Math.min(safeEnd,cursor+Math.max(0.04,share));
+      if (wEnd>cursor) out.push({start:cursor,end:wEnd,text:words[i]});
+      cursor=wEnd;
+    }
+    return out;
+  }
+  function wordByWordFromTranscript(data,duration) {
+    if (!data||!Number.isFinite(duration)||duration<=0) throw new Error('Invalid transcript or media duration.');
+    const raw=[];
+    if (Array.isArray(data.words)&&data.words.length) {
+      const sorted=data.words
+        .map(w=>({word:cleanText(w?.word??w?.text??''),start:Number(w?.start),end:Number(w?.end)}))
+        .filter(w=>w.word&&Number.isFinite(w.start)&&Number.isFinite(w.end)&&w.start>=0&&w.start<duration)
+        .sort((a,b)=>a.start-b.start||a.end-b.end);
+      for (let i=0;i<sorted.length;i++) {
+        const cur=sorted[i];
+        const nextStart=i+1<sorted.length?sorted[i+1].start:duration;
+        const maxEnd=Math.min(duration,nextStart>cur.start?nextStart:duration);
+        const wEnd=Math.min(maxEnd,Math.max(cur.end,cur.start+0.04));
+        if (wEnd>cur.start) raw.push({start:cur.start,end:wEnd,text:cur.word});
+      }
+      return validate(raw,duration);
+    }
+    if (Array.isArray(data.segments)&&data.segments.length) {
+      for (const s of data.segments) {
+        if (Number.isFinite(s.start)&&Number.isFinite(s.end)&&s.start>=0&&s.end>s.start&&s.start<duration&&cleanText(s.text)&&!(s.no_speech_prob>0.8)) {
+          raw.push(...splitSpanByWordChars(s.start,s.end,s.text,duration));
+        }
+      }
+      return validate(raw,duration);
+    }
+    return [];
+  }
+  function wordByWordFromCues(cues,duration) {
+    const safe=Array.isArray(cues)?cues:[];
+    const maxDur=Number.isFinite(duration)&&duration>0?duration:Infinity;
+    const out=[];
+    for (const c of safe) {
+      const start=Number(c?.start),end=Number(c?.end);
+      if (!Number.isFinite(start)||!Number.isFinite(end)||end<=start||start>=maxDur) continue;
+      out.push(...splitSpanByWordChars(Math.max(0,start),Math.min(maxDur,end),c.text,maxDur));
+    }
+    return validate(out,Number.isFinite(maxDur)?maxDur:undefined);
+  }
   function active(cues,time) { return (cues || []).filter(c=>time>=c.start && time<c.end).map(c=>c.text).join('\n'); }
   function forExport(cues,ranges,speed=1,speeds=[]) {
     if (!Number.isFinite(speed) || speed<=0) throw new Error('Invalid playback speed.');
@@ -510,7 +569,7 @@
     if (!actions.length) return { cues: result, summary: '', matched: false };
     return { cues: result, summary: `Applied: ${actions.join(', ')}. (${result.length} captions total.)`, matched: true };
   }
-  const api={cleanText,graphemeLength,wrapCueText,splitSegmentToCues,inspectCues,linesFor,validate,fromTranscript,active,forExport,timecode,serialize,draw,parseTimestamp,applyEditInstruction};
+  const api={cleanText,graphemeLength,wrapCueText,splitSegmentToCues,inspectCues,linesFor,validate,fromTranscript,wordByWordFromTranscript,wordByWordFromCues,active,forExport,timecode,serialize,draw,parseTimestamp,applyEditInstruction};
   root.VoiceCutCaptions=api;
   if(typeof module!=='undefined') module.exports=api;
 })(globalThis);

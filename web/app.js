@@ -86,6 +86,7 @@
   const exportedVideoEl = $('#exportedVideo');
 
   let captionSelection = 0;
+  let lastTranscriptWords = [];
   let captionRequestBusy = false;
   let mediaEpoch = 0;
   let currentView = 'home';
@@ -411,6 +412,7 @@
       }
       cues=cues.map(c=>({...c,start:Math.max(0,c.start),end:Math.min(project.duration,c.end)})).filter(c=>c.end>c.start);
       project.captions=VoiceCutCaptions.validate(cues,project.duration);
+      lastTranscriptWords=Array.isArray(result.words)?result.words:[];
       project.captionLanguage=result.language;
       project.captionSource=source==='original'?'Original video audio':source==='voiceover'?'Voice-over track':'Audio clip: '+clipSnapshot.name;
       captionSelection=0;pushHistory();renderCaptions();
@@ -420,6 +422,8 @@
       const names={en:'English',hi:'Hindi',te:'Telugu',ta:'Tamil',kn:'Kannada',ml:'Malayalam',mr:'Marathi',bn:'Bengali',ur:'Urdu',or:'Oriya',es:'Spanish',de:'German',zh:'Chinese',ja:'Japanese',ga:'Irish',mt:'Maltese'};
       if(chosen&&detected&&detected!=='unknown'&&detected!=='und'&&chosen.slice(0,2)!==detected.slice(0,2)){
         langNote=` Warning: you chose ${names[chosen]||chosen} but the transcript was detected as ${names[detected.slice(0,2)]||result.language}. Wrong-language transcripts look like nonsense. Change Spoken language and regenerate.`;
+      } else if(!chosen&&(detected==='en'||detected==='english')){
+        langNote=' Auto-detect returned English. If the audio is Telugu or another language, select it explicitly under Spoken language and regenerate.';
       }
       const scriptFound=VoiceCutCore.captionScriptMismatch(cues,chosen);
       if(scriptFound){
@@ -546,6 +550,31 @@
   }
   function initCaptions() {
     $('#btnGenerateCaptions').addEventListener('click',()=>{$('#btnRetryCaptions').classList.add('hidden');generateCaptions();});
+    $('#btnWordByWordCaptions')?.addEventListener('click',()=>{
+      if(!project.captions.length && !lastTranscriptWords.length){
+        announce('Generate or add captions first before switching to word-by-word timing.',true);
+        return;
+      }
+      const dur=project.duration||Math.max(1,...project.captions.map(c=>Number(c.end)||0));
+      let wordCues=[];
+      let modeLabel='character-length proportional timing';
+      if(lastTranscriptWords.length && typeof VoiceCutCaptions.wordByWordFromTranscript==='function'){
+        wordCues=VoiceCutCaptions.wordByWordFromTranscript({words:lastTranscriptWords},dur);
+        modeLabel='exact spoken word timestamps';
+      }
+      if(!wordCues.length && typeof VoiceCutCaptions.wordByWordFromCues==='function'){
+        wordCues=VoiceCutCaptions.wordByWordFromCues(project.captions,dur);
+        modeLabel='character-length proportional timing';
+      }
+      if(!wordCues.length){announce('Could not create word-by-word captions from the current text.',true);return;}
+      project.captions=wordCues;
+      captionSelection=0;
+      pushHistory();
+      renderCaptions();
+      const msg=`Converted to ${wordCues.length} word-by-word captions using ${modeLabel}. Press Undo to revert.`;
+      if($('#captionStatus')) $('#captionStatus').textContent=msg;
+      announce(msg);
+    });
     $('#btnRetryCaptions').addEventListener('click',()=>{$('#btnRetryCaptions').classList.add('hidden');generateCaptions();});
     $('#btnCancelCaptions').addEventListener('click',()=>currentRequest?.abort());
     $('#btnAiEditCaptions')?.addEventListener('click',editCaptionsWithAI);
@@ -7479,6 +7508,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const videoUrl = URL.createObjectURL(videoBlob);
       const narrationUrl = narrationBlob ? URL.createObjectURL(narrationBlob) : null;
 
+      const initialStudioMusicVol = Number.isFinite(Number(statusData?.musicVolume))
+        ? Math.max(0, Math.min(100, Math.round(Number(statusData.musicVolume))))
+        : (finalAnalysis?.narrationRequested ? 15 : 30);
       studioState.completed = {
         jobId: finalJobId,
         videoBlob,
@@ -7487,12 +7519,32 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         narrationUrl,
         musicBlob,
         sfxBlob,
+        musicVolume: initialStudioMusicVol,
+        canRemixMusic: Boolean(finalJobId && (statusData?.canRemixMusic || musicBlob)),
+        sceneWarnings: Array.isArray(statusData?.sceneWarnings) ? statusData.sceneWarnings : [],
         analysis: finalAnalysis,
         scenes: finalScenes || [],
         durationSec: finalDurationSec || duration,
         prompt,
         aspectRatio,
       };
+      // Show post-generation Background Music Volume controls when music was generated
+      const mixBox = $('#studioMusicMixBox');
+      if (mixBox) {
+        const showMix = Boolean(musicBlob || finalAnalysis?.musicRequested || statusData?.canRemixMusic);
+        mixBox.classList.toggle('hidden', !showMix);
+        if ($('#studioMusicVolumeSlider')) $('#studioMusicVolumeSlider').value = String(initialStudioMusicVol);
+        if ($('#studioMusicVolumeText')) $('#studioMusicVolumeText').textContent = `${initialStudioMusicVol}%`;
+        if ($('#studioMusicMixStatus')) {
+          $('#studioMusicMixStatus').textContent = finalJobId && statusData?.canRemixMusic
+            ? `Current background music level: ${initialStudioMusicVol}%. Choose 5%, 6%, 10%, 15%, 20% or drag the slider, then press Apply Music Volume.`
+            : 'Open in Edit Video to adjust the separate music track volume on the timeline.';
+        }
+      }
+      if (Array.isArray(studioState.completed.sceneWarnings) && studioState.completed.sceneWarnings.length && $('#studioActionStatus')) {
+        const missing = studioState.completed.sceneWarnings.map(w => `Scene ${w.sceneNumber}`).join(', ');
+        $('#studioActionStatus').textContent = `Note: ${missing} could not be generated after retrying. Completed scenes were preserved; select a scene under Regenerate to retry it.`;
+      }
       studioState.lastFailedJobId = null;
 
       renderStudioStageProgress('ready', 'Completed', finalAnalysis);
@@ -7633,6 +7685,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           const mExt = (comp.musicBlob.type || '').includes('wav') ? 'wav' : 'mp3';
           const mFile = new File([comp.musicBlob], `ai-background-music.${mExt}`, { type: comp.musicBlob.type || 'audio/mpeg' });
           await addAudioFile(mFile, 'music', 0);
+          const musicPct = Number.isFinite(Number(comp.musicVolume)) ? Math.max(0, Math.min(100, Number(comp.musicVolume))) : 15;
+          const mClip = [...project.clips].reverse().find(c => c.type === 'music');
+          if (mClip) {
+            mClip.volume = musicPct / 100;
+            renderTimeline();
+          }
         }
         if (comp.sfxBlob) {
           const sExt = (comp.sfxBlob.type || '').includes('wav') ? 'wav' : 'mp3';
@@ -8270,6 +8328,73 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (!wrap) return;
       if (document.fullscreenElement) document.exitFullscreen?.();
       else wrap.requestFullscreen?.().catch(()=>{});
+    });
+
+    // Post-generation Studio Background Music Volume adjustment (5%, 6%, 10%, 15%, 20%, slider)
+    const setStudioMusicUi = (pct) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+      if ($('#studioMusicVolumeSlider')) $('#studioMusicVolumeSlider').value = String(clamped);
+      if ($('#studioMusicVolumeText')) $('#studioMusicVolumeText').textContent = `${clamped}%`;
+    };
+    document.querySelectorAll('.btn-studio-music-pct').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pct = Number(btn.dataset.pct);
+        setStudioMusicUi(pct);
+        announce(`Background music level set to ${pct} percent. Press Apply Music Volume to update the video.`);
+      });
+    });
+    $('#studioMusicVolumeSlider')?.addEventListener('input', (e) => {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
+      if ($('#studioMusicVolumeText')) $('#studioMusicVolumeText').textContent = `${pct}%`;
+    });
+    $('#btnStudioApplyMusicVol')?.addEventListener('click', async () => {
+      const comp = studioState.completed;
+      if (!comp) { announce('Generate a video first.', true); return; }
+      const targetPct = Math.max(0, Math.min(100, Math.round(Number($('#studioMusicVolumeSlider')?.value ?? 15))));
+      const statusEl = $('#studioMusicMixStatus');
+      if (!comp.jobId) {
+        comp.musicVolume = targetPct;
+        const msg = `Music volume saved as ${targetPct}% for Edit Video (server re-mix unavailable for this preview).`;
+        if (statusEl) statusEl.textContent = msg;
+        announce(msg);
+        return;
+      }
+      const btn = $('#btnStudioApplyMusicVol');
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = `Applying ${targetPct}% background music volume…`;
+      try {
+        const backend = backendConfig();
+        if (!backend) throw new Error('SERVICE_UNAVAILABLE');
+        const headers = { 'Content-Type': 'application/json', 'X-Upload-Consent': 'yes' };
+        if (backend.key) headers.Authorization = 'Bearer ' + backend.key;
+        const res = await fetch(new URL(`/api/studio/jobs/${encodeURIComponent(comp.jobId)}/remix`, backend.url), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ musicVolume: targetPct }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `Re-mix failed (${res.status}).`);
+        }
+        const remixedBlob = await res.blob();
+        if (!remixedBlob || remixedBlob.size < 100) throw new Error('Re-mixed video was empty.');
+        if (comp.videoUrl) URL.revokeObjectURL(comp.videoUrl);
+        comp.videoBlob = remixedBlob;
+        comp.videoUrl = URL.createObjectURL(remixedBlob);
+        comp.musicVolume = targetPct;
+        const vidEl = $('#studioPreviewVideo');
+        if (vidEl) { vidEl.src = comp.videoUrl; vidEl.load(); }
+        const msg = `Background music updated to ${targetPct}% without regenerating the video.`;
+        if (statusEl) statusEl.textContent = msg;
+        announce(msg);
+      } catch (err) {
+        comp.musicVolume = targetPct;
+        const msg = `Could not re-mix on server (${err.message}). Your ${targetPct}% choice is saved when you press Edit Video.`;
+        if (statusEl) statusEl.textContent = msg;
+        announce(msg, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
 
     // Studio Result Actions: Download, Edit, Save to Library, Regenerate (with confirmation!)
