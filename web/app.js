@@ -7272,6 +7272,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       let finalScenes = localPreviewPlan.scenes;
       let finalDurationSec = duration;
       let finalJobId = 'local_' + Date.now();
+      let finalMusicVolume = null;
+      let finalCanRemixMusic = false;
+      let finalSceneWarnings = [];
       let usedLegacyPipeline = false;
 
       let created = null;
@@ -7343,6 +7346,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         finalAnalysis = statusData.analysis || finalAnalysis;
         finalScenes = statusData.scenes || finalScenes;
         finalDurationSec = statusData.durationSec || duration;
+        finalMusicVolume = Number.isFinite(Number(statusData.musicVolume)) ? Math.max(0, Math.min(100, Math.round(Number(statusData.musicVolume)))) : null;
+        finalCanRemixMusic = Boolean(statusData.canRemixMusic);
+        finalSceneWarnings = Array.isArray(statusData.sceneWarnings) ? statusData.sceneWarnings : [];
 
         renderStudioStageProgress('exporting', 'Preparing Download', finalAnalysis);
         videoBlob = await fetchStudioAuthorizedBlob(`/api/studio/jobs/${encodeURIComponent(jobId)}/video`, abortCtrl.signal);
@@ -8352,7 +8358,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (!comp) { announce('Generate a video first.', true); return; }
       const targetPct = Math.max(0, Math.min(100, Math.round(Number($('#studioMusicVolumeSlider')?.value ?? 15))));
       const statusEl = $('#studioMusicMixStatus');
-      if (!comp.jobId) {
+      if (!comp.jobId || String(comp.jobId).startsWith('local_')) {
         comp.musicVolume = targetPct;
         const msg = `Music volume saved as ${targetPct}% for Edit Video (server re-mix unavailable for this preview).`;
         if (statusEl) statusEl.textContent = msg;
