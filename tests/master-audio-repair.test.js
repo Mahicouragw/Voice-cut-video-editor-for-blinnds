@@ -430,3 +430,215 @@ test('Vocal-First Hall ducking, Dialogue Isolator v2 (250ms door slam + intervie
   assert.match(serverSource, /cleanEnvKey\(/);
   assert.match(serverSource, /llmConfigured:Boolean\(providers\.configured\.captionEdit\),llmProviders/);
 });
+
+test('Grand Hall Vocal full chain (Compressor -> De-Esser -> Pre-Delay -> Large Hall Reverb) & Dialogue Enhancer anti-stutter fix', async () => {
+  const c = reverb.GRAND_HALL_VOCAL_CHAIN;
+  assert.equal(c.enabled, true);
+  assert.equal(c.compressorEnabled, true);
+  assert.equal(c.deEsserEnabled, true);
+  assert.ok(c.preDelayMs >= 35 && c.preDelayMs <= 45, `Pre-delay should be 35-45ms, got ${c.preDelayMs}`);
+  assert.ok(c.wet >= 20 && c.wet <= 30, `Wet mix should be 20-30%, got ${c.wet}`);
+  assert.ok(c.dry >= 70 && c.dry <= 80, `Dry mix should be 70-80%, got ${c.dry}`);
+  assert.ok(c.decay >= 4.5 && c.spaceSize === 100 && c.lowCutHz >= 150);
+  assert.ok(c.deEsserFreqHz >= 6000 && c.deEsserFreqHz <= 8000);
+
+  // 1. Compressor reduces dynamic gap between loud and soft vocal phrases.
+  const dyn = new Float32Array(Math.round(1.0 * SR));
+  for (let i = 0; i < Math.round(0.4 * SR); i++) dyn[i] = 0.08 * Math.sin((2 * Math.PI * 300 * i) / SR);
+  for (let i = Math.round(0.45 * SR); i < Math.round(0.95 * SR); i++) dyn[i] = 0.80 * Math.sin((2 * Math.PI * 300 * i) / SR);
+  const compOut = reverb.applyStereo([dyn, dyn], SR, { ...c, enabled: false, deEsserEnabled: false });
+  const softIn = rms(dyn, Math.round(0.1 * SR), Math.round(0.35 * SR));
+  const loudIn = rms(dyn, Math.round(0.55 * SR), Math.round(0.9 * SR));
+  const softOut = rms(compOut.channels[0], Math.round(0.1 * SR), Math.round(0.35 * SR));
+  const loudOut = rms(compOut.channels[0], Math.round(0.55 * SR), Math.round(0.9 * SR));
+  assert.ok(loudOut / softOut < (loudIn / softIn) * 0.6,
+    `Compressor must narrow dynamic ratio (in=${(loudIn / softIn).toFixed(2)}, out=${(loudOut / softOut).toFixed(2)})`);
+
+  // 2. De-Esser reduces harsh 7 kHz "S" sibilance while leaving 500 Hz vowel warmth bright & intact!
+  const sib = new Float32Array(Math.round(0.4 * SR));
+  const vowel = new Float32Array(Math.round(0.4 * SR));
+  for (let i = 0; i < sib.length; i++) {
+    sib[i] = 0.4 * Math.sin((2 * Math.PI * 7000 * i) / SR);
+    vowel[i] = 0.4 * Math.sin((2 * Math.PI * 500 * i) / SR);
+  }
+  const sibOut = reverb.applyStereo([sib, sib], SR, { ...c, enabled: false, compressorEnabled: false, deEsserAmount: 75 });
+  const vowOut = reverb.applyStereo([vowel, vowel], SR, { ...c, enabled: false, compressorEnabled: false, deEsserAmount: 75 });
+  const sibRatio = rms(sibOut.channels[0], Math.round(0.1 * SR), Math.round(0.35 * SR)) / rms(sib, Math.round(0.1 * SR), Math.round(0.35 * SR));
+  const vowRatio = rms(vowOut.channels[0], Math.round(0.1 * SR), Math.round(0.35 * SR)) / rms(vowel, Math.round(0.1 * SR), Math.round(0.35 * SR));
+  assert.ok(sibRatio < 0.72, `De-Esser must attenuate 7 kHz sibilance, got ratio ${sibRatio.toFixed(3)}`);
+  assert.ok(vowRatio > 0.95, `De-Esser must NOT dull 500 Hz vowel, got ratio ${vowRatio.toFixed(3)}`);
+
+  // 3. Large Hall IR genuinely exceeds small-room IR in late tail energy & duration.
+  const largeIr = reverb.generateImpulseResponse(c, SR);
+  const smallIr = reverb.generateImpulseResponse({ ...c, spaceSize: 20, decay: 1.0 }, SR);
+  assert.ok(largeIr.length > smallIr.length * 4, 'Large Hall IR must have far longer concert-hall tail than small room');
+  const lateHall = rms(largeIr.left, Math.round(0.6 * SR), Math.round(1.6 * SR));
+  assert.ok(lateHall > 0.0004, `Expected lush late concert-hall tail energy (0.6-1.6s), got ${lateHall}`);
+
+  // 4. Offline export runs Compressor-only/De-Esser-only via prepareProject when reverb is off.
+  const voFile = makeMockFile('vox-comp.wav', 'audio/wav', 5000);
+  const prepared = await offlineProjectAudio.prepareProject(
+    {
+      videoFile: null,
+      duration: 1,
+      trimStart: 0,
+      trimEnd: 1,
+      segments: [{ start: 0, end: 1 }],
+      playbackSpeed: 1,
+      speedRanges: [],
+      freezes: [],
+      extendVideo: false,
+      exportNormalize: false,
+      ducking: { enabled: false },
+      originalAudio: { volume: 100, muted: true, noiseReduction: 'off' },
+      clips: [{
+        id: 'vo_comp', type: 'voiceover', file: voFile, volume: 100, startTime: 0, duration: 1,
+        reverb: { ...c, enabled: false },
+      }],
+    },
+    {
+      sampleRate: SR,
+      hasOriginalAudio: false,
+      sourceTimelineAlignmentVerified: true,
+      streamMix: true,
+      reverb,
+      core,
+      mixer: offlineAudio,
+      decode: async () => makeBuffer([dyn, new Float32Array(dyn)]),
+    }
+  );
+  const exported = offlineAudio.renderBlock(prepared.plan, 0, SR);
+  const expSoft = rms(exported.left, Math.round(0.1 * SR), Math.round(0.35 * SR));
+  const expLoud = rms(exported.left, Math.round(0.55 * SR), Math.round(0.9 * SR));
+  assert.ok(expLoud / expSoft < (loudIn / softIn) * 0.65, 'Offline export must apply Compressor even when reverb tail is off');
+
+  // 5. Dialogue enhancer anti-stutter & full chain UI guards.
+  const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const dlgSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'dialogue-cleanup.js'), 'utf8');
+  assert.match(htmlSource, /id="vocalCompEnabled"/);
+  assert.match(htmlSource, /id="vocalCompThreshold"/);
+  assert.match(htmlSource, /id="vocalCompRatio"/);
+  assert.match(htmlSource, /id="vocalDeEsserEnabled"/);
+  assert.match(htmlSource, /id="vocalDeEsserFreq"/);
+  assert.match(htmlSource, /id="vocalDeEsserAmount"/);
+  assert.match(appSource, /function disposeAudioNodeForClip\(/);
+  assert.match(appSource, /GRAND_HALL_VOCAL_CHAIN/);
+  assert.doesNotMatch(appSource, /else if \(!forExport \|\| node\.lastExportGain === undefined/);
+  assert.match(dlgSource, /const HOLD_FRAMES = 12;/);
+});
+
+test('offline export supports enhanced original WAV clip, merge panel keeps errors visible, and SFX flush on backgrounding', async () => {
+  // 1. Offline export supports original.enhanced === true with a valid cleaned WAV clip (zero live-recording fallback!)
+  const cleanedPcm = new Float32Array(SR);
+  for (let i = 0; i < SR; i++) cleanedPcm[i] = 0.25 * Math.sin((2 * Math.PI * 440 * i) / SR);
+  const cleanedFile = makeMockFile('dialogue-cleaned.wav', 'audio/wav', 96000);
+  const sfxPcm = new Float32Array(Math.round(0.2 * SR));
+  for (let i = 0; i < sfxPcm.length; i++) sfxPcm[i] = 0.2 * Math.sin((2 * Math.PI * 880 * i) / SR);
+  const sfxFile = makeMockFile('whoosh.ogg', 'audio/ogg', 8000);
+
+  const decodedRoles = [];
+  const prepared = await offlineProjectAudio.prepareProject(
+    {
+      videoFile: makeMockFile('raw.mp4', 'video/mp4', 12000),
+      duration: 1,
+      trimStart: 0,
+      trimEnd: 1,
+      segments: [{ start: 0, end: 1 }],
+      playbackSpeed: 1,
+      speedRanges: [],
+      freezes: [],
+      extendVideo: false,
+      exportNormalize: false,
+      ducking: { enabled: false },
+      originalAudio: {
+        volume: 80, muted: false, fadeIn: 0, fadeOut: 0, noiseReduction: 'off',
+        enhanced: true, enhancedUsesOriginalVolume: true, enhancedUsesOriginalFades: true, enhancedMuted: false,
+      },
+      clips: [
+        { id: 'enhanced_orig_1', type: 'voiceover', isEnhancedOriginal: true, file: cleanedFile, volume: 100, startTime: 0, duration: 1, noiseReduction: 'off' },
+        { id: 'sfx_1', type: 'sfx', file: sfxFile, volume: 100, startTime: 0.3, duration: 0.2, noiseReduction: 'off' },
+      ],
+    },
+    {
+      sampleRate: SR,
+      hasOriginalAudio: true,
+      sourceTimelineAlignmentVerified: true,
+      streamMix: true,
+      reverb,
+      core,
+      mixer: offlineAudio,
+      decode: async (f, _sr, ctx) => {
+        decodedRoles.push([f.name, ctx.role]);
+        return f.name === 'dialogue-cleaned.wav'
+          ? makeBuffer([cleanedPcm, new Float32Array(cleanedPcm)])
+          : makeBuffer([sfxPcm, new Float32Array(sfxPcm)]);
+      },
+    }
+  );
+  assert.deepEqual(decodedRoles, [['dialogue-cleaned.wav', 'overlay'], ['whoosh.ogg', 'overlay']]);
+  const out = offlineAudio.renderBlock(prepared.plan, 0, SR);
+  assert.ok(rms(out.left, 0, Math.round(0.2 * SR)) > 0.12, 'Cleaned original WAV must render offline at expected gain');
+  assert.ok(rms(out.left, Math.round(0.32 * SR), Math.round(0.48 * SR)) > 0.12, 'SFX overlay must render alongside enhanced original');
+
+  // Legacy enhanced project without enhancedUsesOriginalVolume preserves clip.volume
+  const legacyPrep = await offlineProjectAudio.prepareProject(
+    {
+      videoFile: makeMockFile('raw.mp4', 'video/mp4', 12000),
+      duration: 1,
+      trimStart: 0,
+      trimEnd: 1,
+      segments: [{ start: 0, end: 1 }],
+      playbackSpeed: 1,
+      speedRanges: [],
+      freezes: [],
+      extendVideo: false,
+      exportNormalize: false,
+      ducking: { enabled: false },
+      originalAudio: { volume: 100, muted: false, noiseReduction: 'off', enhanced: true },
+      clips: [
+        { id: 'enhanced_orig_legacy', type: 'voiceover', isEnhancedOriginal: true, file: cleanedFile, volume: 25, startTime: 0, duration: 1, noiseReduction: 'off' },
+      ],
+    },
+    {
+      sampleRate: SR,
+      hasOriginalAudio: true,
+      sourceTimelineAlignmentVerified: true,
+      reverb,
+      core,
+      mixer: offlineAudio,
+      decode: async () => makeBuffer([cleanedPcm, new Float32Array(cleanedPcm)]),
+    }
+  );
+  const legOut = offlineAudio.renderBlock(legacyPrep.plan, 0, SR);
+  const legRms = rms(legOut.left, Math.round(0.1 * SR), Math.round(0.5 * SR));
+  const fullRms = rms(out.left, Math.round(0.05 * SR), Math.round(0.25 * SR));
+  assert.ok(legRms < fullRms * 0.45, `Legacy 25% clip gain must be quieter than 80% (${legRms.toFixed(4)} vs ${fullRms.toFixed(4)})`);
+
+  // Enhanced original without backing WAV clip still refuses offline mix honestly
+  await assert.rejects(
+    offlineProjectAudio.prepareProject(
+      {
+        videoFile: makeMockFile('raw.mp4', 'video/mp4', 12000),
+        duration: 1, trimStart: 0, trimEnd: 1, segments: [{ start: 0, end: 1 }],
+        originalAudio: { volume: 100, muted: false, noiseReduction: 'off', enhanced: true },
+        clips: [],
+      },
+      { sampleRate: SR, hasOriginalAudio: true, sourceTimelineAlignmentVerified: true, core, mixer: offlineAudio, decode: async () => makeBuffer([cleanedPcm]) }
+    ),
+    { name: 'UnsupportedProject' }
+  );
+
+  // 2. Editor merge, error visibility, SFX immediate save & background flush, and overlay OfflineAudioContext fallback guards
+  const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(htmlSource, /id="fileAppendVideo"[^>]*multiple/);
+  assert.match(htmlSource, /id="editorMergeStatus"/);
+  assert.match(appSource, /if \(!mergeFailed\) \{/);
+  assert.match(appSource, /function flushSaveNow\(force = false, opts\)/);
+  assert.match(appSource, /addEventListener\('visibilitychange', \(\) => \{ if \(document\.hidden && !isExporting\) flushSaveNow\(false, \{ quietStatus: true \}\); \}\)/);
+  assert.match(appSource, /addEventListener\('pagehide',[\s\S]{0,80}flushSaveNow\(false, \{ quietStatus: true \}\)/);
+  assert.match(appSource, /flushSaveNow\(true, \{ quietStatus: true \}\);/);
+  assert.match(appSource, /decCtx\.decodeAudioData/);
+  assert.match(appSource, /does not use internet/);
+});

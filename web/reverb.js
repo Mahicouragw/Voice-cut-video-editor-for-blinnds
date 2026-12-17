@@ -1,21 +1,23 @@
-/* VoiceCut Studio — Grand Hall Vocal Reverb (preview/export parity, v1.2.0).
- * True Vocal-Front Hall Engine:
- *   1. Stage 1 — Lead Voice FIRST & IN FRONT (dry vocal center, untouched).
- *   2. Stage 2 — Discrete Slap/Hall Delay BEHIND dry voice (band-limited 180Hz-3.8kHz
- *      so repeats sit behind dry consonants without cluttering speech).
- *   3. Stage 3 — Pre-Delayed Blooming Hall Tail BEHIND voice & delay (28ms cosine
- *      onset swell, Abbey Road 2.8kHz presence dip, warm 4.8kHz rolloff, wide M/S).
- *   4. Dynamic Vocal Ducking (sidechain envelope driven by dry voice) keeps the
- *      speaking voice razor-sharp in front during active syllables, then blooms the
- *      full Grand Hall tail right back up in gaps and phrase endings.
- *   5. Zero ScriptProcessorNode, bounded IR cache, and debounced buffer rebuilds so
- *      Android WebView + TalkBack NEVER glitch, stutter, or restart audio.
- * Strictly opt-in per vocal track (original video audio, recorded voice-over,
- * imported voice-over). Never automatically applied to music or SFX.
+/* VoiceCut Studio — Grand Hall Vocal Chain & Large Hall Reverb (v1.3.0).
+ * Complete preview/export parity vocal chain in exact studio signal order:
+ *   1. Compressor: smooths loud and soft singing/speaking dynamics (soft-knee + makeup gain).
+ *   2. De-Esser: dynamic split-band reduction at 6 kHz-8 kHz removes harsh "S" sibilance
+ *      only when sibilance spikes — never dulls normal vowels.
+ *   3. Pre-Delay + Band-Limited Delay: separates crisp dry lead vocal upfront from echoes.
+ *   4. Large Hall Reverb: wide concert-hall early reflections, smooth 50 ms bloom attack,
+ *      long 4.8 s decay, 160 Hz tail low-cut (zero muddy bass), 2.8 kHz presence dip,
+ *      warm 4.8 kHz air rolloff, wide M/S stereo space, and sidechain vocal ducking.
+ *   5. Transparent soft-knee limiter (< 0.99).
+ *
+ * Strictly zero ScriptProcessorNode, bounded LRU IR cache, and debounced buffer rebuilds
+ * so Android WebView + TalkBack stay silky smooth with zero stopping/restarting stutter.
+ * Strictly opt-in per vocal track (original video audio, recorded/imported voice-over).
+ * Never automatically applied to music or SFX.
  */
 (function (root) {
   'use strict';
 
+  // Legacy preset constants preserved verbatim for backward compatibility.
   const GRAND_HALL_PRESET = Object.freeze({
     enabled: true,
     decay: 4.2,       // seconds (RT60)
@@ -25,16 +27,51 @@
     wet: 19,          // percent (18-20%)
     dry: 81,          // percent (80-82%)
     ducking: 60,      // percent dynamic vocal ducking of wet tail (0-100%)
-    spaceSize: 100,   // percent (scales reflection spacing & diffusion)
-    stereoWidth: 99,  // percent (M/S decorrelation, 98-100%)
+    spaceSize: 100,   // percent (large hall geometry)
+    stereoWidth: 99,  // percent (M/S decorrelation)
     lowCutHz: 130,    // Hz high-pass on wet tail to prevent muddy vocals
+    compressorEnabled: false,
+    compThresholdDb: -18,
+    compRatio: 3.5,
+    compAttackMs: 12,
+    compReleaseMs: 160,
+    compMakeupDb: 2.5,
+    deEsserEnabled: false,
+    deEsserFreqHz: 6800,
+    deEsserAmount: 48,
+  });
+
+  // Full "Grand Hall Vocal" preset combining all 4 studio stages:
+  // Compressor + De-Esser (6.8 kHz) + 40 ms Pre-Delay + Large Hall Reverb (4.8 s, 100% size,
+  // 25% wet / 75% dry, 160 Hz tail low-cut, 100% stereo width, gentle 55% vocal-front ducking).
+  const GRAND_HALL_VOCAL_CHAIN = Object.freeze({
+    enabled: true,
+    decay: 4.8,
+    preDelayMs: 40,
+    delayMs: 42,
+    delayMix: 0,
+    wet: 25,
+    dry: 75,
+    ducking: 55,
+    spaceSize: 100,
+    stereoWidth: 100,
+    lowCutHz: 160,
+    compressorEnabled: true,
+    compThresholdDb: -18,
+    compRatio: 3.5,
+    compAttackMs: 12,
+    compReleaseMs: 160,
+    compMakeupDb: 2.5,
+    deEsserEnabled: true,
+    deEsserFreqHz: 6800,
+    deEsserAmount: 48,
   });
 
   // Vocal-First Grand Hall: dry voice stays 100% upfront, discrete 65ms delay sits behind,
   // and lush pre-delayed Hall blooms smoothly right behind every spoken word & pause.
   const VOCAL_FRONT_HALL_PRESET = Object.freeze({
     enabled: true,
-    decay: 4.6,
+    decay: 4.8,
     preDelayMs: 55,
     delayMs: 65,
     delayMix: 24,
@@ -43,7 +80,16 @@
     ducking: 72,
     spaceSize: 100,
     stereoWidth: 100,
-    lowCutHz: 155,
+    lowCutHz: 160,
+    compressorEnabled: true,
+    compThresholdDb: -18,
+    compRatio: 3.2,
+    compAttackMs: 12,
+    compReleaseMs: 160,
+    compMakeupDb: 2.0,
+    deEsserEnabled: true,
+    deEsserFreqHz: 6800,
+    deEsserAmount: 45,
   });
 
   const HALL_REVERB_98_PRESET = Object.freeze({
@@ -57,7 +103,16 @@
     ducking: 70,
     spaceSize: 100,
     stereoWidth: 100,
-    lowCutHz: 145,
+    lowCutHz: 150,
+    compressorEnabled: true,
+    compThresholdDb: -18,
+    compRatio: 3.2,
+    compAttackMs: 12,
+    compReleaseMs: 160,
+    compMakeupDb: 1.5,
+    deEsserEnabled: true,
+    deEsserFreqHz: 6800,
+    deEsserAmount: 45,
   });
 
   const HALL_REVERB_100_PRESET = Object.freeze({
@@ -71,7 +126,16 @@
     ducking: 75,
     spaceSize: 100,
     stereoWidth: 100,
-    lowCutHz: 150,
+    lowCutHz: 155,
+    compressorEnabled: true,
+    compThresholdDb: -18,
+    compRatio: 3.2,
+    compAttackMs: 12,
+    compReleaseMs: 160,
+    compMakeupDb: 1.5,
+    deEsserEnabled: true,
+    deEsserFreqHz: 6800,
+    deEsserAmount: 45,
   });
 
   const DEFAULT_SETTINGS = Object.freeze({
@@ -86,6 +150,15 @@
     spaceSize: GRAND_HALL_PRESET.spaceSize,
     stereoWidth: GRAND_HALL_PRESET.stereoWidth,
     lowCutHz: GRAND_HALL_PRESET.lowCutHz,
+    compressorEnabled: false,
+    compThresholdDb: GRAND_HALL_VOCAL_CHAIN.compThresholdDb,
+    compRatio: GRAND_HALL_VOCAL_CHAIN.compRatio,
+    compAttackMs: GRAND_HALL_VOCAL_CHAIN.compAttackMs,
+    compReleaseMs: GRAND_HALL_VOCAL_CHAIN.compReleaseMs,
+    compMakeupDb: GRAND_HALL_VOCAL_CHAIN.compMakeupDb,
+    deEsserEnabled: false,
+    deEsserFreqHz: GRAND_HALL_VOCAL_CHAIN.deEsserFreqHz,
+    deEsserAmount: GRAND_HALL_VOCAL_CHAIN.deEsserAmount,
   });
 
   function clamp(v, lo, hi, fallback) {
@@ -94,12 +167,20 @@
     return Math.min(hi, Math.max(lo, n));
   }
 
+  function dbToLin(db) {
+    return Math.pow(10, db / 20);
+  }
+
   function softLimitSample(x) {
     const ax = Math.abs(x);
     if (ax <= 0.85) return x;
     const sign = x < 0 ? -1 : 1;
-    // Smooth knee above 0.85 asymptotically capped below 0.99 without crushing quiet tails.
     return sign * (0.85 + 0.14 * Math.tanh((ax - 0.85) / 0.14));
+  }
+
+  function isActive(raw) {
+    if (!raw) return false;
+    return raw.enabled === true || raw.compressorEnabled === true || raw.deEsserEnabled === true;
   }
 
   function normalizeSettings(raw) {
@@ -116,6 +197,15 @@
       spaceSize: Math.round(clamp(s.spaceSize, 10, 100, DEFAULT_SETTINGS.spaceSize)),
       stereoWidth: Math.round(clamp(s.stereoWidth, 0, 100, DEFAULT_SETTINGS.stereoWidth)),
       lowCutHz: Math.round(clamp(s.lowCutHz, 20, 600, DEFAULT_SETTINGS.lowCutHz)),
+      compressorEnabled: s.compressorEnabled === true,
+      compThresholdDb: Math.round(clamp(s.compThresholdDb, -40, 0, DEFAULT_SETTINGS.compThresholdDb) * 10) / 10,
+      compRatio: Math.round(clamp(s.compRatio, 1, 12, DEFAULT_SETTINGS.compRatio) * 10) / 10,
+      compAttackMs: Math.round(clamp(s.compAttackMs, 1, 80, DEFAULT_SETTINGS.compAttackMs)),
+      compReleaseMs: Math.round(clamp(s.compReleaseMs, 40, 600, DEFAULT_SETTINGS.compReleaseMs)),
+      compMakeupDb: Math.round(clamp(s.compMakeupDb, 0, 12, DEFAULT_SETTINGS.compMakeupDb) * 10) / 10,
+      deEsserEnabled: s.deEsserEnabled === true,
+      deEsserFreqHz: Math.round(clamp(s.deEsserFreqHz, 4500, 10000, DEFAULT_SETTINGS.deEsserFreqHz)),
+      deEsserAmount: Math.round(clamp(s.deEsserAmount, 0, 100, DEFAULT_SETTINGS.deEsserAmount)),
     };
   }
 
@@ -187,7 +277,6 @@
     const cacheKey = `${sr}|${settingsKey(p)}`;
     const cached = IR_CACHE.get(cacheKey);
     if (cached) {
-      // Refresh LRU position.
       IR_CACHE.delete(cacheKey);
       IR_CACHE.set(cacheKey, cached);
       return cached;
@@ -199,31 +288,33 @@
     const left = new Float32Array(length);
     const right = new Float32Array(length);
 
-    const sizeScale = p.spaceSize / 100; // 0.10 .. 1.00 genuinely scales reflections
+    const sizeScale = p.spaceSize / 100; // 0.10 (small room) .. 1.00 (large concert hall)
     const randL = mulberry32(0x5643484C); // "VCHL"
     const randR = mulberry32(0x56434852); // "VCHR"
 
-    // Early reflections gently pushed back behind the dry voice consonant onset.
-    const earlyBaseMs = [18.7, 29.3, 41.9, 53.3, 67.7, 83.9, 101.3, 127.1, 149.3, 179.7];
-    const earlyGains = [0.42, 0.48, 0.50, 0.46, 0.40, 0.34, 0.28, 0.24, 0.20, 0.16];
+    // Large Concert Hall early reflections: wider spaced wall/balcony bounces (26ms..332ms at 100% size)
+    // so the space genuinely feels HUGE — never a tight boxy small room!
+    const earlyBaseMs = [26.3, 43.1, 64.7, 89.3, 118.1, 151.7, 189.3, 231.1, 278.9, 331.7];
+    const earlyGains = [0.34, 0.42, 0.48, 0.46, 0.42, 0.36, 0.31, 0.26, 0.21, 0.17];
     for (let k = 0; k < earlyBaseMs.length; k++) {
-      const delayMsL = earlyBaseMs[k] * (0.35 + 0.65 * sizeScale);
-      const delayMsR = (earlyBaseMs[k] + 3.7 + (k % 3) * 2.1) * (0.35 + 0.65 * sizeScale);
+      const delayMsL = earlyBaseMs[k] * (0.28 + 0.72 * sizeScale);
+      const delayMsR = (earlyBaseMs[k] + 4.3 + (k % 3) * 2.7) * (0.28 + 0.72 * sizeScale);
       const idxL = preDelaySamples + Math.round((delayMsL / 1000) * sr);
       const idxR = preDelaySamples + Math.round((delayMsR / 1000) * sr);
       const signL = k % 2 === 0 ? 1 : -1;
       const signR = k % 2 === 0 ? -1 : 1;
-      if (idxL < length) left[idxL] += signL * earlyGains[k] * 0.36;
-      if (idxR < length) right[idxR] += signR * earlyGains[k] * 0.36;
+      if (idxL < length) left[idxL] += signL * earlyGains[k] * 0.34;
+      if (idxR < length) right[idxR] += signR * earlyGains[k] * 0.34;
     }
 
-    // Diffuse RT60 tail: smooth 28 ms raised-cosine bloom ramp so hall enters
-    // BEHIND the crisp dry vocal rather than slamming in on the consonant.
-    const attackSamples = Math.max(1, Math.round(0.028 * sr));
+    // Diffuse RT60 concert-hall tail: smooth 50 ms raised-cosine bloom ramp (scaled by spaceSize)
+    // builds spaciously behind the dry vocal instead of slapping like a small room.
+    const attackSec = 0.018 + 0.032 * sizeScale;
+    const attackSamples = Math.max(1, Math.round(attackSec * sr));
     const decayConst = 6.907755 / tailSeconds;
     const density = 0.45 + 0.55 * sizeScale;
     let lpL = 0, lpR = 0;
-    const damp = 0.55 + 0.26 * sizeScale;
+    const damp = 0.56 + 0.26 * sizeScale;
     for (let i = preDelaySamples; i < length; i++) {
       const n = i - preDelaySamples;
       const t = n / sr;
@@ -238,9 +329,9 @@
     }
 
     // Abbey Road vocal-hall shaping:
-    // 1) Low-cut removes muddy vocal rumble.
-    // 2) Gentle -4.5 dB presence dip at 2.8 kHz leaves dry speech clarity IN FRONT.
-    // 3) Smooth 4.8 kHz air rolloff places the hall naturally BEHIND the speaker.
+    // 1) Low-cut (default 160 Hz in Grand Hall Vocal) prevents boomy bass buildup.
+    // 2) Gentle -4.5 dB presence dip at 2.8 kHz leaves dry lead vocal clarity IN FRONT.
+    // 3) Smooth 4.8 kHz air rolloff places the huge hall warmly BEHIND the singer/speaker.
     const hpC = makeBiquadCoeffs('highpass', p.lowCutHz, Math.SQRT1_2, 0, sr);
     const dipC = makeBiquadCoeffs('peaking', 2800, 1.0, -4.5, sr);
     const lpC = makeBiquadCoeffs('lowpass', 4800, Math.SQRT1_2, 0, sr);
@@ -251,7 +342,7 @@
     applyBiquadInPlace(left, lpC);
     applyBiquadInPlace(right, lpC);
 
-    // Stereo Width via Mid/Side blending (0 = mono, 100 = full decorrelated hall).
+    // Stereo Width via Mid/Side blending (0 = mono, 100 = full decorrelated concert hall).
     const width = p.stereoWidth / 100;
     for (let i = 0; i < length; i++) {
       const mid = (left[i] + right[i]) * 0.5;
@@ -260,8 +351,8 @@
       right[i] = mid - side;
     }
 
-    // Normalize IR by total L2 energy (independent of decay length!) so wet=100% matches
-    // acoustic dry loudness (~0 dB) without ever brickwalling the limiter or burying dry speech.
+    // Normalize IR by total L2 energy (independent of decay length!) so wet=25%/dry=75%
+    // stays upfront and lush without brickwalling the limiter or sounding muddy.
     let energy = 0;
     for (let i = 0; i < length; i++) energy += left[i] * left[i] + right[i] * right[i];
     const l2PerCh = Math.sqrt(energy / 2);
@@ -332,7 +423,6 @@
     };
   }
 
-  // Partitioned overlap-add stereo FFT convolution (memory-safe on mobile).
   function convolveChannel(input, ir, blockSize = 4096, outLen = input.length) {
     const fftSize = blockSize * 2;
     const fft = makeFFT(fftSize);
@@ -394,31 +484,118 @@
     return output;
   }
 
-  // Convert normalized dry RMS level + ducking amount (0..1) into wet tail multiplier.
+  // Stage 1 (offline): Smooth soft-knee vocal compressor matching Web Audio DynamicsCompressorNode.
+  function applyCompressorStereo(inL, inR, sr, p) {
+    const len = inL.length;
+    const outL = new Float32Array(len);
+    const outR = new Float32Array(len);
+    const threshDb = p.compThresholdDb;
+    const ratio = Math.max(1, p.compRatio);
+    const kneeDb = 10;
+    const halfKnee = kneeDb * 0.5;
+    const attack = 1 - Math.exp(-1 / ((p.compAttackMs / 1000) * sr));
+    const release = 1 - Math.exp(-1 / ((p.compReleaseMs / 1000) * sr));
+    const makeup = dbToLin(p.compMakeupDb);
+    let env = 0;
+    for (let i = 0; i < len; i++) {
+      const det = Math.max(Math.abs(inL[i]), Math.abs(inR[i]));
+      env += (det - env) * (det > env ? attack : release);
+      const inDb = env > 1e-6 ? 20 * Math.log10(env) : -120;
+      let over = 0;
+      if (inDb >= threshDb + halfKnee) {
+        over = inDb - threshDb;
+      } else if (inDb > threshDb - halfKnee) {
+        const d = inDb - (threshDb - halfKnee);
+        over = (d * d) / (2 * kneeDb);
+      }
+      const gainDb = over > 0 ? -over * (1 - 1 / ratio) : 0;
+      const g = dbToLin(gainDb) * makeup;
+      outL[i] = inL[i] * g;
+      outR[i] = inR[i] * g;
+    }
+    return [outL, outR];
+  }
+
+  // Stage 2 (offline): Dynamic split-band De-Esser (reduces ONLY 6-8 kHz sibilance spikes;
+  // normal vowels stay bright and open, never dull!).
+  function applyDeEsserStereo(inL, inR, sr, p) {
+    const len = inL.length;
+    const amt = p.deEsserAmount / 100;
+    if (amt <= 0.001) return [new Float32Array(inL), new Float32Array(inR)];
+    const freq = p.deEsserFreqHz;
+    const sibHpL = makeBiquadSampleFilter('highpass', Math.max(4000, freq * 0.78), Math.SQRT1_2, 0, sr);
+    const sibHpR = makeBiquadSampleFilter('highpass', Math.max(4000, freq * 0.78), Math.SQRT1_2, 0, sr);
+    const sibLpL = makeBiquadSampleFilter('lowpass', Math.min(sr * 0.44, freq * 1.45), Math.SQRT1_2, 0, sr);
+    const sibLpR = makeBiquadSampleFilter('lowpass', Math.min(sr * 0.44, freq * 1.45), Math.SQRT1_2, 0, sr);
+    // Split band subtraction: out = full - sibilanceBand * reduction (zero phase distortion on vowels!).
+    const atk = 1 - Math.exp(-1 / (0.002 * sr));
+    const rel = 1 - Math.exp(-1 / (0.045 * sr));
+    let sibEnvSq = 0, fullEnvSq = 0, redEnv = 0;
+    const maxRed = Math.min(0.82, amt * 0.78); // up to ~-15 dB at 100% ONLY during harsh "S"
+    const outL = new Float32Array(len);
+    const outR = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      const l = inL[i], r = inR[i];
+      const sL = sibLpL(sibHpL(l));
+      const sR = sibLpR(sibHpR(r));
+      const sibSq = 0.5 * (sL * sL + sR * sR);
+      const fullSq = 0.5 * (l * l + r * r);
+      sibEnvSq += (sibSq - sibEnvSq) * (sibSq > sibEnvSq ? atk : rel);
+      fullEnvSq += (fullSq - fullEnvSq) * (fullSq > fullEnvSq ? atk : rel);
+      const sibRms = Math.sqrt(sibEnvSq);
+      const fullRms = Math.sqrt(fullEnvSq);
+      // Trigger only when high sibilance band exceeds 28% of overall vocal level AND is audible (> -45 dBFS).
+      const ratio = fullRms > 0.005 ? sibRms / fullRms : 0;
+      const targetRed = ratio > 0.28 ? Math.min(maxRed, ((ratio - 0.28) / 0.45) * maxRed) : 0;
+      redEnv += (targetRed - redEnv) * (targetRed > redEnv ? atk : rel);
+      outL[i] = l - sL * redEnv;
+      outR[i] = r - sR * redEnv;
+    }
+    return [outL, outR];
+  }
+
   function duckGainForLevel(rmsLevel, duckAmt) {
     if (duckAmt <= 0.001) return 1;
-    // Engage smoothly once speech sits above -34 dBFS (~0.02), reaching full duck around -12 dBFS (~0.25).
     const speechActivity = Math.min(1, Math.max(0, (rmsLevel - 0.018) / 0.14));
-    const maxAtten = duckAmt * 0.78; // up to ~-13 dB while speaker talks, 1.0 in pauses
+    const maxAtten = duckAmt * 0.78;
     return Math.max(0.20, 1 - speechActivity * maxAtten);
   }
 
-  // Apply stereo Grand Hall reverb + band-limited delay + sidechain vocal ducking.
-  // Returns { channels: [left, right], length }.
+  // Apply complete vocal chain: Compressor -> De-Esser -> Delay + Pre-Delayed Large Hall Reverb -> Soft Limiter.
   function applyStereo(channels, sampleRate, rawParams, options = {}) {
     const p = normalizeSettings(rawParams);
     if (!channels || !channels.length) throw new Error('Audio channels are required.');
-    const inL = channels[0];
-    const inR = channels.length > 1 ? channels[1] : channels[0];
-    if (!p.enabled) {
-      return { channels: [new Float32Array(inL), new Float32Array(inR)], length: inL.length };
+    let procL = new Float32Array(channels[0]);
+    let procR = new Float32Array(channels.length > 1 ? channels[1] : channels[0]);
+    if (!isActive(p)) {
+      return { channels: [procL, procR], length: procL.length };
     }
     const sr = Math.max(8000, Math.round(Number(sampleRate) || 48000));
+
+    // Stage 1: Vocal Compressor (even singing/speaking dynamics)
+    if (p.compressorEnabled) {
+      [procL, procR] = applyCompressorStereo(procL, procR, sr, p);
+    }
+    // Stage 2: Dynamic De-Esser (gentle 6-8 kHz sibilance taming)
+    if (p.deEsserEnabled && p.deEsserAmount > 0) {
+      [procL, procR] = applyDeEsserStereo(procL, procR, sr, p);
+    }
+
+    // If only Compressor/De-Esser are enabled (reverb off), soft-limit and return cleanly.
+    if (!p.enabled) {
+      for (let i = 0; i < procL.length; i++) {
+        procL[i] = softLimitSample(procL[i]);
+        procR[i] = softLimitSample(procR[i]);
+      }
+      return { channels: [procL, procR], length: procL.length };
+    }
+
+    // Stage 3 & 4: Pre-Delayed Large Hall Reverb + Band-Limited Delay + Sidechain Ducking
     const ir = generateImpulseResponse(p, sr);
-    const mono = new Float32Array(inL.length);
-    for (let i = 0; i < inL.length; i++) mono[i] = 0.5 * (inL[i] + inR[i]);
+    const mono = new Float32Array(procL.length);
+    for (let i = 0; i < procL.length; i++) mono[i] = 0.5 * (procL[i] + procR[i]);
     const extraTail = options.includeTail === true ? Math.min(ir.length, Math.round(p.decay * sr)) : 0;
-    const outLen = inL.length + extraTail;
+    const outLen = procL.length + extraTail;
     const blockSize = Math.max(1024, Math.min(4096, 1 << Math.ceil(Math.log2(Math.max(1024, Math.min(4096, ir.length))))));
     const wetL = convolveChannel(mono, ir.left, blockSize, outLen);
     const wetR = convolveChannel(mono, ir.right, blockSize, outLen);
@@ -437,7 +614,6 @@
     const dLpR = dBufR ? makeBiquadSampleFilter('lowpass', 3800, Math.SQRT1_2, 0, sr) : null;
     let dIdx = 0;
 
-    // Sidechain vocal ducking envelope (fast 10 ms attack, smooth 180 ms release).
     const envAttack = 1 - Math.exp(-1 / (0.010 * sr));
     const envRelease = 1 - Math.exp(-1 / (0.180 * sr));
     let vocalEnvSq = 0;
@@ -446,8 +622,8 @@
     const outL = new Float32Array(outLen);
     const outR = new Float32Array(outLen);
     for (let i = 0; i < outLen; i++) {
-      const inLS = i < inL.length ? inL[i] : 0;
-      const inRS = i < inR.length ? inR[i] : 0;
+      const inLS = i < procL.length ? procL[i] : 0;
+      const inRS = i < procR.length ? procR[i] : 0;
       const monoDry = 0.5 * (inLS + inRS);
       const sq = monoDry * monoDry;
       vocalEnvSq += (sq - vocalEnvSq) * (sq > vocalEnvSq ? envAttack : envRelease);
@@ -463,7 +639,6 @@
         dIdx++;
         if (dIdx >= delaySamples) dIdx = 0;
       }
-      // Reverb tail ducks cleanly behind active dry voice; delay ducks gently at half depth.
       const delayDuck = 1 - (1 - duckSmoothed) * 0.45;
       outL[i] = softLimitSample(inLS * dryGain + wetL[i] * wetGain * duckSmoothed + delayedL * delayGain * delayDuck);
       outR[i] = softLimitSample(inRS * dryGain + wetR[i] * wetGain * duckSmoothed + delayedR * delayGain * delayDuck);
@@ -488,20 +663,42 @@
     return curve;
   }
 
-  // Build reusable wet/dry Convolver + Band-Limited Delay + Sidechain Ducking Web Audio node.
-  // Zero ScriptProcessorNode, debounced IR swap, and paused-safe analyser loop so Android TalkBack never stutters.
+  // Real-time Web Audio graph:
+  //   input -> Compressor -> MakeupGain -> Dynamic De-Esser (peaking 6-8 kHz)
+  //         -> [Dry | Delay (180-3.8k) | Pre-Delayed Large Hall Convolver + Ducking] -> Soft Limiter -> output
+  // Zero ScriptProcessorNode, debounced IR swap, paused-safe 60 ms analyser loop.
   function createWebAudioNode(audioContext, rawParams) {
     const p = normalizeSettings(rawParams);
     const input = audioContext.createGain();
     const output = audioContext.createGain();
+
+    // Stage 1: Native zero-overhead Compressor + Makeup Gain (smoothly bypassed via threshold=0, ratio=1, makeup=1).
+    const compressor = audioContext.createDynamicsCompressor();
+    compressor.knee.value = 10;
+    const compMakeup = audioContext.createGain();
+
+    // Stage 2: Native dynamic peaking De-Esser (6-8 kHz, Q=2.6, gain stays 0 dB on normal vowels!).
+    const deEsserFilter = audioContext.createBiquadFilter();
+    deEsserFilter.type = 'peaking';
+    deEsserFilter.frequency.value = p.deEsserFreqHz;
+    deEsserFilter.Q.value = 2.6;
+    deEsserFilter.gain.value = 0;
+
+    // Lightweight read-only analyser drives BOTH dynamic De-Esser AND Reverb Vocal Ducking (only while playing!).
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.45;
+    const timeBuf = new Float32Array(analyser.fftSize);
+    const freqBuf = new Float32Array(analyser.frequencyBinCount);
+
+    // Stage 3 & 4: Dry + Band-Limited Delay + Large Hall Convolver + Sidechain Ducking
     const dryGain = audioContext.createGain();
     const wetGain = audioContext.createGain();
     const wetDuckGain = audioContext.createGain();
     wetDuckGain.gain.value = 1;
     const convolver = audioContext.createConvolver();
-    convolver.normalize = false; // Normalization is handled identically in generateImpulseResponse.
+    convolver.normalize = false;
 
-    // Band-limited delay path keeps slap repeats cleanly behind dry voice consonants.
     const delayNode = audioContext.createDelay(0.6);
     const delayHP = audioContext.createBiquadFilter();
     delayHP.type = 'highpass'; delayHP.frequency.value = 180; delayHP.Q.value = Math.SQRT1_2;
@@ -513,12 +710,6 @@
     const delayDuckGain = audioContext.createGain();
     delayDuckGain.gain.value = 1;
 
-    // Lightweight dry-voice envelope analyser (polled at 60 ms ONLY while playing!).
-    const analyser = audioContext.createAnalyser();
-    analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.5;
-    const timeBuf = new Float32Array(analyser.fftSize);
-
     const limiter = audioContext.createWaveShaper();
     limiter.curve = makeSoftClipCurve(2048);
     limiter.oversample = 'none';
@@ -526,34 +717,56 @@
     let cachedKey = '';
     let currentParams = p;
     let irTimer = null;
-    let duckTimer = null;
+    let modTimer = null;
     let isPlaying = false;
     let disposed = false;
 
-    function syncDuckTimer() {
-      const want = !disposed && isPlaying && currentParams.enabled && currentParams.ducking > 0;
-      if (want && !duckTimer) {
-        duckTimer = setInterval(() => {
-          if (disposed || !isPlaying || !currentParams.enabled || currentParams.ducking <= 0) return;
+    function syncModTimer() {
+      const wantDuck = currentParams.enabled && currentParams.ducking > 0;
+      const wantDeEss = currentParams.deEsserEnabled && currentParams.deEsserAmount > 0;
+      const want = !disposed && isPlaying && (wantDuck || wantDeEss);
+      if (want && !modTimer) {
+        modTimer = setInterval(() => {
+          if (disposed || !isPlaying) return;
           try {
-            analyser.getFloatTimeDomainData(timeBuf);
-            let sum = 0;
-            for (let i = 0; i < timeBuf.length; i += 2) sum += timeBuf[i] * timeBuf[i];
-            const rmsVal = Math.sqrt(sum / (timeBuf.length / 2));
-            const target = duckGainForLevel(rmsVal, currentParams.ducking / 100);
             const now = audioContext.currentTime;
-            const tc = target < wetDuckGain.gain.value ? 0.020 : 0.160;
-            wetDuckGain.gain.setTargetAtTime(target, now, tc);
-            delayDuckGain.gain.setTargetAtTime(1 - (1 - target) * 0.45, now, tc);
+            if (currentParams.enabled && currentParams.ducking > 0) {
+              analyser.getFloatTimeDomainData(timeBuf);
+              let sum = 0;
+              for (let i = 0; i < timeBuf.length; i += 2) sum += timeBuf[i] * timeBuf[i];
+              const rmsVal = Math.sqrt(sum / (timeBuf.length / 2));
+              const target = duckGainForLevel(rmsVal, currentParams.ducking / 100);
+              const tc = target < wetDuckGain.gain.value ? 0.020 : 0.160;
+              wetDuckGain.gain.setTargetAtTime(target, now, tc);
+              delayDuckGain.gain.setTargetAtTime(1 - (1 - target) * 0.45, now, tc);
+            }
+            if (currentParams.deEsserEnabled && currentParams.deEsserAmount > 0) {
+              analyser.getFloatFrequencyData(freqBuf);
+              const binHz = audioContext.sampleRate / analyser.fftSize;
+              const loMid = Math.max(1, Math.floor(300 / binHz));
+              const hiMid = Math.min(freqBuf.length - 1, Math.ceil(3500 / binHz));
+              const loSib = Math.max(1, Math.floor((currentParams.deEsserFreqHz - 1400) / binHz));
+              const hiSib = Math.min(freqBuf.length - 1, Math.ceil((currentParams.deEsserFreqHz + 1800) / binHz));
+              let midLin = 0, sibLin = 0;
+              for (let b = loMid; b <= hiMid; b++) midLin += Math.pow(10, freqBuf[b] / 20);
+              for (let b = loSib; b <= hiSib; b++) sibLin += Math.pow(10, freqBuf[b] / 20);
+              const midAvg = midLin / Math.max(1, hiMid - loMid + 1);
+              const sibAvg = sibLin / Math.max(1, hiSib - loSib + 1);
+              const sibRatio = midAvg > 1e-4 ? sibAvg / midAvg : 0;
+              const maxCutDb = (currentParams.deEsserAmount / 100) * 10.0;
+              const cutDb = sibRatio > 0.38 ? -Math.min(maxCutDb, ((sibRatio - 0.38) / 0.55) * maxCutDb) : 0;
+              deEsserFilter.gain.setTargetAtTime(cutDb, now, cutDb < deEsserFilter.gain.value ? 0.015 : 0.06);
+            }
           } catch (e) {}
         }, 60);
-      } else if (!want && duckTimer) {
-        clearInterval(duckTimer);
-        duckTimer = null;
+      } else if (!want && modTimer) {
+        clearInterval(modTimer);
+        modTimer = null;
         try {
           const now = audioContext.currentTime;
           wetDuckGain.gain.setTargetAtTime(1, now, 0.04);
           delayDuckGain.gain.setTargetAtTime(1, now, 0.04);
+          deEsserFilter.gain.setTargetAtTime(0, now, 0.04);
         } catch (e) {}
       }
     }
@@ -570,12 +783,33 @@
       const np = normalizeSettings(nextParams);
       currentParams = np;
       const now = audioContext.currentTime;
+
+      // Update Stage 1 Compressor (transparently bypassed when off — zero reconnect glitches).
+      if (np.compressorEnabled) {
+        compressor.threshold.setTargetAtTime(np.compThresholdDb, now, 0.02);
+        compressor.ratio.setTargetAtTime(np.compRatio, now, 0.02);
+        compressor.attack.setTargetAtTime(np.compAttackMs / 1000, now, 0.02);
+        compressor.release.setTargetAtTime(np.compReleaseMs / 1000, now, 0.02);
+        compMakeup.gain.setTargetAtTime(dbToLin(np.compMakeupDb), now, 0.02);
+      } else {
+        compressor.threshold.setTargetAtTime(0, now, 0.02);
+        compressor.ratio.setTargetAtTime(1, now, 0.02);
+        compMakeup.gain.setTargetAtTime(1, now, 0.02);
+      }
+
+      // Update Stage 2 De-Esser center frequency (resets dip to 0 dB when off).
+      deEsserFilter.frequency.setTargetAtTime(np.deEsserFreqHz, now, 0.02);
+      if (!np.deEsserEnabled || np.deEsserAmount <= 0) {
+        deEsserFilter.gain.setTargetAtTime(0, now, 0.02);
+      }
+
+      // Update Stage 3 & 4 Pre-Delay + Delay + Large Hall Reverb
       if (!np.enabled) {
         clearTimeout(irTimer); irTimer = null;
         dryGain.gain.setTargetAtTime(1, now, 0.015);
         wetGain.gain.setTargetAtTime(0, now, 0.015);
         delayGain.gain.setTargetAtTime(0, now, 0.015);
-        syncDuckTimer();
+        syncModTimer();
         return np;
       }
       const key = settingsKey(np);
@@ -584,7 +818,6 @@
           clearTimeout(irTimer); irTimer = null;
           commitIR(np);
         } else {
-          // Debounce heavy IR buffer rebuilds while user drags sliders (prevents Android/TalkBack freeze).
           clearTimeout(irTimer);
           irTimer = setTimeout(() => { irTimer = null; commitIR(currentParams); }, 180);
         }
@@ -593,27 +826,30 @@
       wetGain.gain.setTargetAtTime(np.wet / 100, now, 0.02);
       delayNode.delayTime.setTargetAtTime(Math.max(0.001, np.delayMs / 1000), now, 0.02);
       delayGain.gain.setTargetAtTime(np.delayMix / 100, now, 0.02);
-      syncDuckTimer();
+      syncModTimer();
       return np;
     }
 
     function setPlaying(playing) {
       isPlaying = Boolean(playing);
-      syncDuckTimer();
+      syncModTimer();
     }
 
-    // Dry voice direct to limiter (center, front, untouched).
-    input.connect(dryGain);
+    // Wire exact studio chain order: input -> Compressor -> Makeup -> De-Esser -> [Dry | Delay | Hall] -> Limiter -> output
+    input.connect(compressor);
+    compressor.connect(compMakeup);
+    compMakeup.connect(deEsserFilter);
+    deEsserFilter.connect(analyser);
+
+    deEsserFilter.connect(dryGain);
     dryGain.connect(limiter);
-    // Dry voice envelope tap (read-only, zero audio alteration).
-    input.connect(analyser);
-    // Hall reverb tail path (convolver -> ducking -> wet gain -> limiter).
-    input.connect(convolver);
+
+    deEsserFilter.connect(convolver);
     convolver.connect(wetDuckGain);
     wetDuckGain.connect(wetGain);
     wetGain.connect(limiter);
-    // Band-limited delay path (delay -> hp -> lp -> feedback/ducking -> delayGain -> limiter).
-    input.connect(delayNode);
+
+    deEsserFilter.connect(delayNode);
     delayNode.connect(delayHP);
     delayHP.connect(delayLP);
     delayLP.connect(delayFeedback);
@@ -633,8 +869,8 @@
       dispose() {
         disposed = true;
         clearTimeout(irTimer); irTimer = null;
-        if (duckTimer) { clearInterval(duckTimer); duckTimer = null; }
-        for (const n of [input, dryGain, analyser, convolver, wetDuckGain, wetGain, delayNode, delayHP, delayLP, delayFeedback, delayDuckGain, delayGain, limiter, output]) {
+        if (modTimer) { clearInterval(modTimer); modTimer = null; }
+        for (const n of [input, compressor, compMakeup, deEsserFilter, analyser, dryGain, convolver, wetDuckGain, wetGain, delayNode, delayHP, delayLP, delayFeedback, delayDuckGain, delayGain, limiter, output]) {
           try { n.disconnect(); } catch (e) {}
         }
       },
@@ -643,10 +879,12 @@
 
   const api = {
     GRAND_HALL_PRESET,
+    GRAND_HALL_VOCAL_CHAIN,
     VOCAL_FRONT_HALL_PRESET,
     HALL_REVERB_98_PRESET,
     HALL_REVERB_100_PRESET,
     DEFAULT_SETTINGS,
+    isActive,
     softLimitSample,
     normalizeSettings,
     settingsKey,
@@ -654,7 +892,7 @@
     applyStereo,
     createWebAudioBuffer,
     createWebAudioNode,
-    version: '1.2.0',
+    version: '1.3.0',
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutReverb = api;

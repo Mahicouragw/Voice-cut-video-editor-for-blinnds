@@ -308,9 +308,9 @@
     const hpCh = inCh.map((arr) => highPass(arr, 100, sr));
     if (cancelled()) throw new Error('Cancelled');
 
-    // Deep natural background floor: -36 dB (0.016) at aggressive isolation up to -24 dB (0.061) at max preserve.
+    // Deep natural background floor: -34 dB (0.020) at aggressive isolation up to -23 dB (0.070) at max preserve.
     const preserve = s.foregroundPreservation / 100; // 0.10 .. 1.00
-    const minFloor = 0.012 + preserve * 0.048;         // 0.017 .. 0.060
+    const minFloor = 0.015 + preserve * 0.055;         // 0.020 .. 0.070
 
     prog(18, 'Suppressing door slams, knocks, and claps…');
     const transientEvents = suppressTransientsInPlace(
@@ -375,10 +375,20 @@
       const clarityBoost = Math.min(1.25, Math.max(0.65, spRms / (spRms + hiRms * 0.45 + 1e-7)));
 
       frameEnergy[k] = spRms;
-      frameSpeechScore[k] = spRms * (0.45 + 0.85 * tonality) * clarityBoost;
+      frameSpeechScore[k] = spRms * (0.68 + 0.50 * tonality) * clarityBoost;
     }
 
-    const sortedScore = Array.from(frameSpeechScore).sort((a, b) => a - b);
+    // 3-frame max temporal smoothing (±10.7 ms) protects unvoiced consonants (t/k/p/s/f)
+    // right next to vowels so words never chop or distort mid-syllable.
+    const smoothedScore = new Float32Array(totalFrames);
+    for (let k = 0; k < totalFrames; k++) {
+      let mx = frameSpeechScore[k];
+      if (k > 0) mx = Math.max(mx, frameSpeechScore[k - 1] * 0.92);
+      if (k + 1 < totalFrames) mx = Math.max(mx, frameSpeechScore[k + 1] * 0.92);
+      smoothedScore[k] = mx;
+    }
+
+    const sortedScore = Array.from(smoothedScore).sort((a, b) => a - b);
     const bgScore = sortedScore[Math.floor(sortedScore.length * 0.25)] || 0;
     const fgRefScore = sortedScore[Math.floor(sortedScore.length * 0.90)] || 0;
     const bgVoiceAmt = (s.backgroundVoiceReduction / 100) * effectiveStrength;
@@ -419,9 +429,9 @@
     const binGain = new Float32Array(bins).fill(1);
     const smoothed = new Float32Array(bins);
     const holdCounter = new Int16Array(bins);
-    const HOLD_FRAMES = 4;   // ~43 ms hangover protects crisp word endings without letting background interviews leak
-    const ATTACK = 0.88;     // instant syllable onset
-    const RELEASE = 0.14;    // smooth tail decay
+    const HOLD_FRAMES = 12;  // ~128 ms hangover stops consonant closures & word gaps from chopping!
+    const ATTACK = 0.65;     // smooth 15 ms onset prevents hard transient clicking/distortion
+    const RELEASE = 0.085;   // silky natural tail decay
     let frameGain = 1;
     let frameHold = 0;
     let lastProg = 25;
@@ -429,7 +439,7 @@
     for (let k = 0; k < totalFrames; k++) {
       if ((k & 63) === 0 && cancelled()) throw new Error('Cancelled');
       const start = k * hop;
-      const score = frameSpeechScore[k];
+      const score = smoothedScore[k];
       let targetFrameGain = 1;
       if (fgRefScore > 1e-5 && bgVoiceAmt > 0.001) {
         if (score >= fgThreshold) {
@@ -439,14 +449,14 @@
           frameHold--;
           targetFrameGain = 1;
         } else {
-          // Soft-knee expander pushes distant/background interviews deeply toward minFloor.
+          // Smooth power-1.5 expander pushes distant/background interviews down WITHOUT harsh chatter.
           const rel = Math.max(0, Math.min(1, (score - bgScore) / Math.max(1e-6, fgThreshold - bgScore)));
-          const knee = rel * rel * rel; // steep cubic drop below foreground threshold
+          const knee = rel * Math.sqrt(rel);
           const floorGain = Math.max(minFloor, 1 - bgVoiceAmt * 1.15);
-          targetFrameGain = floorGain + (1 - floorGain) * knee * 0.65;
+          targetFrameGain = floorGain + (1 - floorGain) * knee * 0.55;
         }
       }
-      frameGain += (targetFrameGain - frameGain) * (targetFrameGain > frameGain ? 0.86 : 0.22);
+      frameGain += (targetFrameGain - frameGain) * (targetFrameGain > frameGain ? 0.65 : 0.09);
 
       for (let i = 0; i < N; i++) {
         const p = start + i;
@@ -563,7 +573,7 @@
     normalizeSettings,
     detectTransients,
     processBuffer,
-    version: '2.0.0',
+    version: '2.1.0',
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutDialogueCleanup = api;
