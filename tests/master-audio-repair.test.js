@@ -642,3 +642,30 @@ test('offline export supports enhanced original WAV clip, merge panel keeps erro
   assert.match(appSource, /decCtx\.decodeAudioData/);
   assert.match(appSource, /does not use internet/);
 });
+
+test('export TalkBack stops fluctuating/double-reading and server AI 60/day limit is raised cleanly', () => {
+  const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const cssSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'styles.css'), 'utf8');
+  const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server', 'server.js'), 'utf8');
+  const renderYaml = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
+
+  // 1. Export status & progress bar must stay quiet for TalkBack (no assertive interrupts / progress fluctuation)
+  assert.match(htmlSource, /id="exportStatus" role="status" aria-live="off"/);
+  assert.match(htmlSource, /id="exportProgressBar" role="progressbar" aria-live="off"/);
+  assert.match(cssSource, /\.export-progress-bar \{[^}]*transition:\s*none;/);
+  assert.equal((appSource.match(/const percent = Math\.max\(lastPercent, Math\.min\(99,/g) || []).length, 2, 'Both export pumps must keep progress strictly monotonic');
+
+  // 2. Cloud AI error mapping must not disguise IP_QUOTA / HOURLY_LIMIT as Groq/OpenAI quota
+  assert.match(appSource, /if \(code === 'IP_QUOTA'\)/);
+  assert.match(appSource, /if \(code === 'HOURLY_LIMIT'\)/);
+
+  // 3. Server raised defaults away from tight 12/hr & 60/day CGNAT quotas and reports reset minutes clearly
+  assert.match(serverSource, /MAX_AI_PER_IP_PER_HOUR\|\|60/);
+  assert.match(serverSource, /MAX_AI_PER_IP_PER_DAY\|\|300/);
+  assert.match(serverSource, /MAX_AI_REQUESTS_PER_HOUR\|\|200/);
+  assert.match(serverSource, /Daily AI limit reached/);
+  assert.match(serverSource, /Hourly AI limit reached/);
+  assert.match(renderYaml, /MAX_AI_REQUESTS_PER_HOUR[\s\S]{0,30}'200'/);
+  assert.match(renderYaml, /MAX_AI_PER_IP_PER_DAY[\s\S]{0,30}'300'/);
+});

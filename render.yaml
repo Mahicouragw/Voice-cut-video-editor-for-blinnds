@@ -34,4 +34,8 @@ services:
       - key: REPLICATE_API_TOKEN
         sync: false
       - key: MAX_AI_REQUESTS_PER_HOUR
-        value: '20'
+        value: '200'
+      - key: MAX_AI_PER_IP_PER_HOUR
+        value: '60'
+      - key: MAX_AI_PER_IP_PER_DAY
+        value: '300'

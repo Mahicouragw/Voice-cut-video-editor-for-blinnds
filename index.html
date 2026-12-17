@@ -1760,11 +1760,11 @@
       </div>
       <div id="exportProgressContainer" class="export-progress-wrap hidden" aria-hidden="true">
         <div class="export-progress">
-          <div class="export-progress-bar" id="exportProgressBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Export progress"></div>
+          <div class="export-progress-bar" id="exportProgressBar" role="progressbar" aria-live="off" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Export progress"></div>
         </div>
         <span id="exportProgressText" aria-live="off" style="display:block; font-size:14px; line-height:1.4; color:var(--text2);">Export progress: 0 percent.</span>
       </div>
-      <div id="exportStatus" role="status" aria-live="assertive" class="mt-16"></div>
+      <div id="exportStatus" role="status" aria-live="off" class="mt-16"></div>
       <div class="flex gap-8 wrap mt-16">
         <button id="btnDoExport" class="primary" aria-label="Export video, button">Export Video</button>
         <button id="btnCancelExport" aria-label="Cancel export, button">Cancel</button>
