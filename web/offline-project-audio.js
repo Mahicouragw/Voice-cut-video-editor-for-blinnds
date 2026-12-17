@@ -45,11 +45,18 @@
     const reverbEngine = options.reverb || root.VoiceCutReverb || null;
     const isChainActive = (r) => Boolean(r && (r.enabled === true || r.compressorEnabled === true || r.deEsserEnabled === true));
     const original = project.originalAudio || {};
-    if (original.enhanced || (original.noiseReduction && original.noiseReduction !== 'off')) unsupported('Original audio processing needs offline effects.');
+    if (original.noiseReduction && original.noiseReduction !== 'off') unsupported('Original audio noise reduction needs offline effects.');
+    const enhancedClips = project.clips.filter(c => c && c.isEnhancedOriginal);
+    const enhancedOriginalClip = original.enhanced === true ? enhancedClips.find(c => c.file && (!c.noiseReduction || c.noiseReduction === 'off')) : null;
+    if (original.enhanced === true && (!enhancedOriginalClip || enhancedClips.length > 1)) unsupported('Original audio processing needs offline effects.');
     if (isChainActive(original.reverb) && !reverbEngine) unsupported('Grand Hall Vocal chain engine is unavailable for offline export.');
     for (const clip of project.clips) {
       if (!clip) unsupported('Invalid audio clip.');
-      if (clip.isEnhancedOriginal || (clip.noiseReduction && clip.noiseReduction !== 'off')) unsupported('Audio clip processing needs offline effects.');
+      if (clip.isEnhancedOriginal) {
+        if (!enhancedOriginalClip || clip !== enhancedOriginalClip) unsupported('Audio clip processing needs offline effects.');
+        continue;
+      }
+      if (clip.noiseReduction && clip.noiseReduction !== 'off') unsupported('Audio clip processing needs offline effects.');
       if (clip.type === 'voiceover' && isChainActive(clip.reverb) && !reverbEngine) unsupported('Grand Hall Vocal chain engine is unavailable for offline export.');
     }
     const ranges = core.ranges(project);
@@ -125,11 +132,27 @@
       return {channels,length:buf.length};
     }
     const tracks=[], trackGroups=[];
-    if (options.hasOriginalAudio && !original.muted) {
-      const audio=await read(project.videoFile,'Original audio',project.duration,'original');
-      const origChannels = isChainActive(original.reverb)
-        ? reverbEngine.applyStereo(audio.channels, rate, original.reverb).channels
+    const effectiveOriginalMuted = enhancedOriginalClip
+      ? (original.enhancedMuted === true || enhancedOriginalClip.muted === true)
+      : (original.muted === true);
+    if ((options.hasOriginalAudio || enhancedOriginalClip) && !effectiveOriginalMuted) {
+      const sourceFile = enhancedOriginalClip ? enhancedOriginalClip.file : project.videoFile;
+      const sourceRole = enhancedOriginalClip ? 'overlay' : 'original';
+      const sourceLabel = enhancedOriginalClip ? 'Processed original audio' : 'Original audio';
+      const audio=await read(sourceFile, sourceLabel, enhancedOriginalClip ? (enhancedOriginalClip.duration || project.duration) : project.duration, sourceRole);
+      const origReverb = isChainActive(original.reverb) ? original.reverb : (enhancedOriginalClip && isChainActive(enhancedOriginalClip.reverb) ? enhancedOriginalClip.reverb : null);
+      const origChannels = origReverb
+        ? reverbEngine.applyStereo(audio.channels, rate, origReverb).channels
         : audio.channels;
+      const origGainVal = enhancedOriginalClip && original.enhancedUsesOriginalVolume !== true
+        ? Math.min(1, Math.max(0, finite(enhancedOriginalClip.volume, 100) / 100))
+        : Math.min(1, Math.max(0, finite(original.volume, 100) / 100));
+      const origFadeIn = enhancedOriginalClip && original.enhancedUsesOriginalFades !== true
+        ? finite(enhancedOriginalClip.fadeIn)
+        : finite(original.fadeIn);
+      const origFadeOut = enhancedOriginalClip && original.enhancedUsesOriginalFades !== true
+        ? finite(enhancedOriginalClip.fadeOut)
+        : finite(original.fadeOut);
       let cursor=0;
       const originalIndexes=[];
       for(const w of windows) {
@@ -139,7 +162,7 @@
         if (count>0) {
           originalIndexes.push(trackCount++);
           const track={channels:origChannels,sampleRate:rate,start:cursor/rate,trimStart:from/rate,trimEnd:(audio.length-to)/rate,
-            gain:Math.min(1,Math.max(0,finite(original.volume,100)/100)),fadeIn:finite(original.fadeIn),fadeOut:finite(original.fadeOut),fadeOffset:cursor/rate,fadeLength:videoDuration,
+            gain:origGainVal,fadeIn:origFadeIn,fadeOut:origFadeOut,fadeOffset:cursor/rate,fadeLength:videoDuration,
             silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)};
           if (streamMix) accumulateTrack(mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:[track]}));
           else tracks.push(track);
@@ -150,6 +173,7 @@
     }
     for (const clip of project.clips) {
       checkCancelled(options.isCancelled);
+      if (clip.isEnhancedOriginal) continue;
       if (clip.muted) continue;
       const audio=await read(clip.file,'Audio clip',clip.duration,'overlay');
       const start=Math.round(Number(clip.startTime)*rate), cutStart=Math.round(finite(clip.trimStart)*rate);

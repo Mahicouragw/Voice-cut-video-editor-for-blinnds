@@ -808,8 +808,9 @@
         <button id="btnRotate" aria-label="Rotation settings, button">Rotate…</button>
         <button id="btnFreezeFrame" aria-label="Freeze frame settings, button">Freeze Frame…</button>
         <button id="btnExtendVideo" class="primary" aria-label="Extend Video with AI, button. Generate another video clip continuing from this clip and merge them seamlessly">✨ Extend / Generate Next Clip</button>
-        <button id="btnAppendVideoFile" aria-label="Merge Another Video Clip, button. Pick another MP4 clip to join seamlessly at the end of this video">🔗 Merge Another Clip</button>
+        <button id="btnAppendVideoFile" aria-label="Merge or join videos, button. Pick one or more MP4 or MOV clips to join at the end of this open video inside the editor">🔗 Merge / Join Videos</button>
         <button id="btnExtractVideoAudio" aria-label="Video to Audio, button. Save the audio from this video as a WAV file">🔊 Save Audio (WAV)</button>
+        <p id="editorMergeStatus" role="status" aria-live="polite" style="grid-column:1/-1; font-size:14px; margin:4px 0;"></p>
       </div>
       <div id="extendVideoBox" class="card hidden mt-16" role="region" aria-labelledby="extendVideoHeading">
         <h3 id="extendVideoHeading" tabindex="-1">Extend Video — Generate &amp; Merge Next Clip</h3>
@@ -1933,7 +1934,7 @@
   <input type="file" id="fileVideo" accept="video/*,.mp4,.mov,.webm,.mkv" class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileVideoReconnect" accept="video/*,.mp4,.mov,.webm,.mkv" class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileMergeVideos" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple class="sr-only" tabindex="-1" aria-hidden="true">
-  <input type="file" id="fileAppendVideo" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" class="sr-only" tabindex="-1" aria-hidden="true">
+  <input type="file" id="fileAppendVideo" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileAudio" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileReplaceAudio" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileVoiceover" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg" class="sr-only" tabindex="-1" aria-hidden="true">

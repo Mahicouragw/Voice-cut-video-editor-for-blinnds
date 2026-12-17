@@ -2523,6 +2523,7 @@
     $('#btnStartMerge').disabled = true;
     $('#mergeProgress').style.display = 'block';
     let lastPct = -1;
+    let mergeFailed = false;
     try {
       const gapSeconds = mergeGapSeconds();
       const res = await window.VoiceCutMerge.mergeMp4Files(mergeFiles, {
@@ -2545,12 +2546,20 @@
       }
     } catch (e) {
       if (e && e.cancelled) announce('Merge cancelled.', true);
-      else announce(e && e.message ? e.message : 'Merging failed.', true);
+      else {
+        mergeFailed = true;
+        const msg = (e && e.message ? e.message : 'Merging failed.') + ' (Merge supports H.264 MP4/MOV clips with AAC or Opus sound.)';
+        $('#mergeStatus').textContent = msg;
+        announce(msg, true);
+      }
     } finally {
-      mergeRunning = false; mergeFiles = [];
-      $('#mergePanel').classList.add('hidden');
+      mergeRunning = false;
       $('#mergeProgress').style.display = 'none';
       $('#btnStartMerge').disabled = false;
+      if (!mergeFailed) {
+        mergeFiles = [];
+        $('#mergePanel').classList.add('hidden');
+      }
     }
   }
   function cancelMerge() {
@@ -2792,6 +2801,7 @@
           project.clips.push(clip);
           selectedClipId = clip.id;
           pushHistory();
+          flushSaveNow(true);
           renderAll();
           if (editorPanel === 'audio') showAudioSub(type === 'sfx' ? 'sfx' : type === 'music' ? 'music' : 'voiceover', true);
           else showEditorPanel('clips', true);
@@ -4367,6 +4377,23 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               if (window.VoiceCutOfflineMp3Decoder && head.length >= 3 &&
                   ((head[0] === 73 && head[1] === 68 && head[2] === 51) || (head[0] === 255 && (head[1] & 0xe0) === 0xe0)))
                 return window.VoiceCutOfflineMp3Decoder.decode(file, sampleRate, options);
+              try {
+                return await window.VoiceCutOfflineMp4Decoder.decode(file, sampleRate, options);
+              } catch (mp4Err) {
+                if (typeof OfflineAudioContext !== 'function' && typeof webkitOfflineAudioContext !== 'function') throw mp4Err;
+                const DecCtx = OfflineAudioContext || webkitOfflineAudioContext;
+                const decCtx = new DecCtx(2, 1, sampleRate);
+                const rawBuf = await decCtx.decodeAudioData(await file.arrayBuffer());
+                if (rawBuf.sampleRate === sampleRate && rawBuf.numberOfChannels <= 2) return rawBuf;
+                const targetCh = Math.min(2, Math.max(1, rawBuf.numberOfChannels));
+                const targetLen = Math.max(1, Math.ceil(rawBuf.duration * sampleRate));
+                const resCtx = new DecCtx(targetCh, targetLen, sampleRate);
+                const srcNode = resCtx.createBufferSource();
+                srcNode.buffer = rawBuf;
+                srcNode.connect(resCtx.destination);
+                srcNode.start(0);
+                return await resCtx.startRendering();
+              }
             }
             return window.VoiceCutOfflineMp4Decoder.decode(file, sampleRate, options);
           },
@@ -4394,8 +4421,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       video.muted = true;
       $('#exportStatus').textContent = 'Exporting with independently mixed audio. Keep the app open if possible.';
     } else {
-      $('#exportStatus').textContent = 'This project uses live audio recording. Keep the app open during export.';
-      announce('This project uses live audio recording. Keep the app open during export.');
+      const liveWhy = offlineFallbackReason ? ' Reason: ' + offlineFallbackReason : '';
+      const liveMsg = 'This export runs on your device (does not use internet) and uses live audio recording.' + liveWhy + ' Keep the app open during export.';
+      $('#exportStatus').textContent = liveMsg;
+      announce(liveMsg);
       await ensureAudioContext().resume();
       if (preparationCancelled || exportCancelled || !isExporting) return;
       tap = await createExportAudioTap();
@@ -6480,6 +6509,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     }catch(e){console.warn('Export lifecycle note failed:',e);}
   }
   document.addEventListener('visibilitychange', noteExportLifecycle);
+  document.addEventListener('visibilitychange', () => { if (document.hidden && !isExporting) flushSaveNow(); });
+  window.addEventListener('pagehide', () => { if (!isExporting) flushSaveNow(); });
+  window.addEventListener('beforeunload', () => { if (!isExporting) flushSaveNow(); });
   function notificationsEnabled(){return userPrefs().notifications!==false;}
   let exportNotifyPermissionAsked=false;
   async function ensureExportNotifications(){
@@ -7735,29 +7767,51 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     }
   }
 
-  async function appendAnotherVideoClip(secondFile) {
-    if (!project.videoFile || !secondFile) return;
-    const statusEl = $('#reverseStatus');
+  async function appendAnotherVideoClip(extraFilesInput) {
+    const extraFiles = Array.isArray(extraFilesInput) ? extraFilesInput.filter(Boolean) : (extraFilesInput ? [extraFilesInput] : []);
+    if (!project.videoFile || !extraFiles.length) return;
+    const statusEl = $('#editorMergeStatus') || $('#reverseStatus');
+    const revEl = $('#reverseStatus');
+    const setMergeMsg = (txt) => {
+      if (statusEl) statusEl.textContent = txt;
+      if (revEl && revEl !== statusEl) revEl.textContent = txt;
+    };
     try {
-      statusEl.textContent = 'Merging clips seamlessly…';
-      announce('Merging selected clip at the end of your current video.');
+      if (!window.VoiceCutMerge || !window.VoiceCutMerge.mergeMp4Files) {
+        throw new Error('Video merge module did not load. Reload the app and try again.');
+      }
+      setMergeMsg('Merging ' + (extraFiles.length + 1) + ' clips seamlessly…');
+      announce('Merging ' + extraFiles.length + ' selected clip' + (extraFiles.length === 1 ? '' : 's') + ' at the end of your current video.');
       const existingCaptions = Array.isArray(project.captions) ? project.captions.slice() : [];
-      const mergeRes2 = await VoiceCutMerge.mergeMp4Files([project.videoFile, secondFile], {
+      const existingTextOverlays = Array.isArray(project.textOverlays) ? project.textOverlays.slice() : [];
+      const existingOriginalAudio = project.originalAudio ? structuredClone(project.originalAudio) : null;
+      const existingProjectId = project.id;
+      const mergeRes2 = await VoiceCutMerge.mergeMp4Files([project.videoFile, ...extraFiles], {
         onProgress: (frac, txt) => {
-          statusEl.textContent = `${txt} (${Math.round(frac * 100)}%)`;
+          setMergeMsg(`${txt} (${Math.round(frac * 100)}%)`);
         },
       });
       const mergedFile = new File([mergeRes2.file || mergeRes2], (project.name || 'merged-video') + '.mp4', { type: 'video/mp4' });
       loadVideoFile(mergedFile, async () => {
+        project.id = existingProjectId || project.id;
         captionDefaults();
         if (existingCaptions.length) project.captions = existingCaptions;
-        for (const c of project.clips) if (c.url) createAudioNodeForClip(c);
-        statusEl.textContent = 'Clips merged into your timeline.';
-        announce('Clip merged at the end of your video.');
+        if (existingTextOverlays.length) project.textOverlays = existingTextOverlays;
+        if (existingOriginalAudio) {
+          project.originalAudio = { ...existingOriginalAudio, enhanced: false };
+        }
+        for (const c of project.clips) {
+          if (c.file && !c.url) c.url = URL.createObjectURL(c.file);
+          if (c.url) createAudioNodeForClip(c);
+        }
+        flushSaveNow(true);
+        const doneMsg = 'Merged ' + (extraFiles.length + 1) + ' video clips into your timeline.';
+        setMergeMsg(doneMsg);
+        announce(doneMsg, true);
       });
     } catch (e) {
-      const m = 'Could not merge clip: ' + e.message;
-      statusEl.textContent = m; announce(m, true);
+      const m = 'Could not merge clips: ' + (e?.message || e) + ' (Merge supports H.264 MP4/MOV clips with AAC or Opus sound.)';
+      setMergeMsg(m); announce(m, true);
     }
   }
 
@@ -7928,20 +7982,41 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
 
   let saveQueue = Promise.resolve();
   let dirty = false;
+  function cloneProjectForSave() {
+    try { return structuredClone(project); }
+    catch {
+      return {
+        ...project,
+        clips: (project.clips || []).map(c => ({ ...c })),
+        segments: (project.segments || []).map(s => ({ ...s })),
+        captions: (project.captions || []).map(c => ({ ...c })),
+        textOverlays: (project.textOverlays || []).map(t => ({ ...t })),
+      };
+    }
+  }
   function silentSave() {
     if (!dirty) return saveQueue;
     dirty = false;
-    const snapshot = structuredClone(project);
+    const snapshot = cloneProjectForSave();
     saveQueue = saveQueue.catch(() => {}).then(() => VoiceCutStorage.save(snapshot)).then(()=>{
       const st = $('#statusText'); if (st) st.textContent = 'Project saved.';
       const badge = $('#projectSavedStatus');
       if (badge) { badge.classList.remove('hidden'); clearTimeout(badge._hideT); badge._hideT = setTimeout(() => badge.classList.add('hidden'), 2000); }
     }).catch(e => {
       dirty = true;
-      $('#statusText').textContent = 'Could not save project: ' + e.message + '. Keep this tab open.';
+      const errMsg = 'Could not save project: ' + (e?.message || e) + '. Storage may be full; keep this app open.';
+      const st = $('#statusText'); if (st) st.textContent = errMsg;
+      announce(errMsg, true);
       throw e;
     });
     return saveQueue;
+  }
+  function flushSaveNow(force = false) {
+    if (!dirty && !force) return;
+    dirty = true;
+    clearTimeout(autoSaveTimeout);
+    autoSaveTimeout = null;
+    silentSave().catch(() => {});
   }
   function autoSave() {
     dirty = true;
@@ -8153,8 +8228,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       $('#fileAppendVideo')?.click();
     });
     $('#fileAppendVideo')?.addEventListener('change', (e)=>{
-      const f=e.target.files?.[0]; e.target.value='';
-      if (f) appendAnotherVideoClip(f);
+      const fs=[...(e.target.files||[])]; e.target.value='';
+      if (fs.length) appendAnotherVideoClip(fs);
     });
     $('#btnExtractVideoAudio')?.addEventListener('click', ()=>{
       if (!project.videoFile) { announce('Upload or generate a video first.', true); return; }
