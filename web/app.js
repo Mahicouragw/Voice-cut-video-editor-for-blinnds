@@ -7514,9 +7514,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const videoUrl = URL.createObjectURL(videoBlob);
       const narrationUrl = narrationBlob ? URL.createObjectURL(narrationBlob) : null;
 
-      const initialStudioMusicVol = Number.isFinite(Number(statusData?.musicVolume))
-        ? Math.max(0, Math.min(100, Math.round(Number(statusData.musicVolume))))
+      const initialStudioMusicVol = finalMusicVolume !== null
+        ? finalMusicVolume
         : (finalAnalysis?.narrationRequested ? 15 : 30);
+      const isServerJob = Boolean(finalJobId && !String(finalJobId).startsWith('local_'));
       studioState.completed = {
         jobId: finalJobId,
         videoBlob,
@@ -7526,8 +7527,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         musicBlob,
         sfxBlob,
         musicVolume: initialStudioMusicVol,
-        canRemixMusic: Boolean(finalJobId && (statusData?.canRemixMusic || musicBlob)),
-        sceneWarnings: Array.isArray(statusData?.sceneWarnings) ? statusData.sceneWarnings : [],
+        canRemixMusic: Boolean(isServerJob && (finalCanRemixMusic || musicBlob)),
+        sceneWarnings: finalSceneWarnings,
         analysis: finalAnalysis,
         scenes: finalScenes || [],
         durationSec: finalDurationSec || duration,
@@ -7537,12 +7538,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       // Show post-generation Background Music Volume controls when music was generated
       const mixBox = $('#studioMusicMixBox');
       if (mixBox) {
-        const showMix = Boolean(musicBlob || finalAnalysis?.musicRequested || statusData?.canRemixMusic);
+        const showMix = Boolean(musicBlob || finalAnalysis?.musicRequested || finalCanRemixMusic);
         mixBox.classList.toggle('hidden', !showMix);
         if ($('#studioMusicVolumeSlider')) $('#studioMusicVolumeSlider').value = String(initialStudioMusicVol);
         if ($('#studioMusicVolumeText')) $('#studioMusicVolumeText').textContent = `${initialStudioMusicVol}%`;
         if ($('#studioMusicMixStatus')) {
-          $('#studioMusicMixStatus').textContent = finalJobId && statusData?.canRemixMusic
+          $('#studioMusicMixStatus').textContent = isServerJob && finalCanRemixMusic
             ? `Current background music level: ${initialStudioMusicVol}%. Choose 5%, 6%, 10%, 15%, 20% or drag the slider, then press Apply Music Volume.`
             : 'Open in Edit Video to adjust the separate music track volume on the timeline.';
         }
