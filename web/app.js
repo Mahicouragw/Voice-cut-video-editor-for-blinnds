@@ -1703,7 +1703,9 @@
         attachments: attMeta,
       });
       if (!plan.matched) {
-        const msg = (prefixNote ? prefixNote + ' ' : '') + 'I could not map that request without a cloud AI key. Add GROQ_API_KEY in Render Environment (see instructions below), or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.';
+        const msg = /billing or credits/i.test(prefixNote)
+          ? prefixNote + ' Could not map that phrasing in the built-in planner. Add a free GROQ_API_KEY (or remove the exhausted OPENAI_API_KEY) in Render Environment, or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.'
+          : (prefixNote ? prefixNote + ' ' : '') + 'I could not map that request without a working cloud AI key. Add a free GROQ_API_KEY in Render Environment (see instructions below), or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.';
         appendAgentMessage({ role: 'orchestrator', badge: 'DIR', name: 'Director Orchestrator', state: 'needs-setup', text: msg });
         setStatus(msg);
         announce(msg, true);

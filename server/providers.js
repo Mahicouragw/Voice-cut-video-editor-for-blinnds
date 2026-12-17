@@ -926,10 +926,52 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
         if(!content) throw new ServiceError(502,'EMPTY_LLM_RESPONSE','Hugging Face Router LLM returned an empty response.');
         return {text:content,provider:'HF Qwen2.5-72B'};
       };
+      const runCfLlm=async()=>{
+        if(!cfReady) throw new ServiceError(503,'KEY_NOT_CONFIGURED','Cloudflare Workers AI is not configured.');
+        const url=`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast`;
+        const response=await fetchImpl(url,{
+          method:'POST',
+          headers:{Authorization:'Bearer '+cfApiToken,'Content-Type':'application/json'},
+          body:JSON.stringify({messages,max_tokens:2500,temperature:0.35}),
+          signal,redirect:'error',
+        });
+        await requireSuccess(response,'Cloudflare LLM');
+        const payload=await readJSON(response,2*1024*1024,signal,'Cloudflare LLM');
+        const content=String(payload?.result?.response||payload?.choices?.[0]?.message?.content||'').trim();
+        if(!content) throw new ServiceError(502,'EMPTY_LLM_RESPONSE','Cloudflare LLM returned an empty response.');
+        return {text:content,provider:'Cloudflare Llama-3.3-70B'};
+      };
+      const runPollinationsFreeLlm=async()=>{
+        const response=await fetchImpl('https://text.pollinations.ai/openai',{
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({
+            model:'openai',
+            messages,
+            ...(jsonMode?{jsonMode:true,response_format:{type:'json_object'}}:{}),
+          }),
+          signal,redirect:'follow',
+        });
+        await requireSuccess(response,'Pollinations Free LLM');
+        const raw=await readBounded(response,2*1024*1024,signal);
+        let content='';
+        const text=raw.toString('utf8').trim();
+        try {
+          const payload=JSON.parse(text);
+          content=String(payload?.choices?.[0]?.message?.content||payload?.content||'').trim();
+        } catch {
+          content=text;
+        }
+        if(!content) throw new ServiceError(502,'EMPTY_LLM_RESPONSE','Pollinations Free LLM returned an empty response.');
+        return {text:content,provider:'Pollinations Free'};
+      };
       const chain=[];
       if(groqKey) chain.push(runGroqLlm);
       if(openaiKey) chain.push(runOpenAiLlm);
       if(hfToken) chain.push(runHfLlm);
+      if(cfReady) chain.push(runCfLlm);
+      // Keyless fallback so an exhausted/402 paid key (e.g. OpenAI billing) never bricks AI Editor Chat.
+      chain.push(runPollinationsFreeLlm);
       let lastErr=null;
       for(const step of chain) {
         try {

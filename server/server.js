@@ -588,7 +588,7 @@ function createApp(options={}) {
         let currentCues=[];
         try { currentCues=Captions.validate(Array.isArray(body.cues)?body.cues:[],safeDuration); }
         catch(e) { throw new ServiceError(400,'INVALID_CUES',e.message||'Invalid captions payload.'); }
-        if(!providers.completeChat||!providers.configured?.captionEdit) {
+        if(!providers.completeChat) {
           throw new ServiceError(503,'KEY_NOT_CONFIGURED','No AI key configured. Paste GROQ_API_KEY, OPENAI_API_KEY, or HF_TOKEN in Render Environment settings.');
         }
         const systemPrompt=[
@@ -630,7 +630,7 @@ function createApp(options={}) {
         if(!message) throw new ServiceError(400,'EMPTY_MESSAGE','Describe the edit you want to make.');
         const duration=Number(body.duration);
         const safeDuration=Number.isFinite(duration)&&duration>0&&duration<=86400?duration:86400;
-        if(!providers.completeChat||!providers.configured?.captionEdit) {
+        if(!providers.completeChat) {
           throw new ServiceError(503,'KEY_NOT_CONFIGURED','No AI key configured. Paste GROQ_API_KEY, OPENAI_API_KEY, or HF_TOKEN in Render Environment settings.');
         }
         const systemPrompt=[
