@@ -2801,7 +2801,7 @@
           project.clips.push(clip);
           selectedClipId = clip.id;
           pushHistory();
-          flushSaveNow(true);
+          flushSaveNow(true, { quietStatus: true });
           renderAll();
           if (editorPanel === 'audio') showAudioSub(type === 'sfx' ? 'sfx' : type === 'music' ? 'music' : 'voiceover', true);
           else showEditorPanel('clips', true);
@@ -6509,9 +6509,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     }catch(e){console.warn('Export lifecycle note failed:',e);}
   }
   document.addEventListener('visibilitychange', noteExportLifecycle);
-  document.addEventListener('visibilitychange', () => { if (document.hidden && !isExporting) flushSaveNow(); });
-  window.addEventListener('pagehide', () => { if (!isExporting) flushSaveNow(); });
-  window.addEventListener('beforeunload', () => { if (!isExporting) flushSaveNow(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && !isExporting) flushSaveNow(false, { quietStatus: true }); });
+  window.addEventListener('pagehide', () => { if (!isExporting) flushSaveNow(false, { quietStatus: true }); });
+  window.addEventListener('beforeunload', () => { if (!isExporting) flushSaveNow(false, { quietStatus: true }); });
   function notificationsEnabled(){return userPrefs().notifications!==false;}
   let exportNotifyPermissionAsked=false;
   async function ensureExportNotifications(){
@@ -7804,7 +7804,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           if (c.file && !c.url) c.url = URL.createObjectURL(c.file);
           if (c.url) createAudioNodeForClip(c);
         }
-        flushSaveNow(true);
+        flushSaveNow(true, { quietStatus: true });
         const doneMsg = 'Merged ' + (extraFiles.length + 1) + ' video clips into your timeline.';
         setMergeMsg(doneMsg);
         announce(doneMsg, true);
@@ -7994,12 +7994,15 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       };
     }
   }
-  function silentSave() {
+  function silentSave(opts) {
+    const quietStatus = Boolean(opts && opts.quietStatus);
     if (!dirty) return saveQueue;
     dirty = false;
     const snapshot = cloneProjectForSave();
     saveQueue = saveQueue.catch(() => {}).then(() => VoiceCutStorage.save(snapshot)).then(()=>{
-      const st = $('#statusText'); if (st) st.textContent = 'Project saved.';
+      if (!quietStatus) {
+        const st = $('#statusText'); if (st) st.textContent = 'Project saved.';
+      }
       const badge = $('#projectSavedStatus');
       if (badge) { badge.classList.remove('hidden'); clearTimeout(badge._hideT); badge._hideT = setTimeout(() => badge.classList.add('hidden'), 2000); }
     }).catch(e => {
@@ -8011,12 +8014,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     });
     return saveQueue;
   }
-  function flushSaveNow(force = false) {
+  function flushSaveNow(force = false, opts) {
     if (!dirty && !force) return;
     dirty = true;
     clearTimeout(autoSaveTimeout);
     autoSaveTimeout = null;
-    silentSave().catch(() => {});
+    silentSave(opts).catch(() => {});
   }
   function autoSave() {
     dirty = true;

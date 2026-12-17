@@ -635,10 +635,10 @@ test('offline export supports enhanced original WAV clip, merge panel keeps erro
   assert.match(htmlSource, /id="fileAppendVideo"[^>]*multiple/);
   assert.match(htmlSource, /id="editorMergeStatus"/);
   assert.match(appSource, /if \(!mergeFailed\) \{/);
-  assert.match(appSource, /function flushSaveNow\(force = false\)/);
-  assert.match(appSource, /addEventListener\('visibilitychange', \(\) => \{ if \(document\.hidden && !isExporting\) flushSaveNow\(\); \}\)/);
-  assert.match(appSource, /addEventListener\('pagehide',[\s\S]{0,80}flushSaveNow\(\)/);
-  assert.match(appSource, /flushSaveNow\(true\);/);
+  assert.match(appSource, /function flushSaveNow\(force = false, opts\)/);
+  assert.match(appSource, /addEventListener\('visibilitychange', \(\) => \{ if \(document\.hidden && !isExporting\) flushSaveNow\(false, \{ quietStatus: true \}\); \}\)/);
+  assert.match(appSource, /addEventListener\('pagehide',[\s\S]{0,80}flushSaveNow\(false, \{ quietStatus: true \}\)/);
+  assert.match(appSource, /flushSaveNow\(true, \{ quietStatus: true \}\);/);
   assert.match(appSource, /decCtx\.decodeAudioData/);
   assert.match(appSource, /does not use internet/);
 });
