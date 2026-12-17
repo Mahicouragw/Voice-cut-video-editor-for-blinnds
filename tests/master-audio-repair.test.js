@@ -746,7 +746,7 @@ test('Studio lowers default music volume, exposes 5/6/10/15/20% post-gen remix U
   assert.match(serverSource, /app\.post\('\/api\/studio\/jobs\/:id\/remix'/);
   assert.match(pipelineSource, /defaultMusicPct = hasVoice \? 15 : 30/);
   assert.match(pipelineSource, /explicitMultiScene/);
-  assert.match(pipelineSource, /for \(let attempt = 1; attempt <= 2; attempt\+\+\)/);
+  assert.match(pipelineSource, /isContinuityFrame/);
   assert.match(appSource, /\/api\/studio\/jobs\/\$\{encodeURIComponent\(comp\.jobId\)\}\/remix/);
   assert.doesNotMatch(appSource, /fetch\(`\$\{BACKEND_URL\}/);
 });

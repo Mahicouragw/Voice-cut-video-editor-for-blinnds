@@ -744,40 +744,32 @@ class VideoGenerationService {
       const useImage = (i === 0 && initialImageDataUrl)
         ? initialImageDataUrl
         : (analysis.mode === 'image-to-video' && continuityFrameDataUrl ? continuityFrameDataUrl : null);
+      const isContinuityFrame = i > 0 && Boolean(useImage) && useImage !== initialImageDataUrl;
 
       let res = null;
-      let lastErr = null;
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        try {
-          // If continuity image-to-video failed on attempt 1 for a later scene, retry as text-to-video with scene prompt.
-          const imgForAttempt = (attempt === 2 && i > 0 && useImage && useImage !== initialImageDataUrl) ? null : useImage;
-          res = await this.providers.generateVideo({
-            prompt: scene.visualPrompt,
-            aspectRatio: analysis.aspectRatio,
-            duration: scene.providerDurationSec,
-            imageDataUrl: imgForAttempt,
-            model: 'auto',
-          }, signal);
-          if (res?.bytes && res.bytes.length >= 100) break;
-          throw new ServiceError(502, 'BAD_VIDEO_RESPONSE', `AI video provider returned empty media for scene ${i + 1}.`);
-        } catch (err) {
-          if (signal?.aborted) throw err;
-          lastErr = err;
-          if (attempt < 2) await new Promise(r => setTimeout(r, 600));
-        }
+      try {
+        res = await this.providers.generateVideo({
+          prompt: scene.visualPrompt,
+          aspectRatio: analysis.aspectRatio,
+          duration: scene.providerDurationSec,
+          imageDataUrl: useImage,
+          model: 'auto',
+        }, signal);
+      } catch (err) {
+        if (signal?.aborted || !isContinuityFrame) throw err;
+        // Continuity image-to-video failed on a later scene: retry once using pure text-to-video so the scene still renders.
+        sceneWarnings?.push?.({ sceneNumber: i + 1, message: `Continuity image-to-video fell back to text-to-video: ${String(err?.message || err)}` });
+        res = await this.providers.generateVideo({
+          prompt: scene.visualPrompt,
+          aspectRatio: analysis.aspectRatio,
+          duration: scene.providerDurationSec,
+          imageDataUrl: null,
+          model: 'auto',
+        }, signal);
       }
 
       if (!res?.bytes || res.bytes.length < 100) {
-        if (generatedScenes.length > 0 && i > 0) {
-          // Preserve earlier completed scenes and surface an explicit warning so the user can retry just the missing scene.
-          const message = String(lastErr?.message || lastErr || 'Unknown error');
-          if (Array.isArray(sceneWarnings)) {
-            sceneWarnings.push({ sceneNumber: i + 1, message });
-          }
-          console.warn(`[voicecut-studio] scene ${i + 1} generation failed after retry: ${message}`);
-          continue;
-        }
-        throw lastErr || new ServiceError(502, 'BAD_VIDEO_RESPONSE', `AI video provider returned empty media for scene ${i + 1}.`);
+        throw new ServiceError(502, 'BAD_VIDEO_RESPONSE', `AI video provider returned empty media for scene ${i + 1}.`);
       }
 
       const rawPath = path.join(workdir, `scene-raw-${i}.mp4`);
