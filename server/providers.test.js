@@ -220,3 +220,23 @@ test('MMAudio scene Foley and Stable Audio / ACE-Step music adapters pass verifi
  assert.equal(calls[1].space,'ACE-Step/ACE-Step');
  assert.equal(calls[1].fn,'/__call__');
 });
+
+test('completeChat automatically falls back to keyless Pollinations Free when paid OpenAI key returns 402 billing error',async()=>{
+ const seen=[];
+ const providers=createProviders({
+  openaiKey:'sk-exhausted-key',
+  fetchImpl:async(url)=>{
+   seen.push(String(url));
+   if(String(url).includes('api.openai.com')) return new Response('no credits',{status:402});
+   if(String(url).includes('text.pollinations.ai/openai')) {
+    return new Response(JSON.stringify({choices:[{message:{content:'{"reply":"Ready","actions":[]}'}}]}),{status:200,headers:{'content-type':'application/json'}});
+   }
+   throw new Error('Unexpected URL: '+url);
+  },
+ });
+ const result=await providers.completeChat({systemPrompt:'You are helpful.',userPrompt:'Hello editor',jsonMode:true},new AbortController().signal);
+ assert.equal(result.provider,'Pollinations Free');
+ assert.equal(result.text,'{"reply":"Ready","actions":[]}');
+ assert.ok(seen.some(u=>u.includes('api.openai.com')));
+ assert.ok(seen.some(u=>u.includes('text.pollinations.ai/openai')));
+});
