@@ -117,7 +117,10 @@
     }
 
     // 6. Captions instructions
-    if (/\b(?:caption|captions|subtitle|subtitles|pairs?|word\s+by\s+word|streaming|progressive)\b/i.test(lower)) {
+    if (!/\b(?:word by word|word pairs|streaming|progressive)\b/i.test(raw) && (/\b(?:generate|create|add|make|transcribe)\b.{0,30}\b(?:captions?|subtitles?)\b/i.test(raw) || /క్యాప్షన్.*(?:జనరేట్|చేయ|పెట్టు)/u.test(raw))) {
+      actions.push({ type: 'generateCaptions' });
+      notes.push('generate captions from the current video');
+    } else if (/\b(?:caption|captions|subtitle|subtitles|pairs?|word\s+by\s+word|streaming|progressive)\b/i.test(lower)) {
       actions.push({ type: 'editCaptions', instruction: raw });
       notes.push('edit captions');
     }

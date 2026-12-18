@@ -473,7 +473,11 @@
     const smoothed = new Float32Array(bins);
     const holdCounter = new Int16Array(bins);
     const HOLD_FRAMES = 12;  // ~128 ms hangover stops consonant closures & word gaps from chopping!
-    const effectiveHold = closeMic ? 6 : HOLD_FRAMES; // ~64 ms tight close-mic hangover stops distant tail leak
+    const effectiveHold = closeMic ? 6 : HOLD_FRAMES;
+    // Protect consonant bands a little longer than the broadband gate. Require
+    // above-noise energy and recent foreground so idle hiss stays suppressed.
+    const consonantLo = Math.ceil(1800 * N / sr);
+    const consonantHi = Math.floor(6200 * N / sr);
     const ATTACK = 0.65;     // smooth 15 ms onset prevents hard transient clicking/distortion
     const RELEASE = closeMic ? 0.16 : 0.085;
     let frameGain = 1;
@@ -530,6 +534,9 @@
             if (holdCounter[b] > 0) holdCounter[b]--;
             const snrMask = Math.max(0, (mag * mag - est * est * overSub) / Math.max(mag * mag, 1e-12));
             tBin = holdCounter[b] > 0 ? Math.max(minFloor, Math.sqrt(snrMask) * 0.92) : Math.max(minFloor, 1 - nrAmt * (closeMic ? 0.99 : 0.95));
+            if (frameHold > 0 && holdCounter[b] > 0 && b >= consonantLo && b <= consonantHi && postSnr >= 0.85) {
+              tBin = Math.max(tBin, 0.42 + 0.2 * s.foregroundPreservation / 100);
+            }
           }
           binGain[b] += (tBin - binGain[b]) * (tBin > binGain[b] ? ATTACK : RELEASE);
         } else {

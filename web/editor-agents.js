@@ -29,6 +29,7 @@
     resetDialogueCleanup: 'audio',
     setReverb: 'audio',
     editCaptions: 'captions',
+    generateCaptions: 'captions',
     addTextOverlay: 'text',
     removeTextOverlay: 'text',
     clearTextOverlays: 'text',
@@ -267,6 +268,7 @@
       case 'applyDialogueCleanup': return 'Applying non-destructive Clear Foreground Voice cleanup (background voices, noise, door slams, claps).';
       case 'resetDialogueCleanup': return 'Restoring original untouched video audio.';
       case 'setReverb': return `${action.enabled ? 'Enabling' : 'Disabling'} Grand Hall Vocal reverb on ${action.target === 'voiceover' ? 'voice-over' : 'original audio'}.`;
+      case 'generateCaptions': return 'Transcribing the current video for captions.';
       case 'editCaptions': return `Updating captions: "${String(action.instruction || '').slice(0, 120)}".`;
       case 'addTextOverlay': return `Adding text "${String(action.text || '').slice(0, 60)}" from ${Number(action.start || 0).toFixed(1)}s to ${Number(action.end || 4).toFixed(1)}s (${action.position || 'top'}, ${action.style || 'title'}).`;
       case 'removeTextOverlay': return `Removing text overlays matching "${String(action.query || '').slice(0, 60)}".`;

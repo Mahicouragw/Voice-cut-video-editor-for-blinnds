@@ -44,7 +44,7 @@
       }));
     });
   }
-  function ranges(project) {
+  function mainRanges(project) {
     const start = Number(project.trimStart), end = Number(project.trimEnd || project.duration);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > project.duration + 0.01) throw new Error('Choose a valid start and end within the video.');
     const kept = (project.segments || []).map(s => ({start: Math.max(start, s.start), end: Math.min(end, s.end)})).filter(s => s.end > s.start).sort((a,b) => a.start-b.start);
@@ -58,6 +58,24 @@
       else merged.push({start: cur.start, end: cur.end});
     }
     return merged;
+  }
+  function openingRanges(project) {
+    return (Array.isArray(project.openingClips) ? project.openingClips : []).slice(0, 20)
+      .filter(r => r && Number.isFinite(r.start) && Number.isFinite(r.end) && r.start >= 0 && r.end <= project.duration && r.end - r.start >= 0.05)
+      .map(({ start, end }) => ({ start, end }));
+  }
+  function ranges(project) { return [...openingRanges(project), ...mainRanges(project)]; }
+  function validMarkedRange(project, start, end) {
+    return Number.isFinite(start) && Number.isFinite(end) && end - start >= 0.05 &&
+      mainRanges(project).some(r => start >= r.start - 0.001 && end <= r.end + 0.001);
+  }
+  function clipAudioAt(project, time) {
+    const entries = Array.isArray(project.clipAudioRanges) ? project.clipAudioRanges : [];
+    for (let i = entries.length - 1; i >= Math.max(0, entries.length - 50); i--) {
+      const r = entries[i];
+      if (r && time >= r.start && time < r.end) return r;
+    }
+    return null;
   }
   // For MP4, plain containers first: explicit avc1 codec strings make Chrome (phone
   // Chrome especially) write cut-short MP4 files, while the default
@@ -176,7 +194,7 @@
     const normalized = (project.segments && project.segments.length)
       ? project
       : {...project, segments: [{start: Number(project.trimStart) || 0, end: Number(project.trimEnd || project.duration)}]};
-    const kept = ranges(normalized);
+    const kept = mainRanges(normalized);
     if (!kept.some(r => Math.min(r.end, de) - Math.max(r.start, ds) >= 0.01))
       throw new Error('The selected range contains no remaining video to delete.');
     if (kept.every(r => r.start >= ds - 0.001 && r.end <= de + 0.001))
@@ -732,7 +750,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, searchLibraryProjects, ranges, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, audioDurationPlan, clipExtendsVideo, individualAudioDurationPlan, replacementIntervals, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, searchLibraryProjects, ranges, mainRanges, openingRanges, validMarkedRange, clipAudioAt, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, audioDurationPlan, clipExtendsVideo, individualAudioDurationPlan, replacementIntervals, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);
