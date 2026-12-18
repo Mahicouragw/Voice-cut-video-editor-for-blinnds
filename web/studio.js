@@ -158,6 +158,59 @@
 
   // Render an on-device MP4 (via WebCodecs + VoiceCutMuxer) or WebM fallback for Audio-to-Video
   // (converts an audio file + optional cover art + audio waveform into an editable MP4).
+  // Encode stills locally in selection order. Each photo occupies exactly 4 seconds.
+  async function renderPhotoSequence(files, onProgress) {
+    const width = 1280, height = 720, step = 50000, framesPerPhoto = 80;
+    const config = { codec: 'avc1.42E01F', width, height, framerate: 20,
+      bitrate: 2000000, avc: { format: 'avc' } };
+    const mp4 = root.VoiceCutMuxer;
+    if (!root.VideoEncoder || !root.VideoFrame || !root.createImageBitmap || !mp4 ||
+        !(await root.VideoEncoder.isConfigSupported(config)).supported) {
+      throw new Error('Photos to Video needs a browser with MP4 encoding support. Try current Chrome or Edge.');
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    const mux = new mp4.WCMuxer({ fragmentUs: 1000000, videoOnly: true });
+    const parts = [];
+    let failure;
+    const encoder = new root.VideoEncoder({ error: error => { failure = error; }, output(chunk, meta) {
+      try {
+        if (!mux.videoCfg) mux.setVideoConfig(width, height, new Uint8Array(meta.decoderConfig.description));
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        mux.addVideoSample(chunk.timestamp, step, chunk.type === 'key', data);
+        for (const box of mux.takeBoxes()) parts.push(box);
+      } catch (error) { failure = error; }
+    } });
+    try {
+      encoder.configure(config);
+      for (let index = 0; index < files.length; index++) {
+        const bitmap = await root.createImageBitmap(files[index]);
+        try {
+          const scale = Math.min(width / bitmap.width, height / bitmap.height);
+          const w = bitmap.width * scale, h = bitmap.height * scale;
+          ctx.fillStyle = '#000'; ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(bitmap, (width - w) / 2, (height - h) / 2, w, h);
+        } finally { bitmap.close(); }
+        for (let frame = 0; frame < framesPerPhoto; frame++) {
+          const image = new root.VideoFrame(canvas, { timestamp: (index * framesPerPhoto + frame) * step, duration: step });
+          try { encoder.encode(image, { keyFrame: frame % 20 === 0 }); }
+          finally { image.close(); }
+          if (encoder.encodeQueueSize >= 20) await encoder.flush();
+          if (failure) throw failure;
+        }
+        onProgress?.(index + 1, files.length);
+      }
+      await encoder.flush();
+      if (failure) throw failure;
+      for (const box of mux.finish()) parts.push(box);
+      const moov = parts.find(b => b.length > 8 && String.fromCharCode(...b.subarray(4, 8)) === 'moov');
+      if (moov) mp4.patchMoovDurations(moov, mux.totalDurations());
+      return new Blob(parts, { type: 'video/mp4' });
+    } finally { if (encoder.state !== 'closed') encoder.close(); }
+  }
+
   async function renderAudioVisualizerVideo(options) {
     const {
       aspectRatio = '16:9',
@@ -713,6 +766,7 @@
     buildImagePrompt,
     cuesFromScript,
     drawStudioFrame,
+    renderPhotoSequence,
     renderAudioVisualizerVideo,
     analyzeCreativePromptLocally,
   };

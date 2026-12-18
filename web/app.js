@@ -97,6 +97,7 @@
     currentView = name;
     for (const [key,id] of Object.entries(VIEW_IDS)) $('#'+id)?.classList.toggle('hidden', key!==name);
     $('#navEditor').classList.toggle('hidden', !hasProject());
+    $('#mainNav').classList.toggle('hidden', name === 'editor');
     $$('#mainNav a').forEach(a => { a.getAttribute('data-route')===name ? a.setAttribute('aria-current','page') : a.removeAttribute('aria-current'); });
     document.querySelector('.header-actions').style.display = name==='editor' ? '' : 'none';
     // Navigation is allowed during export, but the editor's media elements
@@ -114,11 +115,7 @@
     const h = location.hash || '';
     if (h.startsWith('#') && !h.startsWith('#/')) {
       // In-page anchor, not a route: stay on the current view.
-      // Some hashes are settings, not selectors (for example the documented
-      // #dev-backend=…&dev-key=… developer address). querySelector would throw
-      // a SyntaxError there and abort the rest of startup, so only treat the
-      // hash as an anchor when it really is a valid selector, and leave it in
-      // place so the backend override still applies to this tab.
+      // Some local test hashes are not selectors. Invalid selectors must not abort startup.
       let target = null;
       try { target = document.querySelector(h.split('?')[0]); } catch { target = null; return; }
       if (target && currentView === 'editor') target.scrollIntoView();
@@ -136,21 +133,28 @@
     edit: ['section-video', 'section-edit'],
     audio: ['section-video', 'section-audio', 'section-voiceover', 'section-sfx', 'section-effects'],
     captions: ['section-video', 'section-captions'],
-    cleanup: ['section-video', 'section-aitools'],
+    cleanup: ['section-video','section-dialogue-cleanup','section-reverb','section-aitools'],
+    agent: ['section-video','section-editor-chat','section-text-overlays'],
+    marked: ['section-marked-clip'],
     clips: ['section-video', 'section-project', 'section-timeline', 'section-originalaudio'],
     export: ['section-video', 'section-export'],
   };
-  const EDITOR_PANEL_IDS = ['section-project','section-edit','section-audio','section-voiceover','section-sfx','section-effects','section-captions','section-aitools','section-timeline','section-export','section-originalaudio'];
-  const EDITOR_PANEL_NAMES = {home:'Home', edit:'Edit', audio:'Audio', captions:'Captions', cleanup:'Cleanup', clips:'My files', export:'Export'};
+  const EDITOR_PANEL_IDS = ['section-project','section-edit','section-audio','section-voiceover','section-sfx','section-effects','section-captions','section-aitools','section-timeline','section-export','section-originalaudio','section-video','section-editor-chat','section-text-overlays','section-dialogue-cleanup','section-reverb','section-marked-clip'];
+  const EDITOR_PANEL_NAMES = {home:'Home', edit:'Edit', audio:'Audio', captions:'Captions', cleanup:'Cleanup', agent:'AI Agent', marked:'Marked clip', clips:'My files', export:'Export'};
   let editorPanel = 'home', audioSub = 'voiceover';
+  let openingIndex = null, exportRangeIndex = null, markedPreviewEnd = null, activeClipSound = null;
   function showEditorPanel(name, quiet=false) {
     if (!EDITOR_PANELS[name]) name = 'home';
     editorPanel = name;
+    markedPreviewEnd = null;
+    $('#sectionNav').classList.toggle('hidden', name === 'marked');
     const visible = EDITOR_PANELS[name];
     for (const id of EDITOR_PANEL_IDS) document.getElementById(id)?.classList.toggle('hidden', !visible.includes(id));
     for (const key of Object.keys(EDITOR_PANELS)) document.getElementById('tab-'+key)?.setAttribute('aria-selected', key===name?'true':'false');
     document.getElementById('audioSubTabs')?.classList.toggle('hidden', name!=='audio');
     if (name==='audio') showAudioSub(audioSub, true);
+    if (name==='marked') { $('#btnExport').classList.add('hidden'); $('#btnUndo').classList.add('hidden'); $('#btnRedo').classList.add('hidden'); }
+    else { $('#btnExport').classList.remove('hidden'); $('#btnUndo').classList.remove('hidden'); $('#btnRedo').classList.remove('hidden'); }
     if (!quiet) {
       const head = document.querySelector('#'+visible[visible.length-1]+' h2');
       if (head) { if (!head.hasAttribute('tabindex')) head.setAttribute('tabindex','-1'); head.focus({preventScroll:true}); }
@@ -276,7 +280,7 @@
       if (isExporting) { announce('Wait until export finishes before opening another project.', true); return; }
       if (!saved) { announce('No saved project. Upload a video to begin.'); return; }
       pauseAllAudio();
-      currentRequest?.abort(); mediaEpoch++;
+      currentRequest?.abort(); mediaEpoch++; lastTranscriptWords = []; openingIndex = null; markedPreviewEnd = null; activeClipSound = null;
       project = saved; captionDefaults();
       // One-time migration: projects saved with untouched automatic
       // processing (old pristine defaults) go back to the pure original.
@@ -305,7 +309,7 @@
   }
   function resetProjectState() {
     pauseAllAudio();
-    currentRequest?.abort(); mediaEpoch++;
+    currentRequest?.abort(); mediaEpoch++; lastTranscriptWords = []; openingIndex = null; markedPreviewEnd = null; activeClipSound = null;
     clearTimeout(autoSaveTimeout); dirty = false;
     project = { id:'proj_'+Date.now(), name:'Untitled Project', videoFile:null, videoUrl:null, duration:0, trimStart:0, trimEnd:0, markStart:null, markEnd:null, crop:{preset:'original',x:0,y:0,w:100,h:100}, rotation:0, freezes:[], segments:[], captions:[], textOverlays:[], captionSettings:{preview:true,burnIn:true}, originalAudio:{volume:100, muted:false, fadeIn:0, fadeOut:0, noiseReduction:'off'}, clips:[], speedRanges:[], videoFilter:'normal', ducking:{enabled:false, level:30, silenceWait:0}, playbackSpeed:1, skipAmount:5, resolution:'1080', fps:30, format:'mp4', exportShape:'original', exportNormalize:false, created:Date.now(), modified:Date.now() };
     applyPrefsToProject(true);
@@ -358,9 +362,9 @@
     if (capEl.textContent !== capText) capEl.textContent = capText;
     updateTextOverlayPreview();
   }
-  async function generateCaptions() {
+  async function generateCaptions({ source: requestedSource, signal, onProgress } = {}) {
     if(captionRequestBusy||isExporting||cleanupBusy){announce('Wait for the current operation to finish.',true);return;}
-    const source=$('#captionSource').value;
+    const source=requestedSource || $('#captionSource').value;
     const clip=source==='original'?null:source==='voiceover'?project.clips.find(c=>c.type==='voiceover'):project.clips.find(c=>c.id===selectedClipId);
     const file=source==='original'?project.videoFile:clip?.file;
     if(!project.videoFile){announce('Load a video first.',true);return;}
@@ -386,10 +390,13 @@
         }
         uploadFile=file;
       }
+      signal?.throwIfAborted();
       let result=null;
       for(let captionAttempt=1;captionAttempt<=2;captionAttempt++){
+        signal?.throwIfAborted();
         try{
-          result=await requestServerUpload('/api/captions?language='+encodeURIComponent($('#captionLanguage').value),uploadFile,{cloud:true,onProgress:(pct)=>{
+          result=await requestServerUpload('/api/captions?language='+encodeURIComponent($('#captionLanguage').value),uploadFile,{cloud:true,signal,onProgress:(pct)=>{
+            onProgress?.(pct);
             $('#captionStatus').textContent=pct>=100?'Upload complete. Generating captions… This can take a minute on a slow connection.':'Uploading: '+pct+'%. Generating captions. You can cancel.';
           }});
           break;
@@ -399,6 +406,7 @@
           else throw e;
         }
       }
+      signal?.throwIfAborted();
       if(epoch!==mediaEpoch||id!==project.id)throw new Error('Project changed during processing. Result was not applied.');
       let cues=VoiceCutCaptions.validate(result.cues,result.duration);
       if(clipSnapshot){
@@ -441,9 +449,10 @@
       const message=`${cues.length} captions generated${cover}. Detected language: ${result.language||'unknown'}.${langNote}${sparseNote}${formatNote}${firstCue} Review text and timing before publishing.`;
       $('#captionStatus').textContent=message;announce(message);
       notifyComplete('Captions ready',`${cues.length} captions generated for your video.`);
+      return cues.length;
     }catch(e){
       console.warn('Caption request failed:',e);
-      const cancelled=/cancelled|timed out/i.test(e.message);
+      const cancelled=signal?.aborted||/cancelled|timed out/i.test(e.message);
       const message=cancelled?'Caption request cancelled. Your existing captions are unchanged.':'Caption generation is temporarily unavailable. Please try again.';
       $('#captionStatus').textContent=message;announce(message,!cancelled);
       $('#btnRetryCaptions').classList.toggle('hidden',cancelled);
@@ -723,7 +732,7 @@
       );
     } catch (e) {
       const msg = e?.message === 'SERVICE_UNAVAILABLE'
-        ? 'Neural voice separation server is unavailable right now. Use "Close-Mic Only (5 cm) — Max Isolation" offline now, or add ELEVENLABS_API_KEY in Render Environment.'
+        ? 'Neural voice separation server is unavailable right now. Use "Close-Mic Only (5 cm) — Max Isolation" offline instead.'
         : 'Neural voice separation stopped: ' + (e?.message || e);
       setStatus(msg);
       announce(msg, true);
@@ -1541,7 +1550,9 @@
     if (!act || !act.type) return { note: '', state: 'done' };
     if (act.type === 'useAttachedVideo') {
       const att = findAgentAttachment(act);
-      if (!att) return { note: 'No attached video file was found. Click Attach Files and choose a video first.', state: 'needs-setup' };
+      if (!att && project.videoFile) return { note: 'Using the video already open in your project.', state: 'done' };
+      if (!att) return { note: 'Open or reconnect a project video, or attach a new one.', state: 'needs-setup' };
+      if (project.videoFile && !confirm('Replace the current video with this attachment?')) return { note: 'Current video unchanged.', state: 'needs-setup' };
       await loadVideoFile(att.file);
       return { note: 'Loaded attached video "' + att.name + '" into the editor timeline.', state: 'done' };
     }
@@ -1645,6 +1656,16 @@
       const next = act.enabled ? { ...(window.VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN || window.VoiceCutReverb.GRAND_HALL_PRESET) } : { ...window.VoiceCutReverb.DEFAULT_SETTINGS };
       applyReverbSettingsToTarget(targetId, next);
       return { note: 'Turned Grand Hall Vocal reverb ' + (act.enabled ? 'ON' : 'OFF') + ' on ' + (targetId === 'original' ? 'original audio' : 'voice-over') + ' (music and SFX untouched).', state: 'done' };
+    }
+    if (act.type === 'generateCaptions') {
+      if (!project.videoFile) return { note: 'Open or reconnect a video first.', state: 'needs-setup' };
+      const progress = $('#editorAgentProgress');
+      const count = await generateCaptions({ source: 'original', signal, onProgress: pct => {
+        if (progress) progress.textContent = pct < 100 ? `Uploading caption audio: ${pct}%` : 'Transcribing your video…';
+      } });
+      signal?.throwIfAborted();
+      return count === undefined ? { note: 'Captions were not generated. See Captions for details.', state: 'needs-setup' }
+        : { note: count ? `Added ${count} captions from the current video.` : 'No speech captions were detected.', state: 'done' };
     }
     if (act.type === 'editCaptions') {
       if (!project.captions?.length) return { note: 'No captions exist yet. Generate captions first, then I can edit timing, word pairs, or streaming style.', state: 'needs-setup' };
@@ -1808,15 +1829,26 @@
     return summaryLines;
   }
 
+  function speakAgentReply(text) {
+    if (!$('#editorChatSpeak')?.checked || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+    const phrase = new SpeechSynthesisUtterance(String(text).slice(0, 650));
+    if (/[\u0c00-\u0c7f]/u.test(phrase.text)) phrase.lang = 'te-IN';
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(phrase);
+  }
+
   async function runEditorChat() {
     if (isExporting || cleanupBusy || dialogueBusy || editorAgentBusy) { announce('Wait for the current operation to finish.', true); return; }
     const rawMessage = String($('#editorChatInput')?.value || '').trim();
     const message = rawMessage || (agentAttachments.length ? 'Use the attached file(s) in this project.' : '');
     if (!message) { announce('Describe what you want your AI editing team to do, or attach a file first.', true); $('#editorChatInput')?.focus(); return; }
+    if ($('#editorChatSpeak')?.checked) window.speechSynthesis?.cancel();
     const statusEl = $('#editorChatStatus');
     const runBtn = $('#btnRunEditorChat');
-    const cancelBtn = $('#btnCancelEditorChat');
+    const input = $('#editorChatInput');
+    const auxiliary = ['btnClearEditorPrompt', 'btnUndoAgentEdit', 'btnClearAgentFeed', 'btnAttachAgentFiles'].map(id => document.getElementById(id));
     const setStatus = (m) => { if (statusEl) statusEl.textContent = m; };
+    const report = (m) => { setStatus(m); announce(m); speakAgentReply(m); };
     const useCloud = Boolean($('#editorChatUseCloud')?.checked);
 
     const attMeta = agentAttachments.map(a => ({ id: a.id, name: a.name, mime: a.mime, role: effectiveAttachmentRole(a) }));
@@ -1825,8 +1857,9 @@
 
     editorAgentBusy = true;
     editorChatAbort = new AbortController();
-    if (runBtn) runBtn.disabled = true;
-    if (cancelBtn) cancelBtn.disabled = false;
+    if (input) input.value = '';
+    if (runBtn) runBtn.textContent = 'Stop Agent';
+    auxiliary.forEach(el => el?.classList.add('hidden'));
     setStatus('Director Orchestrator is planning your edit…');
 
     const runLocalFallback = async (prefixNote = '') => {
@@ -1837,9 +1870,7 @@
         attachments: attMeta,
       });
       if (!plan.matched) {
-        const msg = /billing or credits|Groq LLM|rejected|PROVIDER_AUTH|PROVIDER_UNAVAILABLE|EMPTY_LLM/i.test(prefixNote)
-          ? prefixNote + ' Could not map that phrasing in the built-in planner. Check GROQ_API_KEY in Render Environment (and ensure Render finished redeploying), or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.'
-          : (prefixNote ? prefixNote + ' ' : '') + 'I could not map that request without a working cloud AI key. Add a free GROQ_API_KEY in Render Environment (see instructions below), or try a Smart Preset such as cuts, volumes, background voice/clap cleanup, Grand Hall Vocal reverb, timed text overlays ("Add text \"...\" from 0:00 to 0:04"), captions, or generating music/SFX/images/video.';
+        const msg = 'I could not apply that edit. Try a specific change, such as lower music to 15%, add captions, or add text from 0:00 to 0:04.';
         appendAgentMessage({ role: 'orchestrator', badge: 'DIR', name: 'Director Orchestrator', state: 'needs-setup', text: msg });
         setStatus(msg);
         announce(msg, true);
@@ -1853,14 +1884,20 @@
         text: (prefixNote ? prefixNote + '\n' : '') + plan.reply,
       });
       const summary = await executeChatActions(plan.actions, plan.agentPlan, editorChatAbort.signal, 'Built-in Planner');
-      const finalMsg = 'Done: ' + summary.length + ' agent task' + (summary.length === 1 ? '' : 's') + ' finished. Undo is available.';
-      setStatus(finalMsg);
-      announce(finalMsg);
+      editorChatAbort.signal.throwIfAborted();
+      report(summary.join(' '));
     };
 
     try {
+      const quickPlan = window.VoiceCutEditorAgents?.planLocalMultiAgent(message);
+      if (!attMeta.length && quickPlan?.actions.length === 1 && quickPlan.actions[0].type === 'generateCaptions') {
+        const summary = await executeChatActions(quickPlan.actions, quickPlan.agentPlan, editorChatAbort.signal);
+        editorChatAbort.signal.throwIfAborted();
+        report(summary.join(' '));
+        return;
+      }
       if (!useCloud || !backendConfig()) {
-        await runLocalFallback(!backendConfig() ? 'Using built-in multi-agent planner (cloud AI key not connected yet).' : 'Cloud AI toggle is off; using built-in planner.');
+        await runLocalFallback();
         return;
       }
       const result = await requestServerJson('/api/editor/chat', {
@@ -1868,6 +1905,7 @@
         duration: project.duration || 86400,
         currentTime: video?.currentTime || 0,
         attachments: attMeta,
+        hasProjectVideo: Boolean(project.videoFile),
         captionCount: (project.captions || []).length,
         textOverlayCount: (project.textOverlays || []).length,
         clips: project.clips.slice(0, 50).map(c => ({ id: c.id, type: c.type, name: c.name, volume: c.volume, muted: !!c.muted })),
@@ -1878,31 +1916,73 @@
       appendAgentMessage({ role: 'orchestrator', badge: 'DIR', name: 'Director Orchestrator (' + provider + ')', state: 'done', text: reply });
       if (!actions.length) {
         if ($('#editorAgentProgress')) $('#editorAgentProgress').textContent = 'Replied by ' + provider + '.';
-        setStatus(reply);
-        announce(reply);
+        report(reply);
         return;
       }
       const summary = await executeChatActions(actions, result?.agentPlan || null, editorChatAbort.signal, provider);
-      const finalMsg = 'Finished ' + summary.length + ' agent step' + (summary.length === 1 ? '' : 's') + ' via ' + provider + '. Undo is available.';
-      setStatus(finalMsg);
-      announce(finalMsg);
+      editorChatAbort.signal.throwIfAborted();
+      report(summary.join(' '));
     } catch (e) {
       if (e?.name === 'AbortError' || editorChatAbort?.signal?.aborted) {
         setStatus('Agent workflow stopped.');
         announce('Agent workflow stopped.');
         return;
       }
-      const note = describeCloudAIError(e) + ' Switched to built-in planner.';
-      await runLocalFallback(note);
+      const note = 'Cloud editing is unavailable. Trying built-in editing.';
+      try { await runLocalFallback(note); } catch (fallbackError) {
+        if (!editorChatAbort?.signal.aborted) throw fallbackError;
+        setStatus('Agent workflow stopped.');
+        announce('Agent workflow stopped.');
+      }
     } finally {
       editorAgentBusy = false;
       editorChatAbort = null;
-      if (runBtn) runBtn.disabled = false;
-      if (cancelBtn) cancelBtn.disabled = true;
+      if (runBtn) runBtn.textContent = 'Send';
+      auxiliary.forEach(el => el?.classList.remove('hidden'));
     }
   }
 
   function initEditorChat() {
+    const photoButton = $('#btnPhotosToVideo');
+    const photoInput = $('#photoSequenceFiles');
+    const photoStatus = $('#photoSequenceStatus');
+    photoButton?.addEventListener('click', () => photoInput?.click());
+    photoInput?.addEventListener('change', async () => {
+      const files = Array.from(photoInput.files || []);
+      photoInput.value = '';
+      if (!files.length) return;
+      if (files.length > 20 || files.some(f => f.size > 20 * 1024 * 1024)) {
+        photoStatus.textContent = 'Select up to 20 photos, each below 20 MB.';
+        return;
+      }
+      if (isExporting || editorAgentBusy || cleanupBusy || dialogueBusy) {
+        photoStatus.textContent = 'Wait for the current operation to finish.';
+        return;
+      }
+      photoButton.disabled = true;
+      const epoch = mediaEpoch;
+      photoStatus.textContent = 'Preparing photos locally…';
+      try {
+        const blob = await VoiceCutStudio.renderPhotoSequence(files, (done, total) => {
+          photoStatus.textContent = `Preparing photo ${done} of ${total}.`;
+        });
+        if (epoch !== mediaEpoch || isExporting || editorAgentBusy || cleanupBusy || dialogueBusy) {
+          photoStatus.textContent = 'The editor changed while preparing photos. No video was replaced.';
+          return;
+        }
+        if ((project.videoFile || project.duration || project.clips.length) &&
+            !confirm('Replace the current video with this photo sequence? Save your current project first if you want to keep its edits.')) {
+          photoStatus.textContent = 'Current project unchanged.';
+          return;
+        }
+        loadVideoFile(new File([blob], 'Photo sequence.mp4', {type: blob.type}), () => {
+          project.segments = files.map((file, index) => ({ id: uid(), start: index * 4, end: (index + 1) * 4, label: file.name }));
+          photoStatus.textContent = 'Photos added as four-second sections. Add music or sound effects in Audio.';
+        });
+      } catch (error) {
+        photoStatus.textContent = error?.message || 'Could not create video from these photos.';
+      } finally { photoButton.disabled = false; }
+    });
     renderAgentTeamStrip();
     renderAgentPresets('');
     $('#btnAttachAgentFiles')?.addEventListener('click', () => $('#agentFileInput')?.click());
@@ -1911,9 +1991,19 @@
       e.target.value = '';
     });
     renderAgentAttachments();
-    $('#btnRunEditorChat')?.addEventListener('click', runEditorChat);
+    $('#btnRunEditorChat')?.addEventListener('click', () => {
+      if (!editorAgentBusy) return runEditorChat();
+      editorChatAbort?.abort();
+      if ($('#editorChatSpeak')?.checked) window.speechSynthesis?.cancel();
+      $('#editorChatStatus').textContent = 'Stopping… Completed edits can be undone.';
+    });
+    $('#btnClearEditorPrompt')?.addEventListener('click', () => {
+      const input = $('#editorChatInput');
+      input.value = '';
+      input.focus();
+      renderAgentPresets('');
+    });
     $('#btnCheckCloudAI')?.addEventListener('click', checkCloudAIStatus);
-    $('#btnCancelEditorChat')?.addEventListener('click', () => editorChatAbort?.abort());
     $('#btnUndoAgentEdit')?.addEventListener('click', () => { undo(); renderTextOverlayList(); });
     $('#btnClearAgentFeed')?.addEventListener('click', () => {
       const feed = $('#editorAgentFeed');
@@ -1932,7 +2022,7 @@
         badge: 'DIR',
         name: 'Director Orchestrator',
         state: 'done',
-        text: 'Welcome! Send me one message and I will coordinate our specialist agents for cuts, audio cleanup, Grand Hall Vocal reverb, captions, timed text overlays, music, sound effects, voice-overs, AI images, and AI video clips. Pick a Smart Preset below or connect GROQ_API_KEY for full natural-language AI replies.',
+        text: 'Welcome! Send me one message and I will coordinate our specialist agents for cuts, audio cleanup, Grand Hall Vocal reverb, captions, timed text overlays, music, sound effects, voice-overs, AI images, and AI video clips. Pick a Smart Preset below to see example instructions.',
       });
     }
   }
@@ -1955,33 +2045,14 @@
   function describeCloudAIError(e) {
     const code = String(e?.code || '');
     const status = Number(e?.status || 0);
-    const msg = String(e?.message || '');
-    if (code === 'KEY_NOT_CONFIGURED' || (status === 503 && /not configured|missing/i.test(msg))) {
-      return 'Cloud AI key (GROQ_API_KEY) is not loaded on the live Render server yet. Confirm Render finished redeploying after saving GROQ_API_KEY.';
-    }
-    if (code === 'ACCESS_KEY_REJECTED' || status === 401) {
-      return 'Backend rejected access (401 ACCESS_KEY_REJECTED). Set PUBLIC_MODE=true in Render Environment (or open with #dev-key).';
-    }
-    if (code === 'ORIGIN_DENIED' || status === 403) {
-      return 'Backend blocked this website origin (403 ORIGIN_DENIED). Verify ALLOWED_ORIGIN in Render Environment.';
-    }
-    if (code === 'IP_QUOTA') {
-      return msg || 'Too many AI requests from your network for now. Wait a bit and retry (on-device editing and exporting still work offline).';
-    }
-    if (code === 'HOURLY_LIMIT') {
-      return msg || 'The server hourly AI limit was reached. Wait a moment and retry (on-device editing and exporting still work offline).';
-    }
+    if (code === 'IP_QUOTA') return 'Too many AI requests from your network. Wait a bit and retry.';
+    if (code === 'HOURLY_LIMIT') return 'The app’s hourly AI request limit was reached. Try again later.';
     if (code === 'PROVIDER_QUOTA' || status === 429) {
-      return 'Cloud AI rate limit reached (Groq/OpenAI quota). Wait a moment and retry.';
+      return 'Cloud AI request limit reached. Wait a bit and retry. Local editing is still available.';
     }
-    if (code === 'PROVIDER_BILLING' || status === 402) {
-      return msg || 'Cloud AI provider requires billing or credits.';
-    }
-    if (code === 'PROVIDER_AUTH') {
-      return msg || 'Cloud AI provider rejected GROQ_API_KEY (check for extra spaces, quotes, or revoked key in Render).';
-    }
-    return 'Cloud AI unavailable (' + (msg || 'network issue') + ').';
+    return 'Cloud AI is temporarily unavailable. Try again later or use built-in editing.';
   }
+
   async function checkCloudAIStatus() {
     const statusEl = $('#editorChatStatus');
     const btn = $('#btnCheckCloudAI');
@@ -2116,7 +2187,7 @@
   }
   function restoreSnapshot(snap) {
     pauseAllAudio();
-    currentRequest?.abort(); mediaEpoch++;
+    currentRequest?.abort(); mediaEpoch++; lastTranscriptWords = []; openingIndex = null; markedPreviewEnd = null; activeClipSound = null;
     project = structuredClone(snap);
     if (video.src !== project.videoUrl) { video.src = project.videoUrl || ''; video.load(); }
     applyOriginalNR();
@@ -2798,12 +2869,15 @@
     if (isExporting) { announce('Wait until export finishes before changing the video.', true); return; }
     if (!file) return;
     if (file.size > 2 * 1024 * 1024 * 1024) { announce('Use a video under 2 GB. Larger files can exhaust device memory.',true); return; }
-    currentRequest?.abort(); mediaEpoch++;
+    currentRequest?.abort(); mediaEpoch++; lastTranscriptWords = []; openingIndex = null; markedPreviewEnd = null; activeClipSound = null;
     pauseAllAudio();
     project.captions = [];
     project.trimStart = 0;
     project.markStart = null;
     project.markEnd = null;
+    project.openingClips = [];
+    project.clipAudioRanges = [];
+    openingIndex = null;
     project.freezes = [];
     project.speedRanges = [];
     project.musicAutoFade = { enabled: false, duration: 2 };
@@ -3204,6 +3278,7 @@
       }
     }
     const original = project.originalAudio;
+    const clipSound = (project.clipAudioRanges?.length || (typeof activeClipSound !== 'undefined' && activeClipSound)) ? syncClipSound() : null;
     let t = video.currentTime - project.trimStart;
     let duration = (project.trimEnd || project.duration) - project.trimStart;
     try {
@@ -3216,7 +3291,7 @@
     const timelinePosition = exportTail ? exportTail.position : t;
     const replacementVideoEnd = projectAudioDurationPlan()?.videoDuration ?? duration;
     const replaced = id => VoiceCutCore.replacementIntervals(project.clips,id,replacementVideoEnd,project.extendVideo === true).some(r=>timelinePosition>=r.start && timelinePosition<r.end);
-    const wantedVolume = replaced('original') ? 0 : Math.max(0, Math.min(1, original.volume / 100 * fade));
+    const wantedVolume = replaced('original') ? 0 : Math.max(0, Math.min(1, (clipSound?.volume ?? original.volume) / 100 * fade));
     if (video.volume !== wantedVolume) video.volume = wantedVolume;
     if (!project.clips.length) return;
     const currentTime = video.currentTime;
@@ -3444,6 +3519,7 @@
       // measure straight from the clip start. Feeding the kept start back in
       // as a player time made a song start seconds into itself (or never start)
       // after deleted parts, which sounded like the upload landed elsewhere.
+      if (project.openingClips?.length) return keptPositionNow().pos - clip.startTime;
       return VoiceCutCore.keptPositionAt(VoiceCutCore.ranges(project), currentTime, VoiceCutCore.speedRangesOf(project)) - clip.startTime;
     } catch { return currentTime - clip.startTime; }
   }
@@ -3561,7 +3637,12 @@
   function playVideo() {
     if(isExporting)return;
     if(project.videoFile){
-      try { const ranges=VoiceCutCore.ranges(project); if(video.currentTime<ranges[0].start || video.currentTime>=ranges.at(-1).end-0.015)video.currentTime=ranges[0].start; }
+      markedPreviewEnd = null;
+      try {
+        const ranges=VoiceCutCore.ranges(project);
+        if (VoiceCutCore.openingRanges(project).length && openingIndex === null) { openingIndex = 0; video.currentTime = ranges[0].start; }
+        else if (!VoiceCutCore.openingRanges(project).length && (video.currentTime < ranges[0].start || video.currentTime >= ranges.at(-1).end - 0.015)) video.currentTime = ranges[0].start;
+      }
       catch(e){announce(e.message,true);return;}
     }
     ensureAudioContext();
@@ -3575,19 +3656,29 @@
     announce('Playing video.');
   }
   function pauseVideo() { video.pause(); announce('Video paused.'); }
-  function stopVideo() { video.pause(); video.currentTime = project.trimStart || 0; announce('Video stopped.'); }
+  function stopVideo() { video.pause(); openingIndex = null; markedPreviewEnd = null; video.currentTime = VoiceCutCore.openingRanges(project)[0]?.start ?? (project.trimStart || 0); announce('Video stopped.'); }
   // Position displays follow the kept timeline (after deletes), matching
   // the library, timeline and export summary. Unedited projects read the same.
   function keptPositionNow() {
     try {
       const rs = VoiceCutCore.ranges(project);
-      return { pos: VoiceCutCore.keptPositionAt(rs, video.currentTime, VoiceCutCore.speedRangesOf(project)), total: VoiceCutCore.retainedDuration(project) };
+      if (!project.openingClips?.length) return {pos: VoiceCutCore.keptPositionAt(rs, video.currentTime, VoiceCutCore.speedRangesOf(project)), total: VoiceCutCore.retainedDuration(project)};
+      const speeds = VoiceCutCore.speedRangesOf(project);
+      const index = isExporting ? exportRangeIndex : openingIndex;
+      const range = rs[index];
+      const pos = range ? VoiceCutCore.keptRangesDuration(rs.slice(0,index),speeds) + VoiceCutCore.keptPositionAt([range],video.currentTime,speeds)
+        : openingDuration() + VoiceCutCore.keptPositionAt(VoiceCutCore.mainRanges(project),video.currentTime,speeds);
+      return { pos, total: VoiceCutCore.retainedDuration(project) };
     } catch (e) { return { pos: video.currentTime, total: project.duration }; }
   }
   // Kept-timeline seconds at a player position, mapped the same way overlay
   // clips are mapped by clipWindowOffset, so a clip placed at the playhead
   // starts exactly where the user hears it.
   function keptTimeAt(time) {
+    if (project.openingClips?.length) {
+      if (time === video.currentTime) return keptPositionNow().pos;
+      return openingDuration() + VoiceCutCore.keptPositionAt(VoiceCutCore.mainRanges(project), time, VoiceCutCore.speedRangesOf(project));
+    }
     try { return VoiceCutCore.keptPositionAt(VoiceCutCore.ranges(project), time, VoiceCutCore.speedRangesOf(project)); }
     catch { return Math.max(0, Number(time) || 0); }
   }
@@ -3598,12 +3689,23 @@
   // typed or recorded positions land exactly where the user reads them.
   function playerTimeForKept(kept) {
     try {
-      return VoiceCutCore.playerTimeAtKept(VoiceCutCore.ranges(project), kept, VoiceCutCore.speedRangesOf(project));
+      const rs = VoiceCutCore.ranges(project), speeds = VoiceCutCore.speedRangesOf(project);
+      if (VoiceCutCore.openingRanges(project).length) {
+        let rest = Math.max(0, kept);
+        openingIndex = rs.length - 1;
+        for (let i=0; i<rs.length; i++) {
+          const duration = VoiceCutCore.keptRangeLen(rs[i], speeds);
+          if (rest < duration || i === rs.length - 1) { openingIndex = i; break; }
+          rest -= duration;
+        }
+        return VoiceCutCore.playerTimeAtKept([rs[openingIndex]],rest,speeds);
+      }
+      return VoiceCutCore.playerTimeAtKept(rs, kept, speeds);
     } catch { return Math.max(0, Number(kept) || 0); }
   }
   function keptSeekNow(delta) {
     try {
-      return VoiceCutCore.keptSeekAt(VoiceCutCore.ranges(project), video.currentTime, delta, VoiceCutCore.speedRangesOf(project));
+      return VoiceCutCore.openingRanges(project).length ? playerTimeForKept(keptPositionNow().pos + delta) : VoiceCutCore.keptSeekAt(VoiceCutCore.ranges(project), video.currentTime, delta, VoiceCutCore.speedRangesOf(project));
     } catch (e) {
       return Math.max(project.trimStart, Math.min(project.trimEnd || project.duration, video.currentTime + delta));
     }
@@ -3671,11 +3773,15 @@
   function renderMarkStatus() {
     const el = $('#markStatus');
     if (!el) return;
+    const copies = VoiceCutCore.openingRanges(project).length;
+    $('#openingClipSummary').textContent = copies ? `Opening: ${copies} ${copies === 1 ? 'copy' : 'copies'}, ${formatTimeVerbose(openingDuration())} before the original edit.` : '';
+    $('#btnClearOpening').classList.toggle('hidden', !copies);
     const {ms, me} = getMarks();
+    $('#btnEditMarked').disabled = !project.videoFile || ms === null || me === null || me - ms < 0.05;
     if (ms===null && me===null) el.textContent = 'No marked part yet. Play the video, stop where the part starts, and press Select as Start Time.';
     else if (ms!==null && me===null) el.textContent = `Start marked at ${formatTimeVerbose(ms)}. Play to where the part ends and press Select as End Time.`;
     else if (ms===null) el.textContent = `End marked at ${formatTimeVerbose(me)}. Press Select as Start Time to mark where the part starts.`;
-    else el.textContent = `Marked part: ${formatTimeVerbose(ms)} to ${formatTimeVerbose(me)}, length ${formatTimeVerbose(me-ms)}. Choose Delete Marked Part, Split at Marks, or Keep Only Marked Part.`;
+    else el.textContent = `Marked part: ${formatTimeVerbose(ms)} to ${formatTimeVerbose(me)}, length ${formatTimeVerbose(me-ms)}. Choose Edit This Clip to work on just this selection.`;
   }
   function renderSpeedRanges() {
     captionDefaults();
@@ -3711,6 +3817,107 @@
     if (me-ms<0.05) { announce('Marked part is too short. Mark a longer part.', true); return null; }
     return {ms, me};
   }
+  function openingDuration() {
+    return VoiceCutCore.keptRangesDuration(VoiceCutCore.openingRanges(project), VoiceCutCore.speedRangesOf(project));
+  }
+  function replaceOpeningClips(next) {
+    const previous = openingDuration();
+    project.openingClips = next;
+    const delta = openingDuration() - previous;
+    for (const clip of project.clips) if (!clip.isEnhancedOriginal) clip.startTime = Math.max(0, (Number(clip.startTime) || 0) + delta);
+    video.pause(); openingIndex = null;
+    video.currentTime = VoiceCutCore.ranges(project)[0].start;
+    pushHistory(); renderAll();
+  }
+  function applyMarkedCommand(command, value) {
+    if (!project.videoFile || isExporting || editorAgentBusy || cleanupBusy || dialogueBusy || captionRequestBusy) {
+      throw new Error('Open a video and finish the current operation first.');
+    }
+    if (command === 'remove-opening') { replaceOpeningClips([]); return 'Opening copies removed.'; }
+    const {ms, me} = getMarks();
+    if (!VoiceCutCore.validMarkedRange(project, ms, me)) throw new Error('Mark a continuous part of the video that has not been deleted.');
+    if (command === 'preview') {
+      openingIndex = null;
+      markedPreviewEnd = me;
+      video.currentTime = ms;
+      ensureAudioContext();
+      video.play().catch(() => { markedPreviewEnd = null; announce('Could not play the marked clip.', true); });
+      return 'Playing only the marked clip.';
+    }
+    if (command === 'prepend') {
+      if (!Number.isInteger(value) || value < 1 || value > 10) throw new Error('Choose between 1 and 10 plays.');
+      if (project.freezes?.length) throw new Error('Remove freeze frames before making opening copies.');
+      if (VoiceCutCore.openingRanges(project).length + value > 20) throw new Error('Remove existing opening copies before adding more.');
+      replaceOpeningClips([...Array.from({length:value}, () => ({start:ms,end:me})), ...VoiceCutCore.openingRanges(project)]);
+      return `Added ${value} opening ${value === 1 ? 'copy' : 'copies'} at 0:00. The original edit follows.`;
+    }
+    if (command === 'keep') {
+      if (!confirm('Keep only this marked part and remove any opening copies? You can undo.')) return 'No changes made.';
+      const delta = -openingDuration();
+      project.openingClips = [];
+      for (const clip of project.clips) if (!clip.isEnhancedOriginal) clip.startTime = Math.max(0, (Number(clip.startTime) || 0) + delta);
+      project.trimStart = ms; project.trimEnd = me;
+      video.pause(); openingIndex = null; video.currentTime = ms;
+      pushHistory(); renderAll();
+      return 'Kept only this clip. Undo is available.';
+    }
+    if (project.originalAudio.enhanced) throw new Error('Clip-scoped effects currently require the original audio track. Restore original audio first.');
+    const ranges = project.clipAudioRanges || [];
+    if (ranges.length >= 50) throw new Error('This project has reached its clip audio edit limit.');
+    const previous = VoiceCutCore.clipAudioAt(project, ms);
+    const settings = { start: ms, end: me };
+    if (command === 'volume') {
+      if (!Number.isFinite(value) || value < 0 || value > 100) throw new Error('Enter a volume from 0 to 100%.');
+      settings.volume = value;
+    } else if (command === 'hall') settings.reverb = {...VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN};
+    else if (command === 'dry') settings.reverb = null;
+    else throw new Error('That clip edit is not supported.');
+    const matching = previous?.start === ms && previous.end === me;
+    project.clipAudioRanges = [...ranges.filter(r => !(r.start === ms && r.end === me)), {...(matching ? previous : {}), ...settings}];
+    syncClipSound(); pushHistory();
+    return command === 'volume' ? `Set only this clip’s volume to ${value}%.` : command === 'hall' ? 'Added Grand Hall Vocal only to this clip.' : 'Removed reverb only from this clip.';
+  }
+  function initMarkedClipPanel() {
+    $('#btnClearOpening').addEventListener('click', () => {
+      try { announce(applyMarkedCommand('remove-opening')); } catch (e) { announce(e.message, true); }
+    });
+    $('#btnEditMarked').addEventListener('click', () => {
+      const {ms, me} = getMarks();
+      if (!project.videoFile || !VoiceCutCore.validMarkedRange(project, ms, me)) { announce('Select a continuous part of the loaded video.', true); return; }
+      video.pause();
+      $('#markedClipSummary').textContent = `Source ${formatTimeVerbose(ms)} to ${formatTimeVerbose(me)}. Opening copies use the same clip edits.`;
+      $('#markedAgentReply').textContent = '';
+      showEditorPanel('marked', true); $('#markedClipHeading').focus();
+    });
+    $('#btnCloseMarked').addEventListener('click', () => { video.pause(); showEditorPanel('home', true); $('#btnEditMarked').focus(); });
+    const report = fn => {
+      try { $('#markedAgentReply').textContent = fn(); }
+      catch (e) { $('#markedAgentReply').textContent = e.message; }
+    };
+    for (const [id, command, getValue] of [
+      ['btnPreviewMarked','preview'], ['btnGrandHallMarked','hall'], ['btnDryMarked','dry'], ['btnKeepOnlyMarked','keep'],
+      ['btnPrependMarked','prepend',()=>1], ['btnRepeatMarked','prepend',()=>$('#markedClipRepeats').valueAsNumber],
+      ['btnApplyMarkedVolume','volume',()=>$('#markedClipVolume').valueAsNumber], ['btnRemoveOpening','remove-opening'],
+    ]) $('#' + id).addEventListener('click', () => report(() => applyMarkedCommand(command, getValue?.())));
+    $('#btnMarkedAgentSend').addEventListener('click', () => {
+      const input = $('#markedAgentPrompt');
+      const prompt = input.value.trim().toLowerCase();
+      if (!prompt) return;
+      input.value = '';
+      report(() => {
+        const volume = prompt.match(/^(?:set )?(?:clip )?volume (?:to )?(\d{1,3})\s*%?$/);
+        const repeat = prompt.match(/^(?:repeat|loop)(?: (?:this )?(?:clip|it))? (twice|once|\d+)(?: times?)?(?: at (?:the )?start)?$/);
+        if (volume) return applyMarkedCommand('volume', Number(volume[1]));
+        if (repeat) return applyMarkedCommand('prepend', {twice:2,once:1}[repeat[1]] || Number(repeat[1]));
+        if (/^(?:keep only this clip|keep only this part)$/.test(prompt)) return applyMarkedCommand('keep');
+        if (/^(?:(?:add|apply) )?grand hall(?: vocal| reverb)?$/.test(prompt)) return applyMarkedCommand('hall');
+        if (/^(?:remove|disable) (?:clip )?reverb$/.test(prompt)) return applyMarkedCommand('dry');
+        if (/^(?:duplicate|copy|add)(?: (?:this )?(?:clip|it))? (?:to |at )(?:the )?(?:start|beginning|0:00)$/.test(prompt)) return applyMarkedCommand('prepend', 1);
+        return 'I can edit only this marked clip here. Try “add Grand Hall reverb”, “volume to 60%”, “duplicate to start”, or “repeat twice at the start”.';
+      });
+    });
+  }
+
   function deleteMarkedPart() {
     const m = validMarks(); if (!m) return;
     try {
@@ -4258,16 +4465,26 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   let originalNRChain = null;
   let originalReverbNode = null;
   let lastAppliedOriginalNR = null;
+  function syncClipSound() {
+    const scoped = project.originalAudio.enhanced ? null : VoiceCutCore.clipAudioAt(project, video.currentTime);
+    if (scoped !== activeClipSound) {
+      activeClipSound = scoped;
+      if (scoped?.reverb && !originalSource) { try { ensureOriginalGraph(); } catch {} }
+      applyOriginalNR();
+    }
+    return scoped;
+  }
   function applyOriginalNR(opts = {}) {
     if (!originalSource || !originalGain) return;
     const nrLevel = project.originalAudio?.noiseReduction || 'off';
+    const reverb = activeClipSound && Object.hasOwn(activeClipSound, 'reverb') ? activeClipSound.reverb : project.originalAudio?.reverb;
     if (!originalReverbNode && window.VoiceCutReverb) {
-      originalReverbNode = window.VoiceCutReverb.createWebAudioNode(audioContext, project.originalAudio?.reverb || null);
+      originalReverbNode = window.VoiceCutReverb.createWebAudioNode(audioContext, reverb || null);
       originalReverbNode.output.connect(originalGain);
       originalReverbNode.setPlaying(video && !video.paused);
       lastAppliedOriginalNR = null;
     } else if (originalReverbNode && window.VoiceCutReverb) {
-      originalReverbNode.update(project.originalAudio?.reverb || null, { immediate: opts.immediate !== false });
+      originalReverbNode.update(reverb || null, { immediate: opts.immediate !== false });
       originalReverbNode.setPlaying(video && !video.paused);
     }
     // Avoid disconnecting/reconnecting MediaElementSource when only reverb sliders move (prevents Android/TalkBack audio chopping).
@@ -4487,7 +4704,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true; exportCleanup = null;
     };
     if (window.VoiceCutOfflineProjectAudio && window.VoiceCutOfflineMp4Decoder &&
-        !freezes.length && !VoiceCutCore.speedRangesOf(project).length && project.playbackSpeed === 1) {
+        !freezes.length && !project.clipAudioRanges?.length && !VoiceCutCore.speedRangesOf(project).length && project.playbackSpeed === 1) {
       $('#exportStatus').textContent = 'Preparing audio for export.';
       try {
         const rate = ensureAudioContext().sampleRate;
@@ -4922,6 +5139,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         diag.audioContext = audioContext.state || '';
         return diag;
       };
+      exportRangeIndex = 0;
       await seekTo(ranges[0].start);
       lastCt = null;
       if (exportCancelled) { exportCleanup?.(); return; }
@@ -5131,6 +5349,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             // Pausing them stopped the music for the whole seek plus its
             // restart, and that hole was recorded into the exported file.
             exportCutHold = true;
+            exportRangeIndex = rangeIndex;
             await seekTo(ranges[rangeIndex].start);
             lastCt = null;
             while (freezeIndex < freezes.length && freezes[freezeIndex].at < ranges[rangeIndex].start) freezeIndex++;
@@ -5247,7 +5466,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   }
   async function doExport(exportAttempt = 0) {
     exportAttempt = Number.isInteger(exportAttempt) && exportAttempt >= 0 ? exportAttempt : 0;
-    if (captionRequestBusy || cleanupBusy) { announce('Wait for audio or caption processing to finish.',true); return; }
+    if (captionRequestBusy || cleanupBusy || editorAgentBusy || dialogueBusy) { announce('Wait for audio or caption processing to finish.',true); return; }
+    if (VoiceCutCore.openingRanges(project).length && project.freezes?.length) { announce('Remove freeze frames or opening copies before exporting.', true); return; }
     if (!project.videoUrl || isExporting) { announce('Load a video first, or wait for the current export.'); return; }
     if (!project.videoFile) {
       renderAll();
@@ -5467,6 +5687,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         announce('Export complete.' + lengthWords + formatWords + verdictWords + recorderWarning + ' Preview, then download.', true);
         notifyComplete('Export complete','Your video export is ready. Preview, then download.');
       };
+      exportRangeIndex = 0;
       await seekTo(ranges[0].start);
       lastCt = null;
       if (exportCancelled) { exportCleanup?.(); return; }
@@ -5565,6 +5786,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             // Same cut hold as the direct path: the song keeps playing across
             // the deleted part, so the recording never restarts it.
             exportCutHold = true;
+            exportRangeIndex = rangeIndex;
             await seekTo(ranges[rangeIndex].start);
             lastCt = null;
             while (freezeIndex < freezes.length && freezes[freezeIndex].at < ranges[rangeIndex].start) freezeIndex++;
@@ -6746,7 +6968,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   async function requestServerUpload(endpoint, file, options={}) {
     const backend=backendConfig();
     if(!backend)throw new Error('SERVICE_UNAVAILABLE');
-    const {cloud=false,consent='Upload this file for AI processing? Maximum 10 minutes and 100 MB. Temporary copies expire within 15 minutes.',onProgress=null}=options;
+    const {cloud=false,consent='Upload this file for AI processing? Maximum 10 minutes and 100 MB. Temporary copies expire within 15 minutes.',onProgress=null,signal}=options;
+    signal?.throwIfAborted();
     if(currentRequest)throw new Error('Another server request is running. Wait or cancel it first.');
     if(file?.size>100*1024*1024)throw new Error('Use a file smaller than 100 MB.');
     if(file&&!confirm(consent))throw new Error('Upload cancelled.');
@@ -6754,7 +6977,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const xhr=new XMLHttpRequest();
       currentRequest={abort:()=>xhr.abort()};
       let settled=false;
-      const finish=(fn,val)=>{ if(settled)return; settled=true; currentRequest=null; fn(val); };
+      const abort=()=>xhr.abort();
+      const finish=(fn,val)=>{ if(settled)return; settled=true; signal?.removeEventListener('abort',abort); currentRequest=null; fn(val); };
       xhr.open('POST', String(new URL(endpoint,backend.url)));
       if(backend.key)xhr.setRequestHeader('Authorization','Bearer '+backend.key);
       if(cloud)xhr.setRequestHeader('X-Upload-Consent','yes');
@@ -6773,7 +6997,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       xhr.onerror=()=>{console.warn('VoiceCut service upload failed:',endpoint);finish(reject,new Error('SERVICE_UNAVAILABLE'));};
       xhr.onabort=()=>finish(reject,new Error('Request cancelled or timed out. Your original media is unchanged.'));
       xhr.ontimeout=()=>finish(reject,new Error('Request cancelled or timed out. Your original media is unchanged.'));
-      const body=new FormData(); body.append('file',file); xhr.send(body);
+      const body=new FormData(); body.append('file',file);
+      signal?.addEventListener('abort',abort,{once:true});
+      try { xhr.send(body); } catch (error) { finish(reject,error); }
     });
   }
   async function requestServer(endpoint,file=null,options={}) {
@@ -8605,6 +8831,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#btnSplitVideo').addEventListener('click', splitVideo);
     $('#btnHomeTrim').addEventListener('click', ()=>{ showEditorPanel('edit'); });
     $('#btnHomeSplit').addEventListener('click', splitVideo);
+    initMarkedClipPanel();
+    $('#btnSaveExitEditor').addEventListener('click', async () => {
+      if (isExporting || editorAgentBusy || cleanupBusy || dialogueBusy || captionRequestBusy || isRecording || videoRecording) { announce('Finish the current operation first.', true); return; }
+      const button = $('#btnSaveExitEditor'); button.disabled = true;
+      try {
+        if (project.videoFile) { dirty = true; await silentSave(); }
+        location.hash = '#/home';
+      } catch { announce('Could not save the project. You are still in the editor.', true); }
+      finally { button.disabled = false; }
+    });
     $('#btnMarkStart').addEventListener('click', markStartPoint);
     $('#btnMarkEnd').addEventListener('click', markEndPoint);
     $('#btnClearMarks').addEventListener('click', clearMarks);
@@ -8697,9 +8933,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (!selectedClipId) { announce('No segment selected.'); return; }
       const seg = project.segments.find(s=>s.id===selectedClipId);
       if (seg) {
-        const newSeg = {...seg, id:uid(), start:seg.end, end:Math.min(project.duration, seg.end + (seg.end-seg.start)), label: seg.label+' Copy'};
-        project.segments.push(newSeg);
-        pushHistory(); renderAll(); announce('Segment duplicated.');
+        project.markStart = Math.max(project.trimStart || 0, seg.start);
+        project.markEnd = Math.min(project.trimEnd || project.duration, seg.end);
+        try { announce(applyMarkedCommand('prepend', 1)); } catch(error) { announce(error.message, true); }
       } else {
         const clip = project.clips.find(c=>c.id===selectedClipId);
         if (clip) {
@@ -8712,7 +8948,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     });
     $('#btnCrop').addEventListener('click', ()=>{ showEditorPanel('edit',true); $('#section-edit').scrollIntoView({behavior:'smooth'}); $('#cropPreset').focus(); announce('Crop settings.'); });
     $('#btnRotate').addEventListener('click', ()=>{ showEditorPanel('edit',true); $('#section-edit').scrollIntoView({behavior:'smooth'}); $('#rotateAngle').focus(); announce('Rotation settings.'); });
-    $('#btnFreezeFrame').addEventListener('click', ()=>{ showEditorPanel('edit',true); $('#section-edit').scrollIntoView({behavior:'smooth'}); $('#freezeSeconds').focus(); announce('Freeze frame settings.'); });
+    $('#btnFreezeFrame').addEventListener('click', ()=>{ if (VoiceCutCore.openingRanges(project).length) { announce('Remove opening copies before adding freeze frames.', true); return; } showEditorPanel('edit',true); $('#section-edit').scrollIntoView({behavior:'smooth'}); $('#freezeSeconds').focus(); announce('Freeze frame settings.'); });
     $('#cropPreset').addEventListener('change',(e)=>{project.crop.preset=e.target.value;pushHistory();renderAll();announce(`Crop set to ${e.target.selectedOptions[0].textContent}. Applied at export.`);});
     for(const id of ['cropX','cropY','cropW','cropH']){$('#'+id).addEventListener('change',()=>{
       const v={x:Number($('#cropX').value),y:Number($('#cropY').value),w:Number($('#cropW').value),h:Number($('#cropH').value)};
@@ -8727,6 +8963,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#btnAddFreeze').addEventListener('click',()=>{
       if(!project.videoUrl){announce('Upload a video first.',true);return;}
       const hold=Math.max(1,Math.min(10,Math.round(Number($('#freezeSeconds').value)||2)));
+      if (VoiceCutCore.openingRanges(project).length) { announce('Remove opening copies before adding freeze frames.', true); return; }
       project.freezes.push({id:uid(),at:video.currentTime,hold});
       pushHistory();renderAll();announce(`Freeze frame added at ${formatTimeVerbose(video.currentTime)} for ${hold} seconds.`);
     });
@@ -8982,7 +9219,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     });
     $('#btnDeleteProject').addEventListener('click', ()=>{
       showConfirm(`Delete project ${escapeHTML(project.name)}? This cannot be undone.`, async ()=>{
-        currentRequest?.abort(); mediaEpoch++;
+        currentRequest?.abort(); mediaEpoch++; lastTranscriptWords = []; openingIndex = null; markedPreviewEnd = null; activeClipSound = null;
         clearTimeout(autoSaveTimeout); dirty = false; pauseAllAudio();
         await saveQueue.catch(() => {});
         await VoiceCutStorage.remove(project.id);
@@ -9037,6 +9274,19 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       try {
         const rs = VoiceCutCore.ranges(project);
         const ct = video.currentTime;
+        if (markedPreviewEnd !== null) {
+          if (ct >= markedPreviewEnd - 0.012) { video.pause(); markedPreviewEnd = null; return; }
+          syncAudioPlayback(); previewCutRaf = requestAnimationFrame(stepPreviewCutMonitor); return;
+        }
+        if (VoiceCutCore.openingRanges(project).length && openingIndex !== null) {
+          const current = rs[openingIndex];
+          if (!current || ct >= current.end - 0.012) {
+            openingIndex++;
+            if (!rs[openingIndex]) { video.pause(); openingIndex = null; return; }
+            video.currentTime = rs[openingIndex].start;
+          }
+          syncAudioPlayback(); previewCutRaf = requestAnimationFrame(stepPreviewCutMonitor); return;
+        }
         const next = rs.find(r => ct < r.end - 0.008);
         if (!next) {
           video.pause();
@@ -9085,7 +9335,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const kpNow = keptPositionNow();
       $('#currentPositionDisplay').textContent=`Current: ${formatTime(kpNow.pos)} / Total: ${formatTime(kpNow.total)}`;
       $('#currentPositionDisplay').setAttribute('aria-label', `Current position ${formatTimeVerbose(kpNow.pos)} of ${formatTimeVerbose(kpNow.total)}. Playback speed ${project.playbackSpeed}x`);
-      if(!isExporting && !video.paused && !previewSeekingCut) {
+      if(!isExporting && !video.paused && !previewSeekingCut && markedPreviewEnd === null && openingIndex === null) {
         try {
           const ranges=VoiceCutCore.ranges(project);
           const next=ranges.find(r=>video.currentTime<r.end-0.008);
@@ -9094,6 +9344,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         }catch {video.pause();}
       }
       if (performance.now() >= previewDeclickUntil) syncAudioPlayback();
+    });
+    video.addEventListener('ended', () => {
+      if (isExporting || openingIndex === null) return;
+      const next = VoiceCutCore.ranges(project)[++openingIndex];
+      if (next) { video.currentTime = next.start; video.play().catch(() => {}); }
+      else openingIndex = null;
     });
     video.addEventListener('play', ()=>{
       $('#btnPlay').setAttribute('aria-pressed','true');

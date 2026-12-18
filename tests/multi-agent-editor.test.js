@@ -92,7 +92,8 @@ test('App wires multi-agent UI, init calls, text overlay burn-in, and CI regress
   assert.match(html, /id="textOverlayLayer"/);
   assert.match(html, /web\/text-overlays\.js/);
   assert.match(html, /web\/editor-agents\.js/);
-  assert.match(html, /GROQ_API_KEY/);
+  assert.doesNotMatch(html, /GROQ_API_KEY|dev-key|btnCancelEditorChat/);
+  assert.match(html, /id="btnClearEditorPrompt"/);
 
   assert.match(appJs, /initDialogueCleanup\(\);\s*initVocalReverb\(\);\s*initTextOverlays\(\);\s*initEditorChat\(\);/);
   assert.match(appJs, /streamMix:\s*totalInputBytes\s*>\s*64\s*\*\s*1024\s*\*\s*1024/);
@@ -155,3 +156,12 @@ test('Multi-agent file attachments route video, music, SFX, voice-over, and imag
   assert.match(serverJs, /'useAttachedImage'/);
 });
 
+
+
+test('Caption creation from the open project is distinct from editing existing captions', () => {
+  for (const prompt of ['Generate captions for this video', 'క్యాప్షన్ జనరేట్ చేయి']) {
+    assert.deepEqual(EditorAgents.planLocalMultiAgent(prompt).actions, [{ type: 'generateCaptions' }]);
+  }
+  assert.equal(EditorAgents.planLocalMultiAgent('Make captions word by word').actions[0].type, 'editCaptions');
+  assert.equal(EditorAgents.planLocalMultiAgent('Change captions to word pairs').actions[0].type, 'editCaptions');
+});

@@ -94,7 +94,7 @@ function createApp(options={}) {
   const authorized=(req,res,next)=>{
     if(publicMode) return next();
     const a=Buffer.from(req.headers.authorization||''),b=Buffer.from('Bearer '+key);
-    if(a.length!==b.length||!crypto.timingSafeEqual(a,b)) return res.status(401).json({code:'ACCESS_KEY_REJECTED',error:'Server access key rejected. Check the #dev-key value in the page address.'});
+    if(a.length!==b.length||!crypto.timingSafeEqual(a,b)) return res.status(401).json({code:'ACCESS_KEY_REJECTED',error:'Cloud processing access was rejected.'});
     next();
   };
   app.get('/health',(_,res)=>res.json({status:'ok',version:VERSION,temporaryFileTTLSeconds:900}));
@@ -700,6 +700,8 @@ function createApp(options={}) {
           '{"type":"resetDialogueCleanup"}',
           '{"type":"setReverb","target":"original"|"voiceover","preset":"grand_hall_vocal","enabled":boolean}',
           '{"type":"setSpeed","speed":0.25..4}',
+          'Use the current project video when hasProjectVideo is true. Do not ask to reattach it. For new captions, use generateCaptions; editCaptions is for existing captions. Understand Telugu and mixed-language instructions and reply in the user’s language.',
+          '{"type":"generateCaptions"}',
           '{"type":"editCaptions","instruction":string}',
           '{"type":"addTextOverlay","text":string,"start":number,"end":number,"position":"top"|"center"|"bottom"|"top-left"|"top-right"|"bottom-left"|"bottom-right","style":"clean"|"title"|"lower-third"|"badge"|"neon"|"outline"}',
           '{"type":"removeTextOverlay","query":string}',
@@ -724,6 +726,7 @@ function createApp(options={}) {
             role:String(a?.role||'audio').slice(0,24),
           })):[],
           clips:Array.isArray(body.clips)?body.clips.slice(0,50):[],
+          hasProjectVideo:body.hasProjectVideo===true,
           captionCount:Number(body.captionCount)||0,
           textOverlayCount:Number(body.textOverlayCount)||0,
         });
@@ -738,7 +741,7 @@ function createApp(options={}) {
         }
         const allowed=new Set([
           'useAttachedVideo','useAttachedAudio','useAttachedImage',
-          'cutRange','setVolume','setMute','applyDialogueCleanup','resetDialogueCleanup','setReverb','setSpeed','editCaptions',
+          'cutRange','setVolume','setMute','applyDialogueCleanup','resetDialogueCleanup','setReverb','setSpeed','editCaptions','generateCaptions',
           'addTextOverlay','removeTextOverlay','clearTextOverlays',
           'generateMusic','generateSfx','generateVoiceover','generateImage','generateVideo',
           'requestMusic','requestSfx','requestVoiceover',
@@ -965,7 +968,7 @@ function createApp(options={}) {
         clearTimeout(timer);
         jobState.completedSceneNumbers=[...sceneCache.keys()].map(i=>i+1);
         jobState.status=controller.signal.aborted?'cancelled':'failed';
-        jobState.error=err instanceof ServiceError?err.message:(err?.message||'Video generation failed.');
+        jobState.error=err instanceof ServiceError?err.message:'Video generation failed.';
       } finally {
         if(jobState.workdir) {
           fs.rmSync(jobState.workdir,{recursive:true,force:true});

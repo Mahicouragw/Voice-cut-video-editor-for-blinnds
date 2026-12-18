@@ -172,15 +172,15 @@
   }
 
   function moovBox(opts) {
-    const audioEntry = opts.audioCodec === 'aac'
+    const audioEntry = opts.videoOnly ? null : opts.audioCodec === 'aac'
       ? mp4aEntry(opts.audioChannels, opts.audioSampleRate, opts.audioBitrate, opts.audioAsc)
       : opusEntry(opts.audioChannels, opts.audioSampleRate, opts.opusPreSkip || 384);
     return box('moov',
       mvhdBox(),
       trakBox(1, true, VIDEO_TIMESCALE, opts.width, opts.height,
         avc1Entry(opts.width, opts.height, opts.avcC)),
-      trakBox(2, false, AUDIO_TIMESCALE, 0, 0, audioEntry),
-      box('mvex', trexBox(1), trexBox(2)));
+      ...(audioEntry ? [trakBox(2, false, AUDIO_TIMESCALE, 0, 0, audioEntry)] : []),
+      box('mvex', trexBox(1), ...(audioEntry ? [trexBox(2)] : [])));
   }
 
   // One track fragment. sampleBytes: concatenated raw sample data for data offsets.
@@ -272,6 +272,7 @@
   class WCMuxer {
     constructor(opts) {
       opts = opts || {};
+      this.videoOnly = opts.videoOnly === true;
       this.fragmentUs = opts.fragmentUs || 1000000;
       this.video = []; // pending {ptsUs,durationUs,key,data}
       this.audio = []; // pending {ptsUs,durationUs,data}
@@ -301,12 +302,13 @@
       this._maybeHeader();
     }
     _maybeHeader() {
-      if (this.headerDone || !this.videoCfg || !this.audioCfg) return;
+      if (this.headerDone || !this.videoCfg || (!this.videoOnly && !this.audioCfg)) return;
       this.out.push(ftypBox(), moovBox({
         width: this.videoCfg.width, height: this.videoCfg.height, avcC: this.videoCfg.avcC,
-        audioCodec: this.audioCfg.codec, audioChannels: this.audioCfg.channels,
-        audioSampleRate: this.audioCfg.sampleRate, audioBitrate: this.audioCfg.bitrate,
-        audioAsc: this.audioCfg.asc, opusPreSkip: this.audioCfg.preSkip,
+        videoOnly: this.videoOnly,
+        audioCodec: this.audioCfg?.codec, audioChannels: this.audioCfg?.channels,
+        audioSampleRate: this.audioCfg?.sampleRate, audioBitrate: this.audioCfg?.bitrate,
+        audioAsc: this.audioCfg?.asc, opusPreSkip: this.audioCfg?.preSkip,
       }));
       this.headerDone = true;
     }

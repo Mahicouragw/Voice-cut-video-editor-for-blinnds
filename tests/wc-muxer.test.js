@@ -438,3 +438,18 @@ test('audio ticks read as milliseconds too (every track shares one unit)', () =>
   const durs = truns.flatMap((t) => t.samples.map((s) => s.duration));
   assert.ok(durs.every((d) => d >= 21 && d <= 34), 'all sample lengths are sane ms values');
 });
+
+test('video-only muxing supports two four-second photo sections without an audio track', () => {
+  const mux = new WCMuxer({ videoOnly: true, fragmentUs: 1000000 });
+  mux.setVideoConfig(1280, 720, AVCC);
+  for (let frame = 0; frame < 160; frame++) {
+    mux.addVideoSample(frame * 50000, 50000, frame % 20 === 0, Uint8Array.of(0, 0, 0, 1, 0x65));
+  }
+  const bytes = concat(mux.finish());
+  const boxes = topBoxes(bytes);
+  assert.equal(boxes[0].type, 'ftyp');
+  assert.equal(boxes[1].type, 'moov');
+  const children = topBoxes(bytes.subarray(boxes[1].start + 8, boxes[1].start + boxes[1].size));
+  assert.equal(children.filter(box => box.type === 'trak').length, 1);
+  assert.equal(mux.totalDurations().movie, 8000);
+});

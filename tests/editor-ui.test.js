@@ -447,7 +447,7 @@ test('2.42 inserted music starts where the user stopped, not seconds in',()=>{
   assert.match(app, /return VoiceCutCore\.keptPositionAt\(VoiceCutCore\.ranges\(project\), currentTime, VoiceCutCore\.speedRangesOf\(project\)\) - clip\.startTime/, 'overlay offset measures straight from the kept clip start');
   assert.equal((app.match(/keptWindowOffset\([^)]*clip\.startTime/)||[]).length, 0, 'a kept start is never fed back in as a player time');
   // Placement uses the same kept clock the position display speaks.
-  assert.match(app, /function keptTimeAt\(time\) \{\n    try \{ return VoiceCutCore\.keptPositionAt\(VoiceCutCore\.ranges\(project\), time, VoiceCutCore\.speedRangesOf\(project\)\); \}/, 'placement follows cuts and speeds');
+  assert.match(app, /function keptTimeAt\(time\) \{[\s\S]{0,450}?try \{ return VoiceCutCore\.keptPositionAt\(VoiceCutCore\.ranges\(project\), time, VoiceCutCore\.speedRangesOf\(project\)\); \}/, 'placement follows cuts and speeds');
   // The earlier song stops where the new one starts, in kept seconds.
   assert.match(app, /const gap = Math\.max\(0, startTime - c\.startTime\);/, 'previous song trimmed in kept seconds');
   // The insert spot is picked when the user asks, not after the file dialog.

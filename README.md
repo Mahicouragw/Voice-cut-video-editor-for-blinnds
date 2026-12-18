@@ -14,7 +14,7 @@ The earlier manual alternative remains in [AI_UPDATE_START_HERE.md](AI_UPDATE_ST
 - **Project library:** multiple saved projects on the device with open, rename and delete, plus recent projects on Home and a “Project saved” announcement.
 - **Crop, rotate and freeze-frame export:** percentage-based crop presets plus custom numbers, 90/180/270-degree rotation, and freeze holds — all honored in the exported video.
 - **Automatic AI, no provider menus:** captions need only Generate plus a language and speech source; the backend automatically prefers free Groq, then Deepgram, AssemblyAI, then OpenAI. Noise reduction offers Off/Light/Medium/Strong/Voice Focus with Original/Processed compare, and Reduce Noise automatically uses on-server DeepFilterNet AI, then ElevenLabs cloud isolation, then on-device filters.
-- **No credentials in the user UI:** provider keys live only in backend environment variables. The normal Settings hold only accessibility and editing preferences. The owner connects a backend by setting `BACKEND_URL` in `web/config.js` (or a session-only `#dev-backend`/`#dev-key` page address for testing).
+- **No credentials in the user UI:** provider keys live only in backend environment variables. The normal Settings hold only accessibility and editing preferences. The owner connects a backend by setting `BACKEND_URL` in `web/config.js`; local test pages can override the backend origin without credentials.
 - Friendly failures (“Caption generation is temporarily unavailable…”) with Retry, per-request upload consent, cancel/timeout handling and no automatic paid retries.
 
 Cloud features require your own provider accounts and may cost money. No paid account, API keys or public deployment have been created for you. Automated tests use mocked external responses; live provider quality must be tested after setup. Ordinary editing, manual captions and local filters need no provider key.
@@ -100,7 +100,7 @@ Local editing does not upload media. After cloud consent, the server receives th
 
 **Provider copies/retention and billing are not controlled by our timer.** Cancelling our request does not guarantee a provider refund or stopped provider-side processing. Review provider data policies before using sensitive recordings.
 
-The owner’s `#dev-key` page-address override lives only in the current tab and is forgotten on reload; host environment/provider keys remain valid until their own expiry/rotation/revocation. Local saved projects and downloaded media do not automatically expire. GitHub sign-in waiting has a separate 15-minute helper timeout, not automatic revocation of established GitHub credentials.
+The editor does not accept keys through page addresses. Server-side keys remain valid until their own expiry, rotation, or revocation. A private backend requires an authenticated server-side gateway for the website. Local saved projects and downloaded media do not automatically expire. GitHub sign-in waiting has a separate 15-minute helper timeout, not automatic revocation of established GitHub credentials.
 
 ## Deployment
 - [AI update and patch choices](AI_UPDATE_START_HERE.md)

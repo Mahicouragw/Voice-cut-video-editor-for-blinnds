@@ -20,7 +20,7 @@ This guide applies to the VoiceCut 2.10 app and its optional processing backend 
 | `FAL_KEY` | Optional Cloud Wan-2.1 / Kling / LTX Text-to-Video & Image-to-Video | Same backend Environment page (`https://fal.ai/dashboard/keys`) |
 | `REPLICATE_API_TOKEN` | Optional Replicate Wan-2.1 Video fallback | Same backend Environment page (`https://replicate.com/account/api-tokens`) |
 | *(No key needed)* | **Multilingual AI Voice Narration (`msedge-tts`)**, **RNNoise/DeepFilterNet Cleanup**, **Audio↔Video**, and **Instant Storyboard Video** | Built in — works automatically with zero keys |
-| `SERVER_ACCESS_KEY` | Protects your personal backend against other people using your API credits | Backend Environment **and** VoiceCut private `#dev-key` URL |
+| `SERVER_ACCESS_KEY` | Protects your personal backend against other people using your API credits | Backend environment / authenticated server-side gateway only |
 
 **The website should never receive any provider key.** Only the separate server access key goes into the editor. The backend attaches the appropriate provider key privately when making requests.
 
@@ -129,17 +129,9 @@ This key is not from OpenAI, ElevenLabs, or GitHub. It is your private password 
 
 ## Step 5 — Connect the editor (owner only; no key fields in the normal UI)
 
-The VoiceCut website intentionally has **no server URL or key fields**. Pick one connection method:
+The VoiceCut website intentionally has **no server URL or key fields**. Set `BACKEND_URL` in `web/config.js` to the HTTPS origin of the deployment. The static editor can call a deliberately public, quota-limited processing service. For a private service, deploy an authenticated server-side gateway that validates each user and adds the upstream access key server-side. Changing the URL alone does not authenticate a private service. Do not enable public access solely to work around an authentication error.
 
-**Option A — permanent personal site (recommended).** Edit `web/config.js` in your repository and set `BACKEND_URL` to your Render HTTPS origin (example shape `https://your-service.onrender.com`), commit, and redeploy the website. The editor then uses your backend automatically; provider keys still never appear in the browser.
-
-**Option B — private testing address.** Open the editor with a page address shaped like this (replace both values; keep the `#` part private, exactly like a password):
-
-```text
-https://mahicouragw.github.io/Voice-cut-video-editor-for-blinnds/#/editor?dev-backend=https%3A%2F%2Fyour-service.onrender.com&dev-key=YOUR_64_CHARACTER_KEY
-```
-
-The `#dev-backend`/`#dev-key` part is session-only: it lives in the current tab, is never saved to the project or local storage, and is forgotten when the tab closes. Do not share or screenshot this address.
+Provider API keys and the server access key must never appear in browser URLs, browser source, or saved projects. The local test-only `dev-backend` override changes the origin but carries no credential.
 
 **Verify the connection.** In a private terminal, check which features your backend has configured:
 
@@ -163,7 +155,7 @@ Expect JSON listing captions/isolation availability, the automatic provider orde
 10. Leave **Include captions permanently in exported video** checked to burn them into the video. Uncheck it if you only want separate subtitles.
 11. Download **SRT** and/or **VTT**. These timings automatically account for trim, deleted video segments and playback speed.
 12. Export the video using matching settings, then play the downloaded result. Burned-in text cannot be turned off afterward.
-13. Save the project. Caption edits and media persist locally in the project library. After reloading, reopen your private `#dev-key` page address only if you need another cloud request.
+13. Save the project. Caption edits and media persist locally in the project library. After reloading, use the configured cloud service or authenticated gateway.
 
 This release captions **one chosen source at a time**, not all overlapping speech in the final mix. Generation replaces the current caption list after confirmation; Undo restores the previous list. To caption the exact final mix, first export it, import that exported video, then generate captions for its original audio. After moving a captioned audio clip, regenerate or manually retime its captions.
 
@@ -188,14 +180,14 @@ To keep a recording entirely on your device, choose **This device only** — but
 - A sleeping or crashed host cannot perform wall-clock disk deletion while stopped. Stale files are removed on startup before accepting new requests. Use independent provider-managed lifecycle/audit controls if regulated deletion guarantees are required.
 - **OpenAI and ElevenLabs retention, logging, processing location and billing are separate.** Our 15-minute timer does not erase their copies. Review your account's data controls and the providers' terms before uploading private recordings.
 - Saved local projects, subtitles and downloaded exports do not expire automatically.
-- The server environment keys remain valid until provider expiry/revocation or rotation. Closing the tab only forgets your `#dev-key` page address; it does not revoke the server key.
+- The server environment keys remain valid until provider expiry/revocation or rotation. Closing the tab does not revoke server keys.
 - GitHub authorization codes have their own expiry. The existing deployment helper caps new CLI sign-in waiting at 15 minutes. No GitHub account authorization request has been created by this guide.
 
 ## Troubleshooting — exact distinction between errors
 
 | Error | What to check |
 |---|---|
-| Server access key rejected / HTTP 401 | The `#dev-key` value in the page address must match the backend's `SERVER_ACCESS_KEY`; do not use a provider key. The address override is forgotten when the tab closes. |
+| Server access key rejected / HTTP 401 | Check that the authenticated gateway attaches the server access key and that it matches the backend configuration. Never put a key in a browser URL. |
 | `GROQ_API_KEY`, `DEEPGRAM_API_KEY`, `ASSEMBLYAI_API_KEY`, `OPENAI_API_KEY` or `ELEVENLABS_API_KEY` missing | Add the named key to the **backend Environment**, then redeploy. |
 | OpenAI/ElevenLabs rejected the API key or permissions | The provider key is wrong, revoked, expired, missing endpoint permissions, belongs to the wrong project, or has an IP restriction. Fix it on the server, not in the editor. |
 | Quota/rate limit reached | Check API billing/credits and provider rate limits. A “configured” connection check is not a credit check. There is no automatic paid retry. |
