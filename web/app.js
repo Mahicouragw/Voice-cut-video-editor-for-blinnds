@@ -133,7 +133,7 @@
     edit: ['section-video', 'section-edit'],
     audio: ['section-video', 'section-audio', 'section-voiceover', 'section-sfx', 'section-effects'],
     captions: ['section-video', 'section-captions'],
-    cleanup: ['section-video', 'section-aitools','section-dialogue-cleanup','section-reverb'],
+    cleanup: ['section-video','section-dialogue-cleanup','section-reverb','section-aitools'],
     agent: ['section-video','section-editor-chat','section-text-overlays'],
     marked: ['section-marked-clip'],
     clips: ['section-video', 'section-project', 'section-timeline', 'section-originalaudio'],
