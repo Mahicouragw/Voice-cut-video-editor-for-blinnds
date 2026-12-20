@@ -743,6 +743,33 @@ const path = require('node:path');
   // Record video with the camera: dialog, countdown, stop, review, use as project.
   await page.goto('http://127.0.0.1:3099');
   await page.locator('#homeScreen:not(.hidden)').waitFor();
+  // Home audio workspace renders an edited WAV from decoded PCM.
+  await page.locator('#homeAudioTools').click();
+  await page.locator('#homeEditAudio').click();
+  await page.locator('#a2vAudioInput').setInputFiles(audioPath);
+  await page.locator('#audioToVideoPanel summary').click();
+  await page.locator('#a2vEffect').selectOption('echo');
+  await page.locator('#a2vMusic').setInputFiles(audioPath);
+  const wavEvent = page.waitForEvent('download');
+  await page.locator('#btnSaveEditedAudio').click();
+  const editedWav = path.join(dir, 'home-edited.wav');
+  await (await wavEvent).saveAs(editedWav);
+  assert.equal(fs.readFileSync(editedWav).toString('ascii', 0, 4), 'RIFF');
+  await page.locator('#btnCloseAudioToVideo').click();
+  await page.locator('#homeImageTools').click();
+  await page.locator('#homeEditImage').click();
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>');
+  await page.locator('#imageEditInput').setInputFiles({name:'source.svg',mimeType:'image/svg+xml',buffer:svg});
+  await page.locator('#imageEditRotation').selectOption('90');
+  const pngEvent = page.waitForEvent('download');
+  await page.locator('#btnSaveEditedImage').click();
+  const editedPng = path.join(dir, 'home-edited.png');
+  await (await pngEvent).saveAs(editedPng);
+  const png = fs.readFileSync(editedPng);
+  assert.equal(png.readUInt32BE(16),10);
+  assert.equal(png.readUInt32BE(20),20);
+  await page.locator('#btnCloseEditedImage').click();
+  await page.locator('#homeVideoTools').click();
   await page.locator('#homeRecordVideo').click();
   await page.locator('#videoRecordDialog[open]').waitFor();
   await page.waitForFunction(()=>document.querySelector('#videoRecordCountdown').textContent.includes('Camera ready'),{},{timeout:30000});
@@ -1280,6 +1307,7 @@ const path = require('node:path');
   // AI Video Creation Studio Workspace E2E: TalkBack labels, unified prompt, Image-to-Video upload,
   // async multi-stage polling, Preview Video playback controls, Save to Library, Regenerate confirm, and Edit Video with audio tracks.
   await page.goto('http://127.0.0.1:3099');
+  await page.locator('#homeVideoTools').click();
   await page.locator('#homeGenerateVideo').click();
   await page.locator('#studioScreen:not(.hidden)').waitFor();
   assert.equal(await page.evaluate(()=>document.activeElement && document.activeElement.id), 'studioTitle', 'TalkBack focus lands on Studio heading');

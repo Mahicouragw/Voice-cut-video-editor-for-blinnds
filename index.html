@@ -47,34 +47,9 @@
     </div>
 
     <div class="home-actions" role="group" aria-label="Main actions">
-      <button id="homeUploadVideo" class="primary" aria-label="Upload Video, button. Select a video file to start editing">
-        <span class="icon" aria-hidden="true">🎬</span>
-        <span><strong>Upload Video</strong><br><small style="font-weight:400; color:var(--text2)">MP4, MOV, WebM supported</small></span>
-      </button>
-      <button id="homeMergeVideo" aria-label="Merge Videos, button. Join several video clips into one, in the order you pick them">
-        <span class="icon" aria-hidden="true">🔗</span>
-        <span><strong>Merge Videos</strong><br><small style="font-weight:400; color:var(--text2)">Join clips in order</small></span>
-      </button>
-      <button id="homeRecordVideo" aria-label="Record Video, button. Record a new video with the camera">
-        <span class="icon" aria-hidden="true">📹</span>
-        <span><strong>Record Video</strong><br><small style="font-weight:400; color:var(--text2)">Use camera</small></span>
-      </button>
-      <button id="homeAudioToVideo" aria-label="Audio to Video, button. Turn an audio recording or song into a video with optional cover image, waveform, and captions">
-        <span class="icon" aria-hidden="true">🎵</span>
-        <span><strong>Audio to Video</strong><br><small style="font-weight:400; color:var(--text2)">Turn audio into MP4 video</small></span>
-      </button>
-      <button id="homeVideoToAudio" aria-label="Video to Audio, button. Extract clean audio from any video file">
-        <span class="icon" aria-hidden="true">🔊</span>
-        <span><strong>Video to Audio</strong><br><small style="font-weight:400; color:var(--text2)">Save sound as WAV audio</small></span>
-      </button>
-      <button id="homeGenerateVideo" class="primary" aria-label="Video Generate AI, button. Open the AI Video Studio workspace to create AI videos from text or an image">
-        <span class="icon" aria-hidden="true">✨</span>
-        <span><strong>Video Generate AI</strong><br><small style="font-weight:400; color:var(--text2)">AI Video Creation Studio</small></span>
-      </button>
-      <button id="homeGenerateImage" aria-label="Generate Image, Thumbnail, and Logo, button. Create AI images, YouTube thumbnails, social graphics, and logos">
-        <span class="icon" aria-hidden="true">🖼️</span>
-        <span><strong>Generate Image, Thumbnail &amp; Logo</strong><br><small style="font-weight:400; color:var(--text2)">YouTube, Social &amp; Brand Logos</small></span>
-      </button>
+      <button id="homeAudioTools" aria-controls="homeAudioActions" aria-expanded="false">Audio Tools</button>
+      <button id="homeVideoTools" aria-controls="homeVideoActions" aria-expanded="false">Video Tools</button>
+      <button id="homeImageTools" aria-controls="homeImageActions" aria-expanded="false">Image Tools</button>
       <button id="homeOpenProject" aria-label="Open Project, button. Open a saved project">
         <span class="icon" aria-hidden="true">📂</span>
         <span><strong>Open Project</strong><br><small style="font-weight:400; color:var(--text2)">Continue editing</small></span>
@@ -88,6 +63,52 @@
         <span><strong>Help and Accessibility</strong><br><small style="font-weight:400; color:var(--text2)">Guides & shortcuts</small></span>
       </button>
     </div>
+
+    <div class="home-actions hidden" id="homeAudioActions" role="group" aria-label="Audio tools">
+      <button id="homeEditAudio">Record or Edit Audio</button>
+      <button id="homeAudioToVideo" aria-label="Audio to Video, button. Turn an audio recording or song into a video with optional cover image, waveform, and captions">
+        <span class="icon" aria-hidden="true">🎵</span>
+        <span><strong>Audio to Video</strong><br><small style="font-weight:400; color:var(--text2)">Turn audio into MP4 video</small></span>
+      </button>
+    </div>
+    <div class="home-actions hidden" id="homeVideoActions" role="group" aria-label="Video tools">
+      <button id="homeUploadVideo" class="primary" aria-label="Upload Video, button. Select a video file to start editing">
+        <span class="icon" aria-hidden="true">🎬</span>
+        <span><strong>Upload Video</strong><br><small style="font-weight:400; color:var(--text2)">MP4, MOV, WebM supported</small></span>
+      </button>
+      <button id="homeMergeVideo" aria-label="Merge Videos, button. Join several video clips into one, in the order you pick them">
+        <span class="icon" aria-hidden="true">🔗</span>
+        <span><strong>Merge Videos</strong><br><small style="font-weight:400; color:var(--text2)">Join clips in order</small></span>
+      </button>
+      <button id="homeRecordVideo" aria-label="Record Video, button. Record a new video with the camera">
+        <span class="icon" aria-hidden="true">📹</span>
+        <span><strong>Record Video</strong><br><small style="font-weight:400; color:var(--text2)">Use camera</small></span>
+      </button>
+      <button id="homeVideoToAudio" aria-label="Video to Audio, button. Extract clean audio from any video file">
+        <span class="icon" aria-hidden="true">🔊</span>
+        <span><strong>Video to Audio</strong><br><small style="font-weight:400; color:var(--text2)">Save sound as WAV audio</small></span>
+      </button>
+      <button id="homeGenerateVideo" class="primary" aria-label="Video Generate AI, button. Open the AI Video Studio workspace to create AI videos from text or an image">
+        <span class="icon" aria-hidden="true">✨</span>
+        <span><strong>Video Generate AI</strong><br><small style="font-weight:400; color:var(--text2)">AI Video Creation Studio</small></span>
+      </button>
+    </div>
+    <div class="home-actions hidden" id="homeImageActions" role="group" aria-label="Image tools">
+      <button id="homeEditImage">Edit an Image</button>
+      <button id="homeGenerateImage" aria-label="Generate Image, Thumbnail, and Logo, button. Create AI images, YouTube thumbnails, social graphics, and logos">
+        <span class="icon" aria-hidden="true">🖼️</span>
+        <span><strong>Generate Image, Thumbnail &amp; Logo</strong><br><small style="font-weight:400; color:var(--text2)">YouTube, Social &amp; Brand Logos</small></span>
+      </button>
+    </div>
+    <section class="card hidden" id="imageEditPanel" aria-labelledby="imageEditHeading">
+      <h2 id="imageEditHeading" tabindex="-1">Edit an Image</h2>
+      <label for="imageEditInput">Image file</label><input id="imageEditInput" type="file" accept="image/*">
+      <label for="imageEditRotation">Rotate clockwise</label><select id="imageEditRotation"><option value="0">No rotation</option><option value="90">90 degrees</option><option value="180">180 degrees</option><option value="270">270 degrees</option></select>
+      <label for="imageEditCrop">Center crop</label><select id="imageEditCrop"><option value="0">Keep full image</option><option value="1">Square</option><option value="1.7777778">Landscape 16:9</option><option value="0.5625">Portrait 9:16</option></select>
+      <label for="imageEditWidth">Maximum output width (pixels)</label><input id="imageEditWidth" type="number" min="1" max="4096" value="2048">
+      <div class="flex gap-8 wrap mt-16"><button id="btnSaveEditedImage" class="primary">Download Edited PNG</button><button id="btnCloseEditedImage">Close</button></div>
+      <p id="imageEditStatus" role="status"></p>
+    </section>
 
     <div class="card hidden" id="mergePanel" role="region" aria-labelledby="mergeHeading">
       <h2 id="mergeHeading" tabindex="-1">Merge videos</h2>
@@ -131,7 +152,7 @@
 
     <!-- AUDIO TO VIDEO PANEL -->
     <div class="card hidden" id="audioToVideoPanel" role="region" aria-labelledby="a2vHeading">
-      <h2 id="a2vHeading" tabindex="-1">Audio to Video</h2>
+      <h2 id="a2vHeading" tabindex="-1">Record, Edit or Convert Audio</h2>
       <p style="color:var(--text2)">Choose an audio file, pick an aspect ratio and optional background picture, and create a ready-to-edit MP4 video with live sound bars.</p>
       <div class="grid grid-2">
         <div>
@@ -156,8 +177,15 @@
           <input type="text" id="a2vTitle" placeholder="Episode title or speaker name">
         </div>
       </div>
-      <p style="color:var(--text2); font-size:14px; margin-top:12px;">Your original sound is kept untouched. To reduce noise later, open Cleanup and press Reduce Noise.</p>
+      <div class="flex gap-8 wrap mt-16"><button id="a2vRecord" type="button">Record Audio</button><audio id="a2vRecordingPreview" class="hidden" controls aria-label="Preview microphone recording"></audio></div>
+      <details class="mt-16"><summary>Audio editing and mixer</summary>
+        <label><input id="a2vTrimSilence" type="checkbox"> Trim quiet start and end</label>
+        <label for="a2vEffect">Voice effect</label><select id="a2vEffect"><option value="none">None</option><option value="clarity">Speech clarity (on-device)</option><option value="echo">Light echo</option><option value="isolate">Separate voice (online)</option></select>
+        <label for="a2vMusic">Background music file (optional)</label><input id="a2vMusic" type="file" accept="audio/*">
+        <label for="a2vMusicVolume">Music volume (%)</label><input id="a2vMusicVolume" type="number" min="0" max="100" value="15">
+      </details>
       <div class="flex gap-8 wrap mt-16">
+        <button id="btnSaveEditedAudio">Download WAV</button>
         <button id="btnRunAudioToVideo" class="primary">Create Video &amp; Open in Editor</button>
         <button id="btnCloseAudioToVideo">Close</button>
       </div>
