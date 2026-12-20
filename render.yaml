@@ -11,6 +11,8 @@ services:
         value: https://mahicouragw.github.io
       - key: ALLOW_ANDROID_APP
         value: 'true'
+      - key: GEMINI_API_KEY
+        sync: false
       - key: OPENAI_API_KEY
         sync: false
       - key: ELEVENLABS_API_KEY

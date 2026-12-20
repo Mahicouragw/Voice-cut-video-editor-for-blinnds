@@ -346,12 +346,8 @@
             </div>
           </div>
           <div>
-            <span class="studio-static-label" id="studioModelLabel">AI Model</span>
-            <div class="studio-auto-badge" role="status" aria-labelledby="studioModelLabel">
-              <span class="studio-dot" aria-hidden="true"></span>
-              <strong>AI Model: Auto</strong>
-            </div>
-            <small style="display:block; margin-top:6px; color:var(--text2);">Automatically selects compatible AI video, voice, music, and sound engines.</small>
+            <label for="studioVideoModel">Video model</label>
+            <select id="studioVideoModel"><option value="auto">Automatic</option></select>
           </div>
         </div>
 
@@ -409,6 +405,18 @@
         <details id="studioAdvancedDetails" class="studio-advanced mt-16">
           <summary>Advanced Settings</summary>
           <div class="grid grid-3 mt-16">
+            <div>
+              <label for="studioTtsModel">Narration voice engine</label>
+              <select id="studioTtsModel"><option value="auto">Automatic</option></select>
+            </div>
+            <div>
+              <label for="studioMusicModel">Music model</label>
+              <select id="studioMusicModel">
+                <option value="stable-audio">Stable Audio Open</option>
+                <option value="ace-step">ACE-Step</option>
+                <option value="musicgen">MusicGen</option>
+              </select>
+            </div>
             <div>
               <label for="studioNarrationPref">Voice Narration</label>
               <select id="studioNarrationPref">

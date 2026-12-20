@@ -109,7 +109,7 @@ function cleanProviderKey(v) {
   if((s.startsWith('"')&&s.endsWith('"'))||(s.startsWith("'")&&s.endsWith("'"))) s=s.slice(1,-1).trim();
   return s||undefined;
 }
-function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cfAccountId,cfApiToken,pollinationsKey,falKey,replicateToken,hfToken,voiceSeparationSpace,gradioClientImpl,edgeTtsImpl,googleTtsImpl,fetchImpl=fetch}={}) {
+function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cfAccountId,cfApiToken,pollinationsKey,falKey,replicateToken,hfToken,voiceSeparationSpace,gradioClientImpl,edgeTtsImpl,googleTtsImpl,geminiKey,geminiTtsModel,fetchImpl=fetch}={}) {
   openaiKey=cleanProviderKey(openaiKey);elevenKey=cleanProviderKey(elevenKey);groqKey=cleanProviderKey(groqKey);
   deepgramKey=cleanProviderKey(deepgramKey);assemblyKey=cleanProviderKey(assemblyKey);
   cfAccountId=cleanProviderKey(cfAccountId);cfApiToken=cleanProviderKey(cfApiToken);
@@ -261,6 +261,7 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
         tts:[
           {id:'auto',label:'Auto (Best Free Multilingual Voice)'},
           {id:'edge-neural',label:'Microsoft Edge Neural TTS v2 (Telugu, Hindi, Tamil + 20 langs)'},
+          ...(geminiKey ? [{id:'gemini-tts',label:'Google Gemini TTS'}] : []),
           {id:'google-tts',label:'Google Translate TTS (Unlimited Keyless Multi-language)'},
           {id:'qwen3-tts',label:'Qwen3-TTS 1.7B Neural (Hugging Face ZeroGPU)'},
           ...(openaiKey?[{id:'openai-tts',label:'OpenAI TTS-1'}]:[]),
@@ -900,6 +901,31 @@ function createProviders({openaiKey,elevenKey,groqKey,deepgramKey,assemblyKey,cf
       const voice=pickEdgeVoice(langCode,gender);
       const prosody=pickVoiceProsody(style);
       const picked=String(model||'auto').toLowerCase();
+      if(picked==='gemini-tts') {
+        if(!geminiKey) throw new ServiceError(503,'KEY_NOT_CONFIGURED','Google Gemini voice is not configured.');
+        const modelId=encodeURIComponent(geminiTtsModel || 'gemini-2.5-flash-preview-tts');
+        const voiceName=gender==='male'?'Charon':'Kore';
+        const response=await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`,{
+          method:'POST',headers:{'x-goog-api-key':geminiKey,'Content-Type':'application/json'},redirect:'error',signal,
+          body:JSON.stringify({contents:[{parts:[{text:`Read this aloud verbatim in its original language. Do not translate or add words.\n\n${clean}`}]}],
+            generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName}}}}}),
+        });
+        if(!response.ok) {
+          await response.body?.cancel().catch(()=>{});
+          throw new ServiceError(502,'PROVIDER_UNAVAILABLE',`Google Gemini voice failed (HTTP ${response.status}).`);
+        }
+        const result=await readJSON(response,24*1024*1024,signal,'Google Gemini TTS');
+        const audio=result.candidates?.[0]?.content?.parts?.map(p=>p.inlineData).find(p=>p?.data && /^audio\/L16;/i.test(p.mimeType||'') && /;\s*rate=24000(?:;|$)/i.test(p.mimeType));
+        const pcm=Buffer.from(audio?.data||'','base64');
+        if(pcm.length<240 || pcm.length%2) throw new ServiceError(502,'TTS_EMPTY','Google Gemini returned no supported narration audio.');
+        const header=Buffer.alloc(44);
+        header.write('RIFF');header.writeUInt32LE(pcm.length+36,4);header.write('WAVEfmt ',8);
+        header.writeUInt32LE(16,16);header.writeUInt16LE(1,20);header.writeUInt16LE(1,22);
+        header.writeUInt32LE(24000,24);header.writeUInt32LE(48000,28);header.writeUInt16LE(2,32);header.writeUInt16LE(16,34);
+        header.write('data',36);header.writeUInt32LE(pcm.length,40);
+        return {bytes:Buffer.concat([header,pcm]),mime:'audio/wav',voice:voiceName,provider:'Google Gemini TTS'};
+      }
+
 
       // 1. Free keyless Microsoft Edge Neural TTS v2 (msedge-tts >= 2.1.1 with v2 Sec-MS-GEC token; supports Telugu, Hindi, Tamil, English + 20+ languages + prosody pitch/rate/volume).
       const runEdgeNeural=async()=>{

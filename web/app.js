@@ -7134,6 +7134,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if ([...el.options].some(o => o.value === prev)) el.value = prev;
       };
       fillSelect('#genVideoModel', models.video);
+      fillSelect('#studioVideoModel', models.video);
+      const gemini = models.tts?.find(m => m.id === 'gemini-tts');
+      if (gemini && $('#studioTtsModel')) {
+        fillSelect('#studioTtsModel', [gemini, {id:'auto', label:'Automatic'}]);
+        $('#studioTtsModel').value = gemini.id;
+      }
       fillSelect('#extendVideoModel', models.video);
       fillSelect('#genImageModel', models.image);
       fillSelect('#genVideoTtsModel', models.tts);
@@ -7501,6 +7507,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       let finalMusicVolume = null;
       let finalCanRemixMusic = false;
       let finalSceneWarnings = [];
+      let finalAudioWarnings = [];
+      const videoModel = $('#studioVideoModel')?.value || 'auto';
+      const ttsModel = $('#studioTtsModel')?.value || 'auto';
+      const musicModel = $('#studioMusicModel')?.value || 'stable-audio';
       let usedLegacyPipeline = false;
 
       let created = null;
@@ -7521,6 +7531,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             voicePreference,
             musicPreference,
             sfxPreference,
+            videoModel, ttsModel, musicModel,
             ...(resumeJobId && !String(resumeJobId).startsWith('local_') ? { resumeJobId } : {}),
             ...(Number.isInteger(regenerateSceneIndex) ? { regenerateSceneIndex } : {}),
           },
@@ -7574,6 +7585,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         finalDurationSec = statusData.durationSec || duration;
         finalMusicVolume = Number.isFinite(Number(statusData.musicVolume)) ? Math.max(0, Math.min(100, Math.round(Number(statusData.musicVolume)))) : null;
         finalCanRemixMusic = Boolean(statusData.canRemixMusic);
+        finalAudioWarnings = Array.isArray(statusData.audioWarnings) ? statusData.audioWarnings : [];
         finalSceneWarnings = Array.isArray(statusData.sceneWarnings) ? statusData.sceneWarnings : [];
 
         renderStudioStageProgress('exporting', 'Preparing Download', finalAnalysis);
@@ -7610,7 +7622,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           );
           const isSingle = scenes.length === 1;
           const clipBlob = await requestServerJson('/api/generate-video', {
-            model: 'auto',
+            model: videoModel, ttsModel, musicModel,
             prompt: sc.visualPrompt,
             aspectRatio: ['16:9', '9:16', '1:1'].includes(aspectRatio) ? aspectRatio : (aspectRatio === '4:5' ? '9:16' : '16:9'),
             duration: sc.providerDurationSec,
@@ -7649,7 +7661,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               language: finalAnalysis.narrationLanguage,
               gender: finalAnalysis.voiceGender,
               style: finalAnalysis.voiceStyle,
-              model: 'auto',
+              model: ttsModel,
             }, { timeoutMs: 90000 });
             if (ttsBlob instanceof Blob && ttsBlob.size > 100) narrationBlob = ttsBlob;
             else announce('Narration came back empty and was skipped.', true);
@@ -7664,7 +7676,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             const mBlob = await requestServerJson('/api/generate-music', {
               prompt: finalAnalysis.musicPrompt,
               duration: Math.min(45, duration),
-              model: 'auto',
+              model: musicModel,
             }, { timeoutMs: 120000 });
             if (mBlob instanceof Blob && mBlob.size > 100) musicBlob = mBlob;
             else announce('Background music came back empty and was skipped.', true);
@@ -7780,9 +7792,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       }
       studioState.lastFailedJobId = null;
 
-      renderStudioStageProgress('ready', 'Completed', finalAnalysis);
+      const completionLabel = finalAudioWarnings.length ? 'Completed with missing audio' : 'Completed';
+      if (finalAudioWarnings.length) {
+        const warning = 'Requested audio is missing: ' + finalAudioWarnings.map(w => `${w.stem} — ${w.message}`).join('; ');
+        const status = $('#studioActionStatus');
+        if (status) status.textContent = [status.textContent, warning].filter(Boolean).join(' ');
+        announce(warning, true);
+      }
+      renderStudioStageProgress('ready', completionLabel, finalAnalysis);
       if ($('#studioCurrentStageBadge')) {
-        $('#studioCurrentStageBadge').textContent = 'Completed';
+        $('#studioCurrentStageBadge').textContent = completionLabel;
         $('#studioCurrentStageBadge').className = 'badge success';
       }
 

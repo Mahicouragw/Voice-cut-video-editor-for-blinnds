@@ -704,7 +704,7 @@ class VideoGenerationService {
     return null;
   }
 
-  async generateScenes({ plan, analysis, initialImageDataUrl, workdir, sceneCache = null, regenerateSceneIndex = null, sceneWarnings = null, onProgress }, signal) {
+  async generateScenes({ plan, analysis, initialImageDataUrl, workdir, sceneCache = null, regenerateSceneIndex = null, sceneWarnings = null, onProgress, model = 'auto' }, signal) {
     const generatedScenes = [];
     let continuityFrameDataUrl = initialImageDataUrl || null;
 
@@ -753,7 +753,7 @@ class VideoGenerationService {
           aspectRatio: analysis.aspectRatio,
           duration: scene.providerDurationSec,
           imageDataUrl: useImage,
-          model: 'auto',
+          model,
         }, signal);
       } catch (err) {
         if (signal?.aborted || !isContinuityFrame) throw err;
@@ -764,7 +764,7 @@ class VideoGenerationService {
           aspectRatio: analysis.aspectRatio,
           duration: scene.providerDurationSec,
           imageDataUrl: null,
-          model: 'auto',
+          model,
         }, signal);
       }
 
@@ -801,7 +801,7 @@ class VoiceGenerationService {
     this.providers = providers;
   }
 
-  async generate({ analysis, workdir, onProgress }, signal) {
+  async generate({ analysis, workdir, onProgress, model = 'auto' }, signal) {
     if (!analysis.narrationRequested || !analysis.narrationScript || !this.providers.synthesizeSpeech) {
       return null;
     }
@@ -811,7 +811,7 @@ class VoiceGenerationService {
       language: analysis.narrationLanguage || 'en',
       gender: analysis.voiceGender || 'female',
       style: analysis.voiceStyle || 'auto',
-      model: 'auto',
+      model,
     }, signal);
     if (!res?.bytes || res.bytes.length < 100) return null;
     const ext = (res.mime || '').includes('wav') ? 'wav' : 'mp3';
@@ -848,7 +848,7 @@ class MusicGenerationService {
    * more passes with a continuation prompt are requested until the target is
    * covered (bounded, so a provider that always returns 6s cannot spin forever).
    */
-  async generate({ analysis, targetDurationSec, workdir, onProgress }, signal) {
+  async generate({ analysis, targetDurationSec, workdir, onProgress, model = 'auto' }, signal) {
     if (!analysis.musicRequested || !this.providers.generateMusic) return null;
     onProgress?.({ stage: 'music', label: 'Generating Background Music' });
     const target = Math.max(4, Math.min(300, Math.ceil(Number(targetDurationSec) || 15)));
@@ -871,7 +871,7 @@ class MusicGenerationService {
         : `${analysis.musicPrompt}, continuous section ${pass + 1}, seamless musical continuation, same instruments and tempo, no vocals`;
       let res = null;
       try {
-        res = await this.providers.generateMusic({ prompt, duration: requestSec, model: 'auto' }, signal);
+        res = await this.providers.generateMusic({ prompt, duration: requestSec, model }, signal);
       } catch (e) {
         if (signal?.aborted) throw e;
         if (pass === 0) throw e;
@@ -1109,7 +1109,7 @@ class VideoRenderingService {
 /**
  * 9. AudioVideoSynchronizer & 10. ExportService
  * Normalizes voice narration, background music, and environmental sound effects,
- * applies automatic voice-priority ducking (`sidechaincompress` / balanced stems),
+ * mixes decoded stems at fixed levels,
  * anti-clipping limiter, smooth fade-in/fade-out, and exports synchronized MP4 (`+faststart`).
  */
 class AudioVideoSynchronizer {
@@ -1257,29 +1257,13 @@ class ExportService {
       ? Math.max(0, Math.min(100, Number(musicVolumePct)))
       : defaultMusicPct;
     const musicGain = (resolvedMusicPct / 100).toFixed(3);
-    const fallbackMusicGain = (hasVoice ? Math.min(resolvedMusicPct / 100, 0.25) : resolvedMusicPct / 100).toFixed(3);
-
-    if (hasVoice && musicIdx > 0 && resolvedMusicPct > 0) {
-      // Dynamic sidechain ducking at the user's chosen music level (default 15%, adjustable 0-100% including 5%/6%/10%/20%).
-      filterChains.push(
-        `[${voiceIdx}:a]apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS,asplit=2[vmain][vsc]`
-      );
-      filterChains.push(
-        `[${musicIdx}:a]volume=${musicGain},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mraw]`
-      );
-      filterChains.push(
-        `[mraw][vsc]sidechaincompress=threshold=0.025:ratio=6:attack=35:release=420:makeup=1[mduck]`
-      );
-      mixLabels.push('[vmain]', '[mduck]');
-    } else {
-      if (voiceIdx > 0) {
-        filterChains.push(`[${voiceIdx}:a]volume=1.0,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[vmain]`);
-        mixLabels.push('[vmain]');
-      }
-      if (musicIdx > 0 && resolvedMusicPct > 0) {
-        filterChains.push(`[${musicIdx}:a]volume=${musicGain},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mmain]`);
-        mixLabels.push('[mmain]');
-      }
+    if (voiceIdx > 0) {
+      filterChains.push(`[${voiceIdx}:a]volume=1.0,apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[vmain]`);
+      mixLabels.push('[vmain]');
+    }
+    if (musicIdx > 0 && resolvedMusicPct > 0) {
+      filterChains.push(`[${musicIdx}:a]volume=${musicGain},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[mmain]`);
+      mixLabels.push('[mmain]');
     }
 
     if (sfxIdx > 0) {
@@ -1302,7 +1286,7 @@ class ExportService {
 
     const fadeOutStart = Math.max(0, finalDur - 0.3).toFixed(3);
     filterChains.push(
-      `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95,afade=t=in:st=0:d=0.05,afade=t=out:st=${fadeOutStart}:d=0.28[aout]`
+      `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=0:latency=1,afade=t=in:st=0:d=0.05,afade=t=out:st=${fadeOutStart}:d=0.28[aout]`
     );
 
     ffArgs.push(
@@ -1316,34 +1300,7 @@ class ExportService {
       '-y', outPath
     );
 
-    try {
-      await runFfmpegBin(this.ffmpegBin, ffArgs, signal);
-    } catch {
-      // Fallback mix without sidechaincompress if older FFmpeg build lacks sidechaincompress
-      const simpleArgs = ['-nostdin', '-v', 'error', '-threads', '2', '-i', visualPath];
-      activeStems.forEach(s => simpleArgs.push('-i', s.path));
-      const parts = activeStems.map((s, idx) => {
-        const g = s.type === 'voice' ? '1.00' : (s.type === 'music' ? fallbackMusicGain : (hasVoice ? '0.36' : '0.72'));
-        return `[${idx + 1}:a]volume=${g},apad,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[sa${idx}]`;
-      });
-      const inputs = activeStems.map((_, idx) => `[sa${idx}]`).join('');
-      const graph = [
-        ...(padSec > 0.08 ? [`[0:v]tpad=stop_mode=clone:stop_duration=${padSec.toFixed(3)}[vpad]`] : []),
-        ...parts,
-        `${inputs}amix=inputs=${activeStems.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`,
-      ].join(';');
-      simpleArgs.push(
-        '-filter_complex', graph,
-        '-map', padSec > 0.08 ? '[vpad]' : '0:v:0',
-        '-map', '[aout]',
-        '-t', finalDur.toFixed(3),
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac', '-b:a', '192k',
-        '-movflags', '+faststart',
-        '-y', outPath
-      );
-      await runFfmpegBin(this.ffmpegBin, simpleArgs, signal);
-    }
+    await runFfmpegBin(this.ffmpegBin, ffArgs, signal);
 
     return { masteredPath: outPath, bytes: fs.readFileSync(outPath), durationSec: finalDur, musicVolumePct: resolvedMusicPct };
   }
@@ -1408,6 +1365,7 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         plan,
         analysis,
         initialImageDataUrl: input.imageDataUrl || null,
+        model: input.videoModel,
         workdir,
         sceneCache,
         regenerateSceneIndex,
@@ -1426,7 +1384,9 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         let lastError = null;
         for (let attempt = 1; attempt <= 2; attempt++) {
           try {
-            return await run();
+            const result = await run();
+            if (!result) throw new Error('Provider returned no usable audio.');
+            return result;
           } catch (e) {
             if (signal?.aborted) throw e;
             lastError = e;
@@ -1442,7 +1402,7 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
       // Generate Voice Narration (only if requested)
       let voice = null;
       if (analysis.narrationRequested) {
-        voice = await generateStem('narration', () => voiceService.generate({ analysis, workdir, onProgress }, signal));
+        voice = await generateStem('narration', () => voiceService.generate({ analysis, workdir, onProgress, model: input.ttsModel }, signal));
         if (voice?.provider) methods.push(voice.provider);
       }
 
@@ -1452,6 +1412,7 @@ function createStudioPipeline({ providers, ffmpegPath, ffprobePath } = {}) {
         music = await generateStem('music', () => musicService.generate({
           analysis,
           targetDurationSec: analysis.requestedDurationSec,
+          model: input.musicModel || 'stable-audio',
           workdir,
           onProgress,
         }, signal));
