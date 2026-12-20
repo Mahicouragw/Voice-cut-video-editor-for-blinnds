@@ -732,7 +732,7 @@
       );
     } catch (e) {
       const msg = e?.message === 'SERVICE_UNAVAILABLE'
-        ? 'Neural voice separation server is unavailable right now. Use "Close-Mic Only (5 cm) — Max Isolation" offline instead.'
+        ? 'Neural voice separation server is unavailable right now. Try "Clear Foreground Voice" offline for speech clarity. It reduces background sound but does not separate overlapping speakers.'
         : 'Neural voice separation stopped: ' + (e?.message || e);
       setStatus(msg);
       announce(msg, true);
@@ -2714,26 +2714,63 @@
       : 'Clips keep the silence at their start and end, exactly as recorded.');
   }
   function showMergePanel(fs) {
+    if (mergeRunning) return;
     mergeFiles = fs; mergeCancelled = false;
     const list = $('#mergeFileList'); list.innerHTML = '';
     fs.forEach((f, i) => {
       const li = document.createElement('li');
       li.textContent = 'Clip ' + (i + 1) + ': ' + (f.name || 'clip') + ', ' + (f.size > 1048576 ? (Math.round(f.size / 104857.6) / 10) + ' MB' : Math.max(1, Math.round(f.size / 1024)) + ' KB');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', `Remove clip ${i+1}: ${f.name || 'clip'}`);
+      remove.addEventListener('click', () => showMergePanel(mergeFiles.filter((_,index) => index !== i)));
+      li.append(' ',remove);
       list.appendChild(li);
     });
     $('#mergePanel').classList.remove('hidden');
     $('#mergeProgress').style.display = 'none'; $('#mergeProgress').value = 0;
     $('#mergeStatus').textContent = '';
-    $('#btnStartMerge').disabled = false; $('#btnCancelMerge').disabled = false;
-    syncMergeGapControls();
-    announce('Picked ' + fs.length + ' clips. They will join in this order. ' + fs.map((f, i) => (i + 1) + ': ' + (f.name || 'clip')).join('. ') + '. Choose the silence between clips, then press Merge these clips, or Cancel.', true);
+    $('#btnStartMerge').disabled = fs.length < 2; $('#btnCancelMerge').disabled = false;
+    $('#mergeStatus').textContent = fs.length < 2 ? 'Add at least two clips from Files or Saved Projects.' : `${fs.length} clips ready. They will merge in the order listed.`;
     $('#mergeHeading').focus();
   }
+  async function showMergeProjectPicker() {
+    const button = $('#btnMergeShowProjects'), picker = $('#mergeProjects');
+    const open = picker.classList.contains('hidden');
+    picker.classList.toggle('hidden', !open);
+    button.setAttribute('aria-expanded',String(open));
+    if (!open) return;
+    const select = $('#mergeProjectSelect'), add = $('#btnMergeAddProject');
+    add.disabled = true;
+    select.replaceChildren();
+    try {
+      const projects = await VoiceCutStorage.list();
+      for (const project of projects) select.add(new Option(project.name,project.id));
+      if (projects.length) { add.disabled = false; if (!picker.classList.contains('hidden')) select.focus(); }
+      else $('#mergeStatus').textContent = 'No saved projects. You can add clips from Files.';
+    } catch { $('#mergeStatus').textContent = 'Could not read your saved projects. You can add clips from Files.'; }
+  }
+  async function addMergeProjectVideo() {
+    const button = $('#btnMergeAddProject');
+    if (mergeRunning || button.disabled) return;
+    button.disabled = true;
+    try {
+      const saved = await VoiceCutStorage.get($('#mergeProjectSelect').value);
+      if (!(saved.videoFile instanceof Blob) || !saved.videoFile.size) throw new Error('This project has no source video.');
+      if (mergeRunning || $('#mergePanel').classList.contains('hidden')) return;
+      const videoFile = saved.videoFile instanceof File ? saved.videoFile : new File([saved.videoFile],`${saved.name || 'Project'}.mp4`,{type:saved.videoFile.type});
+      showMergePanel([...mergeFiles,videoFile]);
+    } catch (e) { $('#mergeStatus').textContent = e.message || 'Could not add the project video.'; }
+    finally { button.disabled = false; }
+  }
   async function startMerge() {
-    if (mergeRunning || !mergeFiles.length) return;
+    if (mergeRunning || mergeFiles.length < 2) return;
     if (!window.VoiceCutMerge || !window.VoiceCutMerge.mergeMp4Files) { announce('Merging did not load. Reload the app and try again.', true); return; }
     mergeRunning = true; mergeCancelled = false;
     $('#btnStartMerge').disabled = true;
+    const sourceControls = $$('#mergePanel button:not(#btnCancelMerge):not(#btnStartMerge)').filter(b => !b.disabled);
+    sourceControls.forEach(b => b.disabled = true);
     $('#mergeProgress').style.display = 'block';
     let lastPct = -1;
     let mergeFailed = false;
@@ -2768,6 +2805,7 @@
     } finally {
       mergeRunning = false;
       $('#mergeProgress').style.display = 'none';
+      sourceControls.forEach(b => b.disabled = false);
       $('#btnStartMerge').disabled = false;
       if (!mergeFailed) {
         mergeFiles = [];
@@ -7134,6 +7172,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if ([...el.options].some(o => o.value === prev)) el.value = prev;
       };
       fillSelect('#genVideoModel', models.video);
+      fillSelect('#studioVideoModel', models.video);
+      const gemini = models.tts?.find(m => m.id === 'gemini-tts');
+      if (gemini && $('#studioTtsModel')) {
+        fillSelect('#studioTtsModel', [gemini, {id:'auto', label:'Automatic'}]);
+        $('#studioTtsModel').value = gemini.id;
+      }
       fillSelect('#extendVideoModel', models.video);
       fillSelect('#genImageModel', models.image);
       fillSelect('#genVideoTtsModel', models.tts);
@@ -7165,7 +7209,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   }
 
   function closeHomeStudioPanels() {
-    for (const id of ['#audioToVideoPanel', '#videoToAudioPanel', '#generateVideoPanel', '#generateImagePanel']) {
+    if (homeMic?.state === 'recording') homeMic.stop();
+    if (!mergeRunning) $('#mergePanel')?.classList.add('hidden');
+    for (const id of ['#imageEditPanel', '#audioToVideoPanel', '#videoToAudioPanel', '#generateVideoPanel', '#generateImagePanel']) {
       $(id)?.classList.add('hidden');
     }
   }
@@ -7181,22 +7227,163 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
 
   let lastGeneratedPngBlob = null;
 
-  async function runAudioToVideoFlow() {
+  let homeMic = null, homeMicPending = false, homeRecording = null, homeRecordingUrl = '', homeAudioBusy = false;
+
+  function setHomeTools(kind) {
+    if (homeAudioBusy) { announce('Wait for the audio render to finish.', true); return; }
+    closeHomeStudioPanels();
+    for (const group of ['Audio', 'Video', 'Image']) {
+      const open = group === kind;
+      $(`#home${group}Tools`).setAttribute('aria-expanded', String(open));
+      $(`#home${group}Actions`).classList.toggle('hidden', !open);
+    }
+  }
+
+  async function toggleHomeRecording() {
+    if (homeMic?.state === 'recording') { homeMic.stop(); return; }
+    if (homeMicPending || homeMic || homeAudioBusy) return;
+    const status = $('#a2vStatus'), button = $('#a2vRecord');
+    const stopTracks = stream => stream?.getTracks().forEach(track => track.stop());
+    let stream;
+    homeMicPending = true;
+    button.disabled = true;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('Microphone recording is unavailable in this browser. You can still open an audio file.');
+      stream = await navigator.mediaDevices.getUserMedia({audio:true});
+      if ($('#audioToVideoPanel').classList.contains('hidden') || $('#homeScreen').classList.contains('hidden')) { stopTracks(stream); return; }
+      const recorder = new MediaRecorder(stream), chunks = [];
+      let failed = false;
+      homeMic = recorder;
+      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+      recorder.onerror = () => { failed = true; stopTracks(stream); homeMic = null; button.textContent = 'Record Audio'; status.textContent = 'Recording failed. Try again or choose a file.'; };
+      recorder.onstop = () => {
+        stopTracks(stream);
+        homeMic = null;
+        button.textContent = 'Record Audio';
+        if (failed || !chunks.length) return;
+        homeRecording = new File(chunks, 'voice-recording', {type:recorder.mimeType || chunks[0].type});
+        const preview = $('#a2vRecordingPreview');
+        if (homeRecordingUrl) URL.revokeObjectURL(homeRecordingUrl);
+        homeRecordingUrl = URL.createObjectURL(homeRecording);
+        preview.src = homeRecordingUrl;
+        preview.classList.remove('hidden');
+        $('#a2vAudioInput').value = '';
+        status.textContent = 'Recording ready. Play it, edit it, or convert it to video.';
+      };
+      recorder.start(500);
+      button.textContent = 'Stop Recording';
+      status.textContent = 'Recording microphone…';
+    } catch (e) {
+      stopTracks(stream); homeMic = null;
+      status.textContent = 'Could not record: ' + e.message;
+    } finally { homeMicPending = false; button.disabled = false; }
+  }
+
+  async function prepareHomeAudio(file, status) {
+    let buf = await decodeAudioFile(file);
+    if (buf.duration > 600) throw new Error('This tool supports up to 10 minutes. Select a shorter recording.');
+    const mode = $('#a2vEffect').value;
+    const musicFile = $('#a2vMusic').files[0];
+    const musicGain = Math.max(0, Math.min(1, Number($('#a2vMusicVolume').value) / 100));
+    if (mode === 'clarity') {
+      status.textContent = 'Improving speech clarity…';
+      const engine = window.VoiceCutDialogueCleanup;
+      buf = (await engine.processBuffer(buf, engine.CLEAR_FOREGROUND_PRESET, null,
+        (ch,len,sr) => new AudioBuffer({numberOfChannels:ch,length:len,sampleRate:sr}))).buffer;
+    } else if (mode === 'isolate') {
+      status.textContent = 'Preparing voice separation…';
+      const wav = new File([audioBufferToWavBlob(buf)], 'voice-source.wav', {type:'audio/wav'});
+      const blob = await requestServerUpload('/api/isolate?mode=separate', wav, {
+        cloud:true, consent:'Send this audio to online voice separation? For on-device processing select Speech clarity instead.',
+      });
+      buf = await decodeAudioFile(blob);
+    }
+    if ($('#a2vTrimSilence').checked) {
+      const source = Array.from({length:buf.numberOfChannels}, (_,i)=>buf.getChannelData(i));
+      const windowSize = Math.max(1, Math.round(buf.sampleRate * 0.02));
+      let first = -1, last = 0;
+      for (let i=0;i<buf.length;i+=windowSize) {
+        const end = Math.min(buf.length,i+windowSize);
+        if (source.some(ch => {
+          let sum=0;
+          for (let j=i;j<end;j++) sum+=ch[j]*ch[j];
+          return sum/(end-i)>0.000025;
+        })) { if (first<0) first=i; last=end; }
+      }
+      if (first>=0) {
+        const pad = Math.round(buf.sampleRate * 0.1);
+        const start = Math.max(0,first-pad), end = Math.min(buf.length,last+pad);
+        const trimmed = new AudioBuffer({numberOfChannels:buf.numberOfChannels,length:end-start,sampleRate:buf.sampleRate});
+        source.forEach((ch,i)=>trimmed.copyToChannel(ch.subarray(start,end),i));
+        buf=trimmed;
+      }
+    }
+    if (mode !== 'echo' && !(musicFile && musicGain > 0)) return buf;
+    const music = musicFile && musicGain > 0 ? await decodeAudioFile(musicFile) : null;
+    const context = new OfflineAudioContext(Math.min(2, Math.max(buf.numberOfChannels,music?.numberOfChannels || 1)), buf.length, buf.sampleRate);
+    const bus = context.createGain();
+    bus.connect(context.destination);
+    const voice = context.createBufferSource(); voice.buffer = buf; voice.connect(bus); voice.start();
+    if (mode === 'echo') {
+      const delay = context.createDelay(), wet = context.createGain();
+      delay.delayTime.value = 0.12; wet.gain.value = 0.18;
+      voice.connect(delay).connect(wet).connect(bus);
+    }
+    if (music) {
+      const track = context.createBufferSource(), gain = context.createGain();
+      gain.gain.value = musicGain; track.buffer = music; track.loop = true;
+      track.connect(gain).connect(bus); track.start();
+    }
+    const mixed = await context.startRendering();
+    const channels = Array.from({length:mixed.numberOfChannels},(_,i)=>mixed.getChannelData(i));
+    let peak=0;
+    for (const ch of channels) for (const x of ch) peak=Math.max(peak,Math.abs(x));
+    if (peak>0.98) for (const ch of channels) for (let i=0;i<ch.length;i++) ch[i]*=0.98/peak;
+    return mixed;
+  }
+
+  async function saveEditedHomeImage() {
+    const status = $('#imageEditStatus');
+    try {
+      const file = $('#imageEditInput').files[0];
+      if (!file) throw new Error('Select an image first.');
+      const img = await loadImageElementFromBlob(file);
+      const angle = Number($('#imageEditRotation').value), sideways = angle % 180 !== 0;
+      const w = sideways ? img.naturalHeight : img.naturalWidth, h = sideways ? img.naturalWidth : img.naturalHeight;
+      const ratio = Number($('#imageEditCrop').value) || w/h;
+      const cropW = Math.min(w,h*ratio), cropH = Math.min(h,w/ratio);
+      const maxWidth = Math.max(1,Math.min(4096,Number($('#imageEditWidth').value)||2048));
+      const scale = Math.min(1,maxWidth/cropW,4096/cropH);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1,Math.round(cropW*scale)); canvas.height = Math.max(1,Math.round(cropH*scale));
+      const ctx = canvas.getContext('2d');
+      ctx.translate(canvas.width/2,canvas.height/2); ctx.scale(scale,scale); ctx.rotate(angle*Math.PI/180);
+      ctx.drawImage(img,-img.naturalWidth/2,-img.naturalHeight/2);
+      const blob = await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      if (!blob) throw new Error('The browser could not encode this image.');
+      await deliverFileToUser(blob,file.name.replace(/\.[^.]+$/,'')+'-edited.png','png',status,'Edited PNG');
+    } catch (e) { status.textContent = e.message; }
+  }
+
+  async function runAudioToVideoFlow(downloadOnly = false) {
+    if (homeAudioBusy || homeMic || homeMicPending) { announce('Finish recording or processing first.', true); return; }
     const statusEl = $('#a2vStatus');
     const prog = $('#a2vProgress');
-    const audioFile = $('#a2vAudioInput')?.files?.[0];
+    const audioFile = $('#a2vAudioInput')?.files?.[0] || homeRecording;
     if (!audioFile) { const m = 'Select an audio file first.'; statusEl.textContent = m; announce(m, true); return; }
     const imgFile = $('#a2vImageInput')?.files?.[0] || null;
     const aspectRatio = $('#a2vAspect')?.value || '16:9';
     const title = ($('#a2vTitle')?.value || '').trim();
-    const cleanNoise = Boolean($('#a2vCleanNoise')?.checked);
+    homeAudioBusy = true;
+    const buttons = ['#btnRunAudioToVideo','#btnSaveEditedAudio','#a2vRecord','#btnCloseAudioToVideo'].map($);
+    buttons.forEach(button => button.disabled = true);
     try {
       prog.style.display = 'block'; prog.value = 5;
       statusEl.textContent = 'Reading audio…'; announce('Creating video from audio.');
-      let audioBuf = await decodeAudioFile(audioFile);
-      if (cleanNoise) {
-        statusEl.textContent = 'Cleaning background noise…';
-        audioBuf = await processLongAudioWithAI(audioBuf, 'voicefocus', (pct) => { prog.value = Math.min(40, 5 + Math.round(pct * 0.35)); });
+      const audioBuf = await prepareHomeAudio(audioFile,statusEl);
+      if (downloadOnly) {
+        await deliverFileToUser(audioBufferToWavBlob(audioBuf), 'edited-audio.wav', 'wav', statusEl, 'Edited WAV');
+        return;
       }
       const images = [];
       if (imgFile) images.push(await loadImageElementFromBlob(imgFile));
@@ -7206,6 +7393,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         durationSec: audioBuf.duration,
         images,
         audioBuffer: audioBuf,
+        offlineOnly: true,
         title,
         motion: images.length ? 'zoomIn' : 'still',
         showWaveform: true,
@@ -7218,9 +7406,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       loadVideoFile(outFile);
       announce('Audio converted to video and opened in the editor. You can now generate captions, add music, or export.');
     } catch (e) {
-      const m = 'Could not create video from audio: ' + e.message;
+      const m = 'Could not process audio: ' + e.message;
       statusEl.textContent = m; announce(m, true);
-    } finally { prog.style.display = 'none'; }
+    } finally { prog.style.display = 'none'; homeAudioBusy = false; buttons.forEach(button => button.disabled = false); }
   }
 
   async function extractAudioFromVideoBlob(videoFile, cleanVoice, statusEl) {
@@ -7501,6 +7689,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       let finalMusicVolume = null;
       let finalCanRemixMusic = false;
       let finalSceneWarnings = [];
+      let finalAudioWarnings = [];
+      const videoModel = $('#studioVideoModel')?.value || 'auto';
+      const ttsModel = $('#studioTtsModel')?.value || 'auto';
+      const musicModel = $('#studioMusicModel')?.value || 'stable-audio';
       let usedLegacyPipeline = false;
 
       let created = null;
@@ -7521,6 +7713,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             voicePreference,
             musicPreference,
             sfxPreference,
+            videoModel, ttsModel, musicModel,
             ...(resumeJobId && !String(resumeJobId).startsWith('local_') ? { resumeJobId } : {}),
             ...(Number.isInteger(regenerateSceneIndex) ? { regenerateSceneIndex } : {}),
           },
@@ -7574,6 +7767,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         finalDurationSec = statusData.durationSec || duration;
         finalMusicVolume = Number.isFinite(Number(statusData.musicVolume)) ? Math.max(0, Math.min(100, Math.round(Number(statusData.musicVolume)))) : null;
         finalCanRemixMusic = Boolean(statusData.canRemixMusic);
+        finalAudioWarnings = Array.isArray(statusData.audioWarnings) ? statusData.audioWarnings : [];
         finalSceneWarnings = Array.isArray(statusData.sceneWarnings) ? statusData.sceneWarnings : [];
 
         renderStudioStageProgress('exporting', 'Preparing Download', finalAnalysis);
@@ -7610,7 +7804,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           );
           const isSingle = scenes.length === 1;
           const clipBlob = await requestServerJson('/api/generate-video', {
-            model: 'auto',
+            model: videoModel, ttsModel, musicModel,
             prompt: sc.visualPrompt,
             aspectRatio: ['16:9', '9:16', '1:1'].includes(aspectRatio) ? aspectRatio : (aspectRatio === '4:5' ? '9:16' : '16:9'),
             duration: sc.providerDurationSec,
@@ -7649,7 +7843,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               language: finalAnalysis.narrationLanguage,
               gender: finalAnalysis.voiceGender,
               style: finalAnalysis.voiceStyle,
-              model: 'auto',
+              model: ttsModel,
             }, { timeoutMs: 90000 });
             if (ttsBlob instanceof Blob && ttsBlob.size > 100) narrationBlob = ttsBlob;
             else announce('Narration came back empty and was skipped.', true);
@@ -7664,7 +7858,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             const mBlob = await requestServerJson('/api/generate-music', {
               prompt: finalAnalysis.musicPrompt,
               duration: Math.min(45, duration),
-              model: 'auto',
+              model: musicModel,
             }, { timeoutMs: 120000 });
             if (mBlob instanceof Blob && mBlob.size > 100) musicBlob = mBlob;
             else announce('Background music came back empty and was skipped.', true);
@@ -7780,9 +7974,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       }
       studioState.lastFailedJobId = null;
 
-      renderStudioStageProgress('ready', 'Completed', finalAnalysis);
+      const completionLabel = finalAudioWarnings.length ? 'Completed with missing audio' : 'Completed';
+      if (finalAudioWarnings.length) {
+        const warning = 'Requested audio is missing: ' + finalAudioWarnings.map(w => `${w.stem} — ${w.message}`).join('; ');
+        const status = $('#studioActionStatus');
+        if (status) status.textContent = [status.textContent, warning].filter(Boolean).join(' ');
+        announce(warning, true);
+      }
+      renderStudioStageProgress('ready', completionLabel, finalAnalysis);
       if ($('#studioCurrentStageBadge')) {
-        $('#studioCurrentStageBadge').textContent = 'Completed';
+        $('#studioCurrentStageBadge').textContent = completionLabel;
         $('#studioCurrentStageBadge').className = 'badge success';
       }
 
@@ -8402,6 +8603,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     const quietStatus = Boolean(opts && opts.quietStatus);
     if (!dirty) return saveQueue;
     dirty = false;
+    if (!project.videoFile && !project.clips?.some(clip => clip.file)) return saveQueue;
     const snapshot = cloneProjectForSave();
     saveQueue = saveQueue.catch(() => {}).then(() => VoiceCutStorage.save(snapshot)).then(()=>{
       if (!quietStatus) {
@@ -8426,6 +8628,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     silentSave(opts).catch(() => {});
   }
   function autoSave() {
+    if (!project.videoFile && !project.clips?.some(clip => clip.file)) return;
     dirty = true;
     clearTimeout(autoSaveTimeout);
     autoSaveTimeout = setTimeout(() => { silentSave().catch(() => {}); }, 1000);
@@ -8488,8 +8691,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     // Home buttons
     $('#btnReloadApp').addEventListener('click', reloadApplication);
     $('#homeUploadVideo').addEventListener('click', ()=>$('#fileVideo').click());
-    $('#homeMergeVideo').addEventListener('click', ()=>$('#fileMergeVideos').click());
-    $('#fileMergeVideos').addEventListener('change', (e)=>{ const fs=[...e.target.files]; e.target.value=''; if(fs.length) showMergePanel(fs); });
+    $('#homeMergeVideo').addEventListener('click', () => { closeHomeStudioPanels(); showMergePanel(mergeFiles); });
+    $('#btnMergeAddFiles').addEventListener('click', () => $('#fileMergeVideos').click());
+    $('#btnMergeShowProjects').addEventListener('click', showMergeProjectPicker);
+    $('#btnMergeAddProject').addEventListener('click', addMergeProjectVideo);
+    $('#fileMergeVideos').addEventListener('change', (e)=>{ const fs=[...e.target.files]; e.target.value=''; if(fs.length && !$('#mergePanel').classList.contains('hidden')) showMergePanel([...mergeFiles,...fs]); });
     $('#btnStartMerge').addEventListener('click', startMerge);
     $('#btnCancelMerge').addEventListener('click', cancelMerge);
     $('#mergeGap').addEventListener('change', syncMergeGapControls);
@@ -8497,9 +8703,20 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#mergeSilence').addEventListener('change', syncMergeSilenceControls);
     $('#homeRecordVideo').addEventListener('click', openVideoRecordDialog);
     // Creative Studio Home & Editor actions
+    for (const kind of ['Audio', 'Video', 'Image']) {
+      const trigger = $(`#home${kind}Tools`);
+      trigger.addEventListener('click', () => setHomeTools(trigger.getAttribute('aria-expanded') === 'true' ? null : kind));
+    }
+    $('#homeEditAudio').addEventListener('click', () => openHomeStudioPanel('#audioToVideoPanel', '#a2vHeading'));
+    $('#homeEditImage').addEventListener('click', () => openHomeStudioPanel('#imageEditPanel', '#imageEditHeading'));
+    $('#btnCloseEditedImage').addEventListener('click', () => { closeHomeStudioPanels(); $('#homeEditImage').focus(); });
+    $('#btnSaveEditedImage').addEventListener('click', saveEditedHomeImage);
+    $('#a2vRecord').addEventListener('click', toggleHomeRecording);
+    $('#btnSaveEditedAudio').addEventListener('click', () => runAudioToVideoFlow(true));
+    window.addEventListener('hashchange', () => { if ($('#homeScreen').classList.contains('hidden') && homeMic?.state === 'recording') homeMic.stop(); });
     $('#homeAudioToVideo')?.addEventListener('click', ()=>openHomeStudioPanel('#audioToVideoPanel', '#a2vHeading'));
     $('#btnCloseAudioToVideo')?.addEventListener('click', closeHomeStudioPanels);
-    $('#btnRunAudioToVideo')?.addEventListener('click', runAudioToVideoFlow);
+    $('#btnRunAudioToVideo')?.addEventListener('click', () => runAudioToVideoFlow());
 
     $('#homeVideoToAudio')?.addEventListener('click', ()=>openHomeStudioPanel('#videoToAudioPanel', '#v2aHeading'));
     $('#btnCloseVideoToAudio')?.addEventListener('click', closeHomeStudioPanels);

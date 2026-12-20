@@ -216,3 +216,7 @@ npm --prefix server start
 ```
 
 Point the editor at the local backend with a `#dev-backend` page address (see Step 5, Option B). The override only accepts HTTPS origins. For another device, use an authorized HTTPS deployment or trusted tunnel; `localhost` on a phone is not your computer. Do not expose your backend without the access key and upload limits.
+
+### Google Gemini voice
+
+Set `GEMINI_API_KEY` in the backend environment to enable **Google Gemini TTS** in Studio and AI voiceover. Never put the key in frontend config. `GEMINI_TTS_MODEL` optionally overrides the backend default (`gemini-2.5-flash-preview-tts`). The Google Flow video application is not used as a speech API. Studio music uses its separately selected model; Gemini TTS does not generate music.

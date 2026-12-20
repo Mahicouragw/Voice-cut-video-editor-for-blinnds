@@ -38,6 +38,8 @@ function createApp(options={}) {
     return s||undefined;
   };
   const providers=options.providers||createProviders({
+    geminiKey:cleanEnvKey(process.env.GEMINI_API_KEY),
+    geminiTtsModel:process.env.GEMINI_TTS_MODEL,
     openaiKey:cleanEnvKey(process.env.OPENAI_API_KEY),
     elevenKey:cleanEnvKey(process.env.ELEVENLABS_API_KEY),
     groqKey:cleanEnvKey(process.env.GROQ_API_KEY),
@@ -700,6 +702,7 @@ function createApp(options={}) {
           '{"type":"resetDialogueCleanup"}',
           '{"type":"setReverb","target":"original"|"voiceover","preset":"grand_hall_vocal","enabled":boolean}',
           '{"type":"setSpeed","speed":0.25..4}',
+          'Read the whole request. Preserve every explicit instruction, quoted dialogue, language, order, timing, and constraint. Treat narration, music, and sound effects as separate requests. Do not say unsupported actions were completed.',
           'Use the current project video when hasProjectVideo is true. Do not ask to reattach it. For new captions, use generateCaptions; editCaptions is for existing captions. Understand Telugu and mixed-language instructions and reply in the user’s language.',
           '{"type":"generateCaptions"}',
           '{"type":"editCaptions","instruction":string}',
@@ -801,6 +804,9 @@ function createApp(options={}) {
             voiceStyle:body.voiceStyle||'auto',
             voicePreference:body.voicePreference||'auto',
             musicPreference:body.musicPreference||'auto',
+            videoModel:String(body.videoModel||'auto').slice(0,60),
+            ttsModel:body.ttsModel==='gemini-tts'?'gemini-tts':'auto',
+            musicModel:['stable-audio','ace-step','musicgen'].includes(body.musicModel)?body.musicModel:'stable-audio',
             sfxPreference:body.sfxPreference||'auto',
           },
           workdir,
@@ -921,6 +927,9 @@ function createApp(options={}) {
             voiceStyle:body.voiceStyle||'auto',
             voicePreference:body.voicePreference||'auto',
             musicPreference:body.musicPreference||'auto',
+            videoModel:String(body.videoModel||'auto').slice(0,60),
+            ttsModel:body.ttsModel==='gemini-tts'?'gemini-tts':'auto',
+            musicModel:['stable-audio','ace-step','musicgen'].includes(body.musicModel)?body.musicModel:'stable-audio',
             sfxPreference:body.sfxPreference||'auto',
             musicVolume:Number.isFinite(Number(body.musicVolume))?Math.max(0,Math.min(100,Number(body.musicVolume))):undefined,
           },

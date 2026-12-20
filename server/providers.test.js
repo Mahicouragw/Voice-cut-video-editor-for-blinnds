@@ -328,3 +328,21 @@ test('separateSpeakers uses ClearVoice MossFormer2_SS_16K and picks the louder c
   fs.rmSync(tmpIn,{force:true});
  }
 });
+
+test('Gemini TTS sends private credentials only as a header and returns playable PCM WAV', async () => {
+ const pcm=Buffer.alloc(480,42);
+ const providers=createProviders({geminiKey:'private-test-key',geminiTtsModel:'example-tts',fetchImpl:async(url,req)=>{
+  assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/models/example-tts:generateContent');
+  assert.equal(req.headers['x-goog-api-key'],'private-test-key');
+  assert.equal(req.redirect,'error');
+  const input=JSON.parse(req.body);
+  assert.match(input.contents[0].parts[0].text,/నమస్కారం/);
+  assert.deepEqual(input.generationConfig.responseModalities,['AUDIO']);
+  return Response.json({candidates:[{content:{parts:[{inlineData:{mimeType:'audio/L16;codec=pcm;rate=24000',data:pcm.toString('base64')}}]}}]});
+ }});
+ const output=await providers.synthesizeSpeech({text:'నమస్కారం',language:'te',model:'gemini-tts'});
+ assert.equal(output.mime,'audio/wav');
+ assert.equal(output.bytes.readUInt32LE(24),24000);
+ assert.deepEqual(output.bytes.subarray(44),pcm);
+ await assert.rejects(createProviders().synthesizeSpeech({text:'Hello',model:'gemini-tts'}),{code:'KEY_NOT_CONFIGURED'});
+});

@@ -199,7 +199,7 @@ test('PromptAnalyzer & ScenePlanner cover English narration, genuine Telugu narr
 test('Studio full pipeline executes Text-to-Video (9:16 & 16:9), Image-to-Video, Telugu TTS, 30s multi-scene stitching, and stem audio mastering', async () => {
   const fx = makeFixtures('pipeline');
   try {
-    const calls = { video: [], tts: [], music: 0, sfx: 0 };
+    const calls = { video: [], tts: [], music: [], sfx: 0 };
     const providers = {
       configured: { captions: false, isolation: false, videoGen: true, tts: true, musicGen: true, sfxGen: true },
       async generateVideo(opts) {
@@ -210,8 +210,8 @@ test('Studio full pipeline executes Text-to-Video (9:16 & 16:9), Image-to-Video,
         calls.tts.push(opts);
         return { bytes: fx.rawWav, mime: 'audio/wav', provider: 'Edge-Neural-TTS' };
       },
-      async generateMusic() {
-        calls.music++;
+      async generateMusic(opts) {
+        calls.music.push(opts);
         return { bytes: fx.rawWav, mime: 'audio/wav', provider: 'Stable-Audio' };
       },
       async generateVideoFoley() {
@@ -235,6 +235,9 @@ test('Studio full pipeline executes Text-to-Video (9:16 & 16:9), Image-to-Video,
           mode: 'text-to-video',
           aspectRatio: '9:16',
           duration: 30,
+          videoModel: 'ltx-video',
+          ttsModel: 'gemini-tts',
+          musicModel: 'musicgen',
         }),
       });
       assert.equal(startRes.status, 202);
@@ -260,6 +263,9 @@ test('Studio full pipeline executes Text-to-Video (9:16 & 16:9), Image-to-Video,
       assert.ok(job.scenes.length >= 3, '30s video uses genuine multi-scene generation');
       assert.equal(calls.video.length, job.scenes.length, 'each scene calls AI video generation');
       assert.equal(calls.tts[0].language, 'te');
+      assert.equal(calls.tts[0].model, 'gemini-tts');
+      assert.ok(calls.video.every(call => call.model === 'ltx-video'));
+      assert.ok(calls.music.length > 0 && calls.music.every(call => call.model === 'musicgen'));
       assert.ok(calls.tts[0].style, 'voiceStyle forwarded to TTS synthesizer');
 
       const vidRes = await fetch(`${baseUrl}/api/studio/jobs/${jobId}/video`, {
@@ -282,7 +288,7 @@ test('Studio full pipeline executes Text-to-Video (9:16 & 16:9), Image-to-Video,
 
       // 2. Image-to-Video 16:9 without narration and without music
       const prevTtsCount = calls.tts.length;
-      const prevMusicCount = calls.music;
+      const prevMusicCount = calls.music.length;
       const syncRes = await fetch(baseUrl + '/api/studio/generate', {
         method: 'POST',
         headers: {
@@ -300,7 +306,7 @@ test('Studio full pipeline executes Text-to-Video (9:16 & 16:9), Image-to-Video,
       });
       assert.equal(syncRes.status, 200);
       assert.equal(calls.tts.length, prevTtsCount, 'TTS not called when narration not requested');
-      assert.equal(calls.music, prevMusicCount, 'Music not called when user asks for no music');
+      assert.equal(calls.music.length, prevMusicCount, 'Music not called when user asks for no music');
       assert.ok(calls.video.at(-1).imageDataUrl?.startsWith('data:image/'), 'uploaded reference image passed to video generator');
       const i2vMeta = probeMp4(Buffer.from(await syncRes.arrayBuffer()), fx.dir, 'i2v-16x9.mp4');
       assert.ok(i2vMeta.width > i2vMeta.height, '16:9 landscape resolution rendered');

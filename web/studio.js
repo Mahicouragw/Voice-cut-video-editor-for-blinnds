@@ -223,6 +223,7 @@
       subtitle = '',
       motion = 'zoomIn',
       showWaveform = false,
+      offlineOnly = false,
       onProgress = null,
     } = options || {};
 
@@ -378,6 +379,8 @@
         return new Blob(parts, { type: 'video/mp4' });
       }
     }
+
+    if (offlineOnly) throw new Error('Offline MP4 encoding is not available on this browser. Download WAV or use an updated Chromium browser.');
 
     // Fallback: real-time MediaRecorder canvas + AudioContext stream for browsers without WebCodecs
     const stream = canvas.captureStream(fps);
