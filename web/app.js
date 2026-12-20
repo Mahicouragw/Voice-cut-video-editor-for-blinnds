@@ -8564,6 +8564,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     const quietStatus = Boolean(opts && opts.quietStatus);
     if (!dirty) return saveQueue;
     dirty = false;
+    if (!project.videoFile && !project.clips?.some(clip => clip.file)) return saveQueue;
     const snapshot = cloneProjectForSave();
     saveQueue = saveQueue.catch(() => {}).then(() => VoiceCutStorage.save(snapshot)).then(()=>{
       if (!quietStatus) {
@@ -8588,6 +8589,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     silentSave(opts).catch(() => {});
   }
   function autoSave() {
+    if (!project.videoFile && !project.clips?.some(clip => clip.file)) return;
     dirty = true;
     clearTimeout(autoSaveTimeout);
     autoSaveTimeout = setTimeout(() => { silentSave().catch(() => {}); }, 1000);
