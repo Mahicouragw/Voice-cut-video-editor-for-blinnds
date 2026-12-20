@@ -113,7 +113,16 @@
     <div class="card hidden" id="mergePanel" role="region" aria-labelledby="mergeHeading">
       <h2 id="mergeHeading" tabindex="-1">Merge videos</h2>
       <p id="mergeIntro">Clips join in the order picked. You can put silence and a black screen between them.</p>
-      <ol id="mergeFileList"></ol>
+      <div class="flex gap-8 wrap">
+        <button id="btnMergeAddFiles">Add Videos from Files</button>
+        <button id="btnMergeShowProjects" aria-controls="mergeProjects" aria-expanded="false">Add from Saved Projects</button>
+      </div>
+      <div id="mergeProjects" class="hidden mt-8">
+        <label for="mergeProjectSelect">Saved project (original video, without timeline edits)</label>
+        <select id="mergeProjectSelect"></select>
+        <button id="btnMergeAddProject" disabled>Add Selected Project Video</button>
+      </div>
+      <ol id="mergeFileList" aria-label="Clip order"></ol>
       <div class="grid grid-2">
         <div>
           <label for="mergeGap">Silence between each pair of clips</label>

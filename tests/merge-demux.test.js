@@ -73,3 +73,18 @@ test('2.41 demuxer reads the phone rotation tag and coded size', () => {
   assert.equal(plain.video.rotation, 0);
   assert.deepEqual(displaySize(plain.video), {w: 320, h: 180});
 });
+
+test('fragmented MP4 resolves H.264 and AAC from moof sample runs, not empty sample tables', () => {
+  const input = fs.readFileSync(path.join(__dirname,'fixtures','merge-fragmented.mp4'));
+  const parsed = demuxMp4(input);
+  assert.equal(parsed.video.samples.length,12);
+  assert.ok(parsed.video.samples[0].key);
+  assert.ok(parsed.audio.samples.length >= 46);
+  assert.equal(parsed.audio.sampleRate,48000);
+  assert.ok(parsed.durationSec >= 1 && parsed.durationSec < 1.2);
+  const damaged = Buffer.from(input);
+  const trun = damaged.indexOf('trun');
+  assert.ok(trun > 0);
+  damaged.writeInt32BE(0x7fffffff,trun+12);
+  assert.throws(() => demuxMp4(damaged),/fragmented MP4 has incomplete/);
+});

@@ -26,7 +26,8 @@
       if (size === 1) { size = readU64(b, o + 8); hdr = 16; }
       else if (size === 0) size = end - o;
       if (!(size >= hdr)) break;
-      cb(boxType(b, o), o + hdr, Math.min(end, o + size));
+      if (o + size > end || !Number.isSafeInteger(o + size)) break;
+      cb(boxType(b, o), o + hdr, o + size, o);
       if (!(o + size > o)) break;
       o += size;
       if (o > end) break;
@@ -125,12 +126,79 @@
   }
 
   // Demux one MP4/MOV file into timed samples. Throws plain-word Errors.
+  // Fragmented MP4 stores its samples in moof/traf/trun, not in stbl.
+  function readFragments(file, tracks, defaults, fragments, media) {
+    const invalid = () => { throw new Error('This fragmented MP4 has incomplete or unsupported sample data.'); };
+    for (const fragment of fragments) {
+      let priorEnd = fragment.offset;
+      walkBoxes(file, fragment.start, fragment.end, (type, start, end) => {
+        if (type !== 'traf') return;
+        let header, decode, runs = [];
+        walkBoxes(file, start, end, (name, s, e) => {
+          if (name === 'tfhd') header = file.subarray(s,e);
+          if (name === 'tfdt') decode = file.subarray(s,e);
+          if (name === 'trun') runs.push(file.subarray(s,e));
+        });
+        if (!header || header.length < 8) invalid();
+        const id = readU32(header,4), flags = readU32(header,0) & 0xffffff;
+        const t = tracks.get(id), def = defaults.get(id) || {};
+        let p = 8;
+        const get = (bytes, offset, wide = false, signed = false) => {
+          if (offset + (wide ? 8 : 4) > bytes.length) invalid();
+          const val = wide ? readU64(bytes,offset) : signed ? readI32(bytes,offset) : readU32(bytes,offset);
+          if (!Number.isSafeInteger(val)) invalid();
+          return val;
+        };
+        let base = flags & 0x020000 ? fragment.offset : priorEnd;
+        if (flags & 1) { base = get(header,p,true); p += 8; }
+        const readHeader = () => { const v = get(header,p); p += 4; return v; };
+        const desc = flags & 2 ? readHeader() : def.desc || 1;
+        const duration = flags & 8 ? readHeader() : def.duration;
+        const size = flags & 16 ? readHeader() : def.size;
+        const sampleFlags = flags & 32 ? readHeader() : def.flags || 0;
+        if (t?.codec && desc !== 1) invalid();
+        let dts = decode ? get(decode,4,decode[0] === 1) : t?.fragmentEnd || 0;
+        let offset = base;
+        for (const run of runs) {
+          const f = get(run,0) & 0xffffff, count = get(run,4);
+          if (count > 1000000 || count > file.length) invalid();
+          let q = 8;
+          const next = signed => { const v = get(run,q,false,signed); q += 4; return v; };
+          if (f & 1) offset = base + next(true);
+          const firstFlags = f & 4 ? next() : sampleFlags;
+          const payload = count ? media.find(box => offset >= box.start && offset < box.end) : null;
+          if (count && !payload) invalid();
+          for (let i=0; i<count; i++) {
+            const dur = f & 0x100 ? next() : duration;
+            const len = f & 0x200 ? next() : size;
+            const sf = f & 0x400 ? next() : i === 0 ? firstFlags : sampleFlags;
+            const cto = f & 0x800 ? next(run[0] === 1) : 0;
+            if (!len || offset + len > payload.end) invalid();
+            if (t?.codec) {
+              if (!dur || !Number.isSafeInteger(dts+dur) || !Number.isSafeInteger(dts+cto)) invalid();
+              t.samples.push({off:offset,size:len,dts,cts:dts+cto,key:!(sf & 0x10000)});
+              dts += dur;
+            }
+            offset += len;
+          }
+        }
+        priorEnd = offset;
+        if (t?.codec) t.fragmentEnd = dts;
+      });
+    }
+  }
+
   function demuxMp4(u8) {
     if (!u8 || u8.length < 32) throw new Error('This file is too small to be a video.');
     if (boxType(u8, 0) !== 'ftyp') throw new Error('This is not an MP4 or MOV file.');
     const out = { durationSec: 0, video: null, audio: null };
     let moov = null;
-    walkBoxes(u8, 0, u8.length, (type, start, end) => { if (type === 'moov' && !moov) moov = u8.subarray(start, end); });
+    const fragments = [], media = [], tracks = new Map(), defaults = new Map();
+    walkBoxes(u8, 0, u8.length, (type, start, end, offset) => {
+      if (type === 'moov' && !moov) moov = u8.subarray(start,end);
+      if (type === 'moof') fragments.push({start,end,offset});
+      if (type === 'mdat') media.push({start,end});
+    });
     if (!moov) throw new Error('This file has no playable header.');
     let movieTimescale = 1000;
     walkBoxes(moov, 0, moov.length, (type, start, end) => {
@@ -140,12 +208,27 @@
         movieTimescale = v === 1 ? readU32(c, 20) : readU32(c, 12);
         const dur = v === 1 ? readU64(c, 24) : readU32(c, 16);
         if (movieTimescale > 0) out.durationSec = dur / movieTimescale;
+      } else if (type === 'mvex') {
+        walkBoxes(moov,start,end,(name,a,b) => {
+          if (name !== 'trex' || b-a < 24) return;
+          defaults.set(readU32(moov,a+4),{desc:readU32(moov,a+8),duration:readU32(moov,a+12),size:readU32(moov,a+16),flags:readU32(moov,a+20)});
+        });
       } else if (type === 'trak') {
         const track = parseTrak(u8, moov.subarray(start, end), movieTimescale);
+        if (track) tracks.set(track.id,track);
         if (track && track.kind === 'vide' && !out.video) out.video = track;
         else if (track && track.kind === 'soun' && !out.audio) out.audio = track;
       }
     });
+    if (fragments.length) {
+      readFragments(u8,tracks,defaults,fragments,media);
+      for (const track of tracks.values()) {
+        if (!track.fragmentEnd || !track.samples.length) continue;
+        track.durationSec = track.fragmentEnd / track.timescale;
+        if (track.kind === 'vide') track.nominalFrameUs = Math.max(1000, Math.round(track.durationSec * 1e6 / track.samples.length));
+        out.durationSec = Math.max(out.durationSec,track.durationSec);
+      }
+    }
     return out;
   }
 
@@ -155,6 +238,7 @@
       const c = trak.subarray(start, end);
       if (type === 'tkhd') {
         const v = c[0];
+        t.id = readU32(c,v === 1 ? 20 : 12);
         const dur = v === 1 ? readU64(c, 28) : readU32(c, 20);
         if (movieTimescale > 0) t.tkDurationSec = dur / movieTimescale;
         const wo = v === 1 ? 84 : 76;
@@ -174,10 +258,10 @@
           if (t2 !== 'elst') return;
           const e = trak.subarray(s2, e2);
           const v = e[0];
-          const count = v === 1 ? readU32(e, 8) : readU32(e, 4);
+          const count = readU32(e, 4);
           if (count < 1) return;
           let segDur, mediaTime;
-          if (v === 1) { segDur = readU64(e, 12); mediaTime = readI64(e, 20); }
+          if (v === 1) { segDur = readU64(e, 8); mediaTime = readI64(e, 16); }
           else { segDur = readU32(e, 8); mediaTime = readI32(e, 12); }
           t.elstSegRaw = segDur; t.elstMediaRaw = mediaTime;
         });

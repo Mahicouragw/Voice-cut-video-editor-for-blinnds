@@ -2714,26 +2714,63 @@
       : 'Clips keep the silence at their start and end, exactly as recorded.');
   }
   function showMergePanel(fs) {
+    if (mergeRunning) return;
     mergeFiles = fs; mergeCancelled = false;
     const list = $('#mergeFileList'); list.innerHTML = '';
     fs.forEach((f, i) => {
       const li = document.createElement('li');
       li.textContent = 'Clip ' + (i + 1) + ': ' + (f.name || 'clip') + ', ' + (f.size > 1048576 ? (Math.round(f.size / 104857.6) / 10) + ' MB' : Math.max(1, Math.round(f.size / 1024)) + ' KB');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', `Remove clip ${i+1}: ${f.name || 'clip'}`);
+      remove.addEventListener('click', () => showMergePanel(mergeFiles.filter((_,index) => index !== i)));
+      li.append(' ',remove);
       list.appendChild(li);
     });
     $('#mergePanel').classList.remove('hidden');
     $('#mergeProgress').style.display = 'none'; $('#mergeProgress').value = 0;
     $('#mergeStatus').textContent = '';
-    $('#btnStartMerge').disabled = false; $('#btnCancelMerge').disabled = false;
-    syncMergeGapControls();
-    announce('Picked ' + fs.length + ' clips. They will join in this order. ' + fs.map((f, i) => (i + 1) + ': ' + (f.name || 'clip')).join('. ') + '. Choose the silence between clips, then press Merge these clips, or Cancel.', true);
+    $('#btnStartMerge').disabled = fs.length < 2; $('#btnCancelMerge').disabled = false;
+    $('#mergeStatus').textContent = fs.length < 2 ? 'Add at least two clips from Files or Saved Projects.' : `${fs.length} clips ready. They will merge in the order listed.`;
     $('#mergeHeading').focus();
   }
+  async function showMergeProjectPicker() {
+    const button = $('#btnMergeShowProjects'), picker = $('#mergeProjects');
+    const open = picker.classList.contains('hidden');
+    picker.classList.toggle('hidden', !open);
+    button.setAttribute('aria-expanded',String(open));
+    if (!open) return;
+    const select = $('#mergeProjectSelect'), add = $('#btnMergeAddProject');
+    add.disabled = true;
+    select.replaceChildren();
+    try {
+      const projects = await VoiceCutStorage.list();
+      for (const project of projects) select.add(new Option(project.name,project.id));
+      if (projects.length) { add.disabled = false; if (!picker.classList.contains('hidden')) select.focus(); }
+      else $('#mergeStatus').textContent = 'No saved projects. You can add clips from Files.';
+    } catch { $('#mergeStatus').textContent = 'Could not read your saved projects. You can add clips from Files.'; }
+  }
+  async function addMergeProjectVideo() {
+    const button = $('#btnMergeAddProject');
+    if (mergeRunning || button.disabled) return;
+    button.disabled = true;
+    try {
+      const saved = await VoiceCutStorage.get($('#mergeProjectSelect').value);
+      if (!(saved.videoFile instanceof Blob) || !saved.videoFile.size) throw new Error('This project has no source video.');
+      if (mergeRunning || $('#mergePanel').classList.contains('hidden')) return;
+      const videoFile = saved.videoFile instanceof File ? saved.videoFile : new File([saved.videoFile],`${saved.name || 'Project'}.mp4`,{type:saved.videoFile.type});
+      showMergePanel([...mergeFiles,videoFile]);
+    } catch (e) { $('#mergeStatus').textContent = e.message || 'Could not add the project video.'; }
+    finally { button.disabled = false; }
+  }
   async function startMerge() {
-    if (mergeRunning || !mergeFiles.length) return;
+    if (mergeRunning || mergeFiles.length < 2) return;
     if (!window.VoiceCutMerge || !window.VoiceCutMerge.mergeMp4Files) { announce('Merging did not load. Reload the app and try again.', true); return; }
     mergeRunning = true; mergeCancelled = false;
     $('#btnStartMerge').disabled = true;
+    const sourceControls = $$('#mergePanel button:not(#btnCancelMerge):not(#btnStartMerge)').filter(b => !b.disabled);
+    sourceControls.forEach(b => b.disabled = true);
     $('#mergeProgress').style.display = 'block';
     let lastPct = -1;
     let mergeFailed = false;
@@ -2768,6 +2805,7 @@
     } finally {
       mergeRunning = false;
       $('#mergeProgress').style.display = 'none';
+      sourceControls.forEach(b => b.disabled = false);
       $('#btnStartMerge').disabled = false;
       if (!mergeFailed) {
         mergeFiles = [];
@@ -7172,6 +7210,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
 
   function closeHomeStudioPanels() {
     if (homeMic?.state === 'recording') homeMic.stop();
+    if (!mergeRunning) $('#mergePanel')?.classList.add('hidden');
     for (const id of ['#imageEditPanel', '#audioToVideoPanel', '#videoToAudioPanel', '#generateVideoPanel', '#generateImagePanel']) {
       $(id)?.classList.add('hidden');
     }
@@ -8652,8 +8691,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     // Home buttons
     $('#btnReloadApp').addEventListener('click', reloadApplication);
     $('#homeUploadVideo').addEventListener('click', ()=>$('#fileVideo').click());
-    $('#homeMergeVideo').addEventListener('click', ()=>$('#fileMergeVideos').click());
-    $('#fileMergeVideos').addEventListener('change', (e)=>{ const fs=[...e.target.files]; e.target.value=''; if(fs.length) showMergePanel(fs); });
+    $('#homeMergeVideo').addEventListener('click', () => { closeHomeStudioPanels(); showMergePanel(mergeFiles); });
+    $('#btnMergeAddFiles').addEventListener('click', () => $('#fileMergeVideos').click());
+    $('#btnMergeShowProjects').addEventListener('click', showMergeProjectPicker);
+    $('#btnMergeAddProject').addEventListener('click', addMergeProjectVideo);
+    $('#fileMergeVideos').addEventListener('change', (e)=>{ const fs=[...e.target.files]; e.target.value=''; if(fs.length && !$('#mergePanel').classList.contains('hidden')) showMergePanel([...mergeFiles,...fs]); });
     $('#btnStartMerge').addEventListener('click', startMerge);
     $('#btnCancelMerge').addEventListener('click', cancelMerge);
     $('#mergeGap').addEventListener('change', syncMergeGapControls);
