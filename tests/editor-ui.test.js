@@ -91,10 +91,10 @@ test('sound effects normally mix over music, with optional replacement', () => {
   assert.match(html, /id="btnAddSfx"/);
   assert.match(html, /id="sfxTracksList"/);
   assert.match(html, /unless you choose tracks to silence/);
-  assert.match(html, /Opens your device audio files/);
+  assert.match(html, /id="soundLibraryFiles"/);
   assert.match(page, /function renderSfxTracks/);
   assert.match(page, /function clipTypeLabel/);
-  assert.match(page, /pickAudioInsertPoint\('sfx'\)/);
+  assert.match(page, /openSoundLibrary\('sfx'\)/);
   assert.match(page, /showAudioSub\('sfx'\)/);
   // Only a new song stops the old song; sound effects never truncate music.
   assert.match(page, /if \(type==='music'\) for \(const c of project\.clips\.filter\(c=>c\.type==='music'\)\)/);
@@ -341,7 +341,7 @@ test('2.38 every time control gets stepper buttons',()=>{
 test('2.39 uploads and merges allocate track numbers from freed gaps',()=>{
   const app = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
   const core = fs.readFileSync(path.join(__dirname,'../web/core.js'),'utf8');
-  assert.equal((app.match(/VoiceCutCore\.nextTrackIndex\(/g)||[]).length,2,'uploads and merges both allocate gap-free numbers');
+  assert.equal((app.match(/VoiceCutCore\.nextTrackIndex\(/g)||[]).length,3,'uploads, repeats and merges allocate gap-free numbers');
   assert.match(core,/function nextTrackIndex/,'allocator lives in core');
 });
 
@@ -451,9 +451,9 @@ test('2.42 inserted music starts where the user stopped, not seconds in',()=>{
   // The earlier song stops where the new one starts, in kept seconds.
   assert.match(app, /const gap = Math\.max\(0, startTime - c\.startTime\);/, 'previous song trimmed in kept seconds');
   // The insert spot is picked when the user asks, not after the file dialog.
-  assert.match(app, /function pickAudioInsertPoint\(type\)/, 'insert point picked on the button press');
+  assert.match(app, /function pickAudioInsertPoint\(type, at\)/, 'insert point picked on the button press');
   assert.match(app, /if \(video && !video\.paused\) pauseVideo\(\);/, 'a running video pauses at the insert point');
-  for (const btn of ['btnAddMusic','btnAddMusic2','btnImportAudioEditor','btnAddSfx','btnImportVoiceover','btnImportVO2']) {
+  for (const btn of ['btnImportAudioEditor','btnImportVoiceover','btnImportVO2']) {
     assert.match(app, new RegExp("'#" + btn + "'\\).addEventListener\\('click', \\(\\)=>\\{ pickAudioInsertPoint"), 'button '+btn+' keeps its own sound type and spot');
   }
   assert.match(app, /const point=takeAudioInsertPoint\(\); if\(f\) { await addAudioFile\(f,point\.type,point\.at\); }/, 'file dialog keeps the picked spot and type');
@@ -791,3 +791,8 @@ test('optional fixed boost affects the whole export mix', () => {
 test('fixed boost and clipping risk are announced at export start', () => {
   assert.match(page, /Fixed 1.5 times audio boost on; clipping is possible/);
 });
+
+ test('Home exposes photos and the editor library offers searchable in-app and file sounds', () => {
+  for (const id of ['homePhotosToVideo','soundLibraryDialog','soundLibraryFiles','soundLibrarySearch','selRepeatVoice','selLoopMusic']) assert.ok(html.includes(`id="${id}"`));
+  assert.match(page,/pickAudioInsertPoint\(libraryKind,libraryPosition\)/);
+ });

@@ -1947,6 +1947,7 @@
     const photoInput = $('#photoSequenceFiles');
     const photoStatus = $('#photoSequenceStatus');
     photoButton?.addEventListener('click', () => photoInput?.click());
+    $('#homePhotosToVideo')?.addEventListener('click', () => photoInput?.click());
     photoInput?.addEventListener('change', async () => {
       const files = Array.from(photoInput.files || []);
       photoInput.value = '';
@@ -1962,6 +1963,7 @@
       photoButton.disabled = true;
       const epoch = mediaEpoch;
       photoStatus.textContent = 'Preparing photos locally…';
+      announce(photoStatus.textContent);
       try {
         const blob = await VoiceCutStudio.renderPhotoSequence(files, (done, total) => {
           photoStatus.textContent = `Preparing photo ${done} of ${total}.`;
@@ -1981,6 +1983,7 @@
         });
       } catch (error) {
         photoStatus.textContent = error?.message || 'Could not create video from these photos.';
+        announce(photoStatus.textContent,true);
       } finally { photoButton.disabled = false; }
     });
     renderAgentTeamStrip();
@@ -2574,6 +2577,8 @@
     if (!selectedClipId) { panel.classList.add('hidden'); return; }
     const clip = project.clips.find(c=>c.id===selectedClipId) || project.segments.find(s=>s.id===selectedClipId);
     if (!clip) { panel.classList.add('hidden'); return; }
+    $('#selLoopMusic').classList.toggle('hidden',clip.type!=='music' || !clip.file || clip.isEnhancedOriginal);
+    $('#selRepeatVoice').classList.toggle('hidden',clip.type!=='voiceover' || !clip.file || clip.isEnhancedOriginal);
     if (clip.start!==undefined && clip.end!==undefined && !clip.type) {
       // video segment
       panel.classList.remove('hidden');
@@ -2989,6 +2994,110 @@
       for (const clip of project.clips) if (clip.isEnhancedOriginal) clip.muted = false;
     } else project.originalAudio.muted = !project.originalAudio.muted;
   }
+  // Original synthesized sounds: no external audio assets or network access.
+  const soundCatalog = [
+    ['Soft Sad Piano', 'music', 'sad emotional reflective piano', 8, [220,261.63,329.63,196,246.94,293.66,174.61,220,261.63,196,246.94,329.63]],
+    ['Warm Ambient Bed', 'music', 'calm background meditation warm', 8, [130.81,164.81,196,146.83,174.61,220,110,130.81,164.81,98,123.47,146.83]],
+    ['Soft Descending Chime', 'sfx', 'sad sigh disappointed chime notification', 1.4, [493.88,392,293.66]],
+    ['Success Chime', 'sfx', 'positive notification bell success', 1.1, [392,493.88,587.33]],
+    ['Transition Whoosh', 'sfx', 'transition swipe motion whoosh', 0.55, []],
+    ['Hopeful Arpeggio', 'music', 'bright uplifting vlog piano', 10, [261.63,329.63,392,293.66,369.99,440,329.63,392,493.88,349.23,440,523.25]],
+    ['Suspense Pulse', 'music', 'dramatic dark tension mystery low', 8, [55,82.41,110,51.91,77.78,103.83,49,73.42,98,46.25,69.30,92.50]],
+    ['Gentle Lullaby', 'music', 'gentle mellow dreamy sleep bells', 12, [392,493.88,587.33,329.63,392,523.25,293.66,369.99,440,261.63,329.63,392]],
+    ['Digital Click', 'sfx', 'interface button tap click', 0.18, [1400]],
+    ['Countdown Beeps', 'sfx', 'timer beep countdown cue', 1.8, [660,660,990]],
+    ['Error Alert', 'sfx', 'wrong error buzzer fail warning', 0.65, [220,155]],
+    ['Rising Reveal', 'sfx', 'intro title transition rise magical', 1.3, [261.63,329.63,392,523.25]],
+    ['Air Sweep', 'sfx', 'wind air sweep atmosphere whoosh', 1.8, []],
+    ['Soft Impact', 'sfx', 'hit thump bass impact transition', 0.4, [80]],
+  ];
+  let libraryKind, libraryPosition, libraryProject, libraryPreview, libraryPreviewUrl;
+  function stopLibraryPreview() {
+    libraryPreview?.pause(); libraryPreview = null;
+    if (libraryPreviewUrl) URL.revokeObjectURL(libraryPreviewUrl);
+    libraryPreviewUrl = null;
+  }
+  function synthesizeLibrarySound(entry) {
+    const [name,type,,duration,notes] = entry, sr = 44100;
+    const buffer = new AudioBuffer({sampleRate:sr, length:Math.round(duration*sr), numberOfChannels:1});
+    const samples = buffer.getChannelData(0);
+    let noise = 0, seed = 218972;
+    for (let i=0;i<samples.length;i++) {
+      const t=i/sr, fade=Math.min(1,t/0.02,(duration-t)/0.085);
+      let value=0;
+      if (!notes.length) {
+        seed = (Math.imul(seed,1664525)+1013904223) >>> 0;
+        const raw = seed/2147483648-1;
+        noise += (raw-noise)*(0.025+0.23*t/duration);
+        value = (noise + 0.25*raw)*Math.sin(Math.PI*t/duration)*0.32;
+      } else {
+        const step = type === 'music' ? duration/4 : duration/notes.length;
+        for (let j=0;j<notes.length;j++) {
+          const dt=t-(type==='music' ? Math.floor(j/3)*step+(j%3)*0.13 : j*step);
+          if (dt<0) continue;
+          const x=2*Math.PI*notes[j]*dt;
+          value += Math.min(1,dt/0.018)*Math.exp(-dt*(type==='music'?2:8))*(Math.sin(x)+0.18*Math.sin(x*2))*0.16;
+        }
+      }
+      samples[i]=value*fade;
+    }
+    return new File([audioBufferToWavBlob(buffer)],`${name}.wav`,{type:'audio/wav'});
+  }
+  function renderSoundLibrary() {
+    const words=$('#soundLibrarySearch').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const results=$('#soundLibraryResults'); results.replaceChildren();
+    for (const entry of soundCatalog) {
+      const [name,type,tags]=entry;
+      if (!words.every(word=>`${name} ${type} ${tags}`.toLowerCase().includes(word))) continue;
+      const row=document.createElement('li'); row.textContent=`${name} (${type==='music'?'music':'sound effect'}) `;
+      const preview=document.createElement('button'); preview.type='button'; preview.textContent=`Preview ${name}`;
+      preview.addEventListener('click',async()=>{
+        stopLibraryPreview(); libraryPreviewUrl=URL.createObjectURL(synthesizeLibrarySound(entry));
+        libraryPreview=new Audio(libraryPreviewUrl);
+        try { await libraryPreview.play(); } catch { $('#soundLibraryStatus').textContent='Preview could not play.'; }
+      });
+      const add=document.createElement('button'); add.type='button'; add.textContent=`Add ${name}`;
+      add.addEventListener('click',async()=>{
+        if (isExporting || project.id!==libraryProject) return;
+        const file=synthesizeLibrarySound(entry), position=libraryPosition;
+        $('#soundLibraryDialog').close();
+        try { await addAudioFile(file,type,position); } catch (e) { announce(e.message,true); }
+      });
+      row.append(preview,' ',add); results.append(row);
+    }
+    $('#soundLibraryStatus').textContent=results.children.length?`${results.children.length} sounds found.`:'No matching sounds.';
+  }
+  function openSoundLibrary(type) {
+    if (isExporting) return;
+    if (video && !video.paused) pauseVideo();
+    libraryKind=type; libraryPosition=video.currentTime || 0; libraryProject=project.id;
+    $('#soundLibrarySearch').value=''; $('#soundLibraryCatalog').classList.add('hidden');
+    $('#soundLibraryBrowse').setAttribute('aria-expanded','false'); $('#soundLibraryStatus').textContent='';
+    $('#soundLibraryDialog').showModal();
+  }
+  function extendSelectedAudio(loop) {
+    const clip=project.clips.find(c=>c.id===selectedClipId);
+    if (isExporting || !clip?.file || clip.isEnhancedOriginal || (loop ? clip.type!=='music' : clip.type!=='voiceover')) {
+      announce(loop?'Select an imported music track first.':'Select a recorded or imported voiceover first.',true); return;
+    }
+    const span=clip.duration-(clip.trimStart||0)-(clip.trimEnd||0);
+    const start=clip.startTime+span;
+    const nextMusic=project.clips.filter(c=>c.type==='music' && c.id!==clip.id && c.startTime>=start-0.001).reduce((end,c)=>Math.min(end,c.startTime),Infinity);
+    const remaining=loop?Math.min(VoiceCutCore.retainedDuration(project),nextMusic)-start:span;
+    if (!(span>0.02 && remaining>0.02)) { announce('There is no room for another copy.',true); return; }
+    const copies=Math.ceil((remaining-0.000001)/span);
+    if (copies>100) { announce('This would add more than 100 copies. Choose a longer music clip.',true); return; }
+    if (project.clips.some(c=>c.type===clip.type && c.id!==clip.id && c.startTime<start+remaining-0.01 && c.startTime+c.duration-(c.trimStart||0)-(c.trimEnd||0)>start+0.01)) {
+      announce('Another clip of this type already overlaps the repeat. Move or trim it first.',true); return;
+    }
+    for(let i=0;i<copies;i++) {
+      const length=Math.min(span,remaining-i*span);
+      const copy={...clip,id:uid(),name:`${clip.name} · repeat ${i+1}`,startTime:start+i*span,trimEnd:(clip.trimEnd||0)+span-length,trackIndex:VoiceCutCore.nextTrackIndex(project.clips.filter(c=>c.type===clip.type).map(c=>c.trackIndex)),extendVideo:!loop,replaceAudio:false,replaceTargets:[]};
+      project.clips.push(copy); createAudioNodeForClip(copy);
+    }
+    pushHistory(); renderAll(); announce(loop?`Added ${copies} music ${copies===1?'repeat':'repeats'}.`:'The trimmed voice range now plays twice.');
+  }
+
   async function addAudioFile(file, type='music', position=video.currentTime || 0) {
     if (!file) return;
     return new Promise((resolve, reject) => {
@@ -7279,9 +7388,70 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     } finally { homeMicPending = false; button.disabled = false; }
   }
 
+  async function inspectHomeAudio(transcribe) {
+    if (homeAudioBusy || homeMic || homeMicPending) return;
+    const status = $('#a2vStatus');
+    const file = $('#a2vAudioInput').files[0] || homeRecording;
+    if (!file) { status.textContent='Record or select audio first.'; return; }
+    homeAudioBusy=true;
+    try {
+      const buf=await decodeAudioFile(file);
+      if (buf.duration>600) throw new Error('Select audio up to 10 minutes long.');
+      if (transcribe) {
+        status.textContent='Preparing speech transcription…';
+        const source=new File([audioBufferToWavBlob(buf)],'speech.wav',{type:'audio/wav'});
+        if (source.size>100*1024*1024) throw new Error('Select a shorter recording (the decoded audio exceeds 100 MB).');
+        const result=await requestServerUpload('/api/captions?language=auto',source,{cloud:true,consent:'Send your audio to the online transcription service to create a timestamped transcript?'});
+        const cues=VoiceCutCaptions.validate(result.cues,buf.duration);
+        const field=$('#a2vTranscript');
+        field.value=cues.map(c=>`${c.start.toFixed(2)}–${c.end.toFixed(2)} seconds: ${c.text}`).join('\n');
+        for (const el of [field,$('#a2vTranscriptLabel')]) el.classList.toggle('hidden',!cues.length);
+        status.textContent=cues.length?'Transcript ready. Use the timestamps to choose a trim range.':'No speech was recognized.';
+      } else {
+        let peak=0,sum=0,n=0;
+        for (let c=0;c<buf.numberOfChannels;c++) for(const x of buf.getChannelData(c)) {peak=Math.max(peak,Math.abs(x));sum+=x*x;n++;}
+        const rms=Math.sqrt(sum/Math.max(1,n));
+        const db=x=>x>0?`${(20*Math.log10(x)).toFixed(1)} dBFS`:'silence';
+        const advice=peak>=0.999?'Peaks reach full scale. Check the original for clipping; lowering volume will not repair it.':peak<0.25&&peak>0?'This recording is quiet. Try Normalize voice peak.':'If background noise masks words, try Speech clarity and listen before exporting.';
+        status.textContent=`${buf.duration.toFixed(2)} seconds. Peak ${db(peak)}. Average RMS ${db(rms)}. ${advice}`;
+      }
+    } catch (e) { status.textContent=e.message==='SERVICE_UNAVAILABLE'?'Transcription is unavailable right now. Audio level analysis still works locally.':e.message; }
+    finally { homeAudioBusy=false; }
+  }
+
+  function applyHomeImageInstructions() {
+    const status=$('#imageEditStatus');
+    const actions=$('#imageEditInstructions').value.toLowerCase().split(/\s*(?:,|;|\band\b)\s*/).map(x=>x.trim()).filter(Boolean);
+    if (!actions.length) { status.textContent='Enter an instruction, for example: rotate 90, square, brighten.'; return; }
+    const map={square:['Crop','1'],landscape:['Crop','1.7777778'],portrait:['Crop','0.5625'],brighten:['Brightness',120],darken:['Brightness',80],grayscale:['Saturation',0],monochrome:['Saturation',0],'increase contrast':['Contrast',120],'flip horizontally':['Flip',true]};
+    const edits=[];
+    for (const action of actions) {
+      const rotate=action.match(/^rotate (0|90|180|270)(?: degrees)?$/);
+      const resize=action.match(/^resize(?: to)? (\d{1,4})(?: ?px)?$/);
+      const edit=rotate?['Rotation',rotate[1]]:resize&&+resize[1]>=1&&+resize[1]<=4096?['Width',resize[1]]:Object.hasOwn(map,action)?map[action]:null;
+      if (!edit) { status.textContent=`“${action}” is not supported. No adjustments were changed.`; return; }
+      edits.push(edit);
+    }
+    for (const [key,value] of edits) {
+      const field=$('#imageEdit'+key);
+      if (key==='Flip') field.checked=value; else field.value=value;
+    }
+    status.textContent=`Set ${actions.join(', ')}. Download Edited PNG to render the result.`;
+  }
+
   async function prepareHomeAudio(file, status) {
     let buf = await decodeAudioFile(file);
     if (buf.duration > 600) throw new Error('This tool supports up to 10 minutes. Select a shorter recording.');
+    const startSeconds=Number($('#a2vTrimFrom').value);
+    const endSeconds=$('#a2vTrimTo').value===''?buf.duration:Number($('#a2vTrimTo').value);
+    if (!Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || startSeconds<0 || endSeconds<=startSeconds || endSeconds>buf.duration+0.005) throw new Error('Choose a valid keep range inside the recording.');
+    const startFrame=Math.round(startSeconds*buf.sampleRate),endFrame=Math.min(buf.length,Math.round(endSeconds*buf.sampleRate));
+    if (endFrame<=startFrame) throw new Error('Choose a longer keep range.');
+    if (startFrame || endFrame<buf.length) {
+      const cut=new AudioBuffer({numberOfChannels:buf.numberOfChannels,length:endFrame-startFrame,sampleRate:buf.sampleRate});
+      for(let i=0;i<buf.numberOfChannels;i++) cut.copyToChannel(buf.getChannelData(i).subarray(startFrame,endFrame),i);
+      buf=cut;
+    }
     const mode = $('#a2vEffect').value;
     const musicFile = $('#a2vMusic').files[0];
     const musicGain = Math.max(0, Math.min(1, Number($('#a2vMusicVolume').value) / 100));
@@ -7316,6 +7486,22 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         const trimmed = new AudioBuffer({numberOfChannels:buf.numberOfChannels,length:end-start,sampleRate:buf.sampleRate});
         source.forEach((ch,i)=>trimmed.copyToChannel(ch.subarray(start,end),i));
         buf=trimmed;
+      }
+    }
+    const fadeFrames=id=>Math.min(buf.length,Math.round(Math.max(0,Math.min(30,Number($(id).value)||0))*buf.sampleRate));
+    const fadeIn=fadeFrames('#a2vFadeIn'),fadeOut=fadeFrames('#a2vFadeOut');
+    const normalize=$('#a2vNormalize').checked;
+    let voicePeak=0;
+    for(let c=0;c<buf.numberOfChannels;c++) {
+      const samples=buf.getChannelData(c);
+      if (fadeIn || fadeOut) for(let i=0;i<samples.length;i++) samples[i]*=Math.min(1,fadeIn?i/fadeIn:1,fadeOut?(samples.length-1-i)/fadeOut:1);
+      if (normalize) for(const x of samples) voicePeak=Math.max(voicePeak,Math.abs(x));
+    }
+    if (normalize && voicePeak>0.001) {
+      const gain=Math.min(8,0.89/voicePeak);
+      for(let c=0;c<buf.numberOfChannels;c++) {
+        const samples=buf.getChannelData(c);
+        for(let i=0;i<samples.length;i++) samples[i]*=gain;
       }
     }
     if (mode !== 'echo' && !(musicFile && musicGain > 0)) return buf;
@@ -7357,7 +7543,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1,Math.round(cropW*scale)); canvas.height = Math.max(1,Math.round(cropH*scale));
       const ctx = canvas.getContext('2d');
-      ctx.translate(canvas.width/2,canvas.height/2); ctx.scale(scale,scale); ctx.rotate(angle*Math.PI/180);
+      const pct=(key,min)=>Math.max(min,Math.min(200,Number($('#imageEdit'+key).value)));
+      ctx.filter=`brightness(${pct('Brightness',25)}%) contrast(${pct('Contrast',25)}%) saturate(${pct('Saturation',0)}%)`;
+      ctx.translate(canvas.width/2,canvas.height/2); ctx.scale($('#imageEditFlip').checked?-scale:scale,scale); ctx.rotate(angle*Math.PI/180);
       ctx.drawImage(img,-img.naturalWidth/2,-img.naturalHeight/2);
       const blob = await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
       if (!blob) throw new Error('The browser could not encode this image.');
@@ -8711,6 +8899,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#homeEditImage').addEventListener('click', () => openHomeStudioPanel('#imageEditPanel', '#imageEditHeading'));
     $('#btnCloseEditedImage').addEventListener('click', () => { closeHomeStudioPanels(); $('#homeEditImage').focus(); });
     $('#btnSaveEditedImage').addEventListener('click', saveEditedHomeImage);
+    $('#btnApplyImageInstructions').addEventListener('click',applyHomeImageInstructions);
+    $('#btnAnalyzeHomeAudio').addEventListener('click',()=>inspectHomeAudio(false));
+    $('#btnTranscribeHomeAudio').addEventListener('click',()=>inspectHomeAudio(true));
     $('#a2vRecord').addEventListener('click', toggleHomeRecording);
     $('#btnSaveEditedAudio').addEventListener('click', () => runAudioToVideoFlow(true));
     window.addEventListener('hashchange', () => { if ($('#homeScreen').classList.contains('hidden') && homeMic?.state === 'recording') homeMic.stop(); });
@@ -9009,10 +9200,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     // from a cancelled dialog could turn the next song into a sound effect.
     let pendingAudioType = 'music';
     let pendingAudioAt = null;
-    function pickAudioInsertPoint(type) {
+    function pickAudioInsertPoint(type, at) {
       pendingAudioType = type || 'music';
       if (video && !video.paused) pauseVideo();
-      pendingAudioAt = Number.isFinite(video && video.currentTime) ? video.currentTime : 0;
+      pendingAudioAt = Number.isFinite(at) ? at : Number.isFinite(video && video.currentTime) ? video.currentTime : 0;
     }
     function takeAudioInsertPoint(fallbackType) {
       const at = pendingAudioAt;
@@ -9025,15 +9216,39 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#fileVoiceover').addEventListener('change', async (e)=>{ const f=e.target.files[0]; const point=takeAudioInsertPoint('voiceover'); if(f) { await addAudioFile(f,'voiceover',point.at); } e.target.value=''; });
 
     $('#btnUploadVideoEditor').addEventListener('click', ()=>$('#fileVideo').click());
-    $('#btnAddMusic').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
-    $('#btnAddMusic2').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
+    $('#btnAddMusic').addEventListener('click', ()=>openSoundLibrary('music'));
+    $('#btnAddMusic2').addEventListener('click', ()=>openSoundLibrary('music'));
     $('#btnImportAudioEditor').addEventListener('click', ()=>{ pickAudioInsertPoint('music'); $('#fileAudio').click(); });
-    $('#btnAddSfx').addEventListener('click', ()=>{ pickAudioInsertPoint('sfx'); $('#fileAudio').click(); });
+    $('#btnAddSfx').addEventListener('click', ()=>openSoundLibrary('sfx'));
+    $('#soundLibraryDialog').addEventListener('close',stopLibraryPreview);
+    $('#soundLibraryFiles').addEventListener('click',()=>{
+      $('#soundLibraryDialog').close(); pickAudioInsertPoint(libraryKind,libraryPosition); $('#fileAudio').click();
+    });
+    $('#soundLibraryBrowse').addEventListener('click',()=>{
+      $('#soundLibraryCatalog').classList.remove('hidden');
+      $('#soundLibraryBrowse').setAttribute('aria-expanded','true');
+      renderSoundLibrary(); $('#soundLibrarySearch').focus();
+    });
+    $('#soundLibrarySearch').addEventListener('input',renderSoundLibrary);
+    $('#selLoopMusic').addEventListener('click',()=>extendSelectedAudio(true));
+    $('#selRepeatVoice').addEventListener('click',()=>extendSelectedAudio(false));
     $('#btnAddVoiceover').addEventListener('click', openRecordDialog);
     $('#btnImportVoiceover').addEventListener('click', ()=>{ pickAudioInsertPoint('voiceover'); $('#fileVoiceover').click(); });
     $('#btnImportVO2').addEventListener('click', ()=>{ pickAudioInsertPoint('voiceover'); $('#fileVoiceover').click(); });
 
     // Video controls
+    const jumpToTimelineTime = () => {
+      const text = $('#timelineJump').value.trim();
+      if (isExporting || !project.videoFile) return;
+      if (!/^(?:\d+:){0,2}\d+(?:\.\d+)?$/.test(text)) { announce('Enter seconds or a time like 01:20.',true); return; }
+      const time = parseTime(text), total = VoiceCutCore.retainedDuration(project);
+      if (!Number.isFinite(time) || time>total) { announce(`Enter a timeline position up to ${formatTimeVerbose(total)}.`,true); return; }
+      video.pause(); markedPreviewEnd = null;
+      seekTo(playerTimeForKept(time));
+      announce(`Timeline position ${formatTimeVerbose(time)}.`);
+    };
+    $('#btnTimelineJump').addEventListener('click',jumpToTimelineTime);
+    $('#timelineJump').addEventListener('keydown',e=>{ if(e.key==='Enter') {e.preventDefault();jumpToTimelineTime();} });
     $('#btnPlay').addEventListener('click', playVideo);
     $('#btnPause').addEventListener('click', pauseVideo);
     $('#btnStop').addEventListener('click', stopVideo);

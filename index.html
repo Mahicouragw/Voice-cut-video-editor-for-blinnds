@@ -95,6 +95,7 @@
     </div>
     <div class="home-actions hidden" id="homeImageActions" role="group" aria-label="Image tools">
       <button id="homeEditImage">Edit an Image</button>
+      <button id="homePhotosToVideo">Photos to Video</button>
       <button id="homeGenerateImage" aria-label="Generate Image, Thumbnail, and Logo, button. Create AI images, YouTube thumbnails, social graphics, and logos">
         <span class="icon" aria-hidden="true">🖼️</span>
         <span><strong>Generate Image, Thumbnail &amp; Logo</strong><br><small style="font-weight:400; color:var(--text2)">YouTube, Social &amp; Brand Logos</small></span>
@@ -106,6 +107,14 @@
       <label for="imageEditRotation">Rotate clockwise</label><select id="imageEditRotation"><option value="0">No rotation</option><option value="90">90 degrees</option><option value="180">180 degrees</option><option value="270">270 degrees</option></select>
       <label for="imageEditCrop">Center crop</label><select id="imageEditCrop"><option value="0">Keep full image</option><option value="1">Square</option><option value="1.7777778">Landscape 16:9</option><option value="0.5625">Portrait 9:16</option></select>
       <label for="imageEditWidth">Maximum output width (pixels)</label><input id="imageEditWidth" type="number" min="1" max="4096" value="2048">
+      <details><summary>Color, flip, and quick instructions</summary>
+        <label for="imageEditBrightness">Brightness (%)</label><input id="imageEditBrightness" type="number" min="25" max="200" value="100">
+        <label for="imageEditContrast">Contrast (%)</label><input id="imageEditContrast" type="number" min="25" max="200" value="100">
+        <label for="imageEditSaturation">Saturation (%)</label><input id="imageEditSaturation" type="number" min="0" max="200" value="100">
+        <label><input id="imageEditFlip" type="checkbox"> Flip horizontally</label>
+        <label for="imageEditInstructions">Quick instructions (comma-separated)</label><input id="imageEditInstructions" type="text" placeholder="rotate 90, square, brighten, grayscale">
+        <button id="btnApplyImageInstructions" type="button">Set Image Adjustments</button>
+      </details>
       <div class="flex gap-8 wrap mt-16"><button id="btnSaveEditedImage" class="primary">Download Edited PNG</button><button id="btnCloseEditedImage">Close</button></div>
       <p id="imageEditStatus" role="status"></p>
     </section>
@@ -189,16 +198,25 @@
       <div class="flex gap-8 wrap mt-16"><button id="a2vRecord" type="button">Record Audio</button><audio id="a2vRecordingPreview" class="hidden" controls aria-label="Preview microphone recording"></audio></div>
       <details class="mt-16"><summary>Audio editing and mixer</summary>
         <label><input id="a2vTrimSilence" type="checkbox"> Trim quiet start and end</label>
+        <label for="a2vTrimFrom">Keep from (seconds)</label><input id="a2vTrimFrom" type="number" min="0" step="0.01" value="0">
+        <label for="a2vTrimTo">Keep until (seconds, optional)</label><input id="a2vTrimTo" type="number" min="0" step="0.01">
+        <label for="a2vFadeIn">Fade in (seconds)</label><input id="a2vFadeIn" type="number" min="0" max="30" step="0.1" value="0">
+        <label for="a2vFadeOut">Fade out (seconds)</label><input id="a2vFadeOut" type="number" min="0" max="30" step="0.1" value="0">
+        <label><input id="a2vNormalize" type="checkbox"> Normalize voice peak</label>
         <label for="a2vEffect">Voice effect</label><select id="a2vEffect"><option value="none">None</option><option value="clarity">Speech clarity (on-device)</option><option value="echo">Light echo</option><option value="isolate">Separate voice (online)</option></select>
         <label for="a2vMusic">Background music file (optional)</label><input id="a2vMusic" type="file" accept="audio/*">
         <label for="a2vMusicVolume">Music volume (%)</label><input id="a2vMusicVolume" type="number" min="0" max="100" value="15">
       </details>
       <div class="flex gap-8 wrap mt-16">
+        <button id="btnAnalyzeHomeAudio" type="button">Analyze Audio Levels</button>
+        <button id="btnTranscribeHomeAudio" type="button">Transcribe Speech</button>
         <button id="btnSaveEditedAudio">Download WAV</button>
         <button id="btnRunAudioToVideo" class="primary">Create Video &amp; Open in Editor</button>
         <button id="btnCloseAudioToVideo">Close</button>
       </div>
       <progress id="a2vProgress" max="100" value="0" style="width:100%; display:none; margin-top:8px;" aria-label="Audio to video progress"></progress>
+      <label for="a2vTranscript" id="a2vTranscriptLabel" class="hidden">Timestamped transcript</label>
+      <textarea id="a2vTranscript" class="hidden" readonly rows="8"></textarea>
       <p id="a2vStatus" role="status" style="font-size:14px; margin:8px 0 0;"></p>
     </div>
 
@@ -774,6 +792,9 @@
       </div>
 
       <div class="playback-bar" role="toolbar" aria-label="Video playback controls">
+        <label for="timelineJump">Timeline time</label>
+        <input id="timelineJump" type="text" placeholder="00:00 or seconds" size="12">
+        <button id="btnTimelineJump" type="button">Go to Time</button>
         <button id="btnPlay" aria-label="Play video, button" class="primary">▶ Play</button>
         <button id="btnSkipBack" aria-label="Skip backward 5 seconds, button">⏪ Back</button>
         <button id="btnSkipForward" aria-label="Skip forward 5 seconds, button">Forward ⏩</button>
@@ -1144,7 +1165,7 @@
       <p id="sfxHelp" style="color:var(--text2)">Sound effects mix over other audio unless you choose tracks to silence during an effect.</p>
       <div id="sfxTracksList" class="timeline" role="list" aria-label="Sound effects list"></div>
       <div class="flex gap-8 wrap mt-16">
-        <button id="btnAddSfx" aria-label="Add sound effect, button. Opens your device audio files">+ Add Sound Effect</button>
+        <button id="btnAddSfx" aria-haspopup="dialog">+ Add Sound Effect</button>
         <button id="btnOpenAiSfx" class="primary" aria-label="Generate AI Scene Sound Effect, button">🔊 Generate AI Sound Effect</button>
       </div>
       <div id="aiSfxBox" class="card hidden mt-16" role="region" aria-labelledby="aiSfxHeading">
@@ -1728,6 +1749,8 @@
           <button id="selMoveToCurrent" aria-label="Move to current position, button">Move to Current Position</button>
           <button id="selMute" aria-label="Mute selected clip, button" aria-pressed="false">Mute</button>
           <button id="selDelete" class="danger" aria-label="Delete selected clip, button">Delete</button>
+          <button id="selRepeatVoice" type="button">Repeat Selected Voice Range Once</button>
+          <button id="selLoopMusic" type="button">Loop Music to End of Video</button>
           <button id="selDuplicate" aria-label="Duplicate selected clip, button">Duplicate</button>
           <button id="selReplaceAudio" aria-label="Replace selected audio file, button">Replace Audio</button>
           <button id="selAIEnhance" class="primary" aria-label="Audio Reduce Noise for selected clip, button. Audio cleanup processing with progress">🤖 Reduce Noise</button>
@@ -2027,6 +2050,18 @@
 
   <input type="file" id="fileVideo" accept="video/*,.mp4,.mov,.webm,.mkv" class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileVideoReconnect" accept="video/*,.mp4,.mov,.webm,.mkv" class="sr-only" tabindex="-1" aria-hidden="true">
+  <dialog id="soundLibraryDialog" aria-labelledby="soundLibraryHeading">
+    <h2 id="soundLibraryHeading">Music and Sound Library</h2>
+    <button type="button" id="soundLibraryFiles">Choose from Files</button>
+    <button type="button" id="soundLibraryBrowse" aria-controls="soundLibraryCatalog" aria-expanded="false">Browse In-App Sounds</button>
+    <div id="soundLibraryCatalog" class="hidden">
+      <label for="soundLibrarySearch">Search this library</label><input id="soundLibrarySearch" type="search" placeholder="Sad, chime, whoosh…">
+      <p>These sounds are synthesized by VoiceCut. No external recordings are used.</p>
+      <ul id="soundLibraryResults"></ul>
+    </div>
+    <p id="soundLibraryStatus" role="status"></p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
   <input type="file" id="fileMergeVideos" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileAppendVideo" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" multiple class="sr-only" tabindex="-1" aria-hidden="true">
   <input type="file" id="fileAudio" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" class="sr-only" tabindex="-1" aria-hidden="true">
