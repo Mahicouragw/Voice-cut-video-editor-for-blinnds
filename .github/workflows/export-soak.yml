@@ -395,7 +395,7 @@ jobs:
       - name: Unintegrated Grand Hall prototypes
         shell: bash
         run: |
-          for test in tests/grand-hall-{prototype,stem,windows,project-plan,mixer,encoded,editor-experiment,preview,preview-live,storage}.browser.cjs; do
+          for test in tests/grand-hall-{prototype,stem,windows,project-plan,mixer,long,encoded,editor-experiment,preview,preview-live,storage}.browser.cjs; do
             echo "Running $test"
             if node "$test" > /tmp/voicecut-hall-test.log 2>&1; then
               cat /tmp/voicecut-hall-test.log
