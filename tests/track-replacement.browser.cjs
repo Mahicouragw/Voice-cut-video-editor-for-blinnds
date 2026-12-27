@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Non-destructive SFX replacement, tested in actual MP4 and WebM exports.
 const {chromium}=require('playwright');const {spawn,execFileSync}=require('node:child_process');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
@@ -31,7 +32,7 @@ try{
   }
   await page.locator('#tab-export').click();
   assert.equal(await page.locator('#section-export [data-track-option]').count(),0,'track options are not in export');
-  await page.locator('#exportFormat').selectOption(format);await page.locator('#btnDoExport').click();
+  await page.locator('#exportFormat').selectOption(format);await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:90000});
   assert.match(await page.locator('#exportStatus').innerText(),/^Export complete/);
   if(format==='mp4')assert.equal(await page.evaluate(()=>window.VoiceCutDebug?.lastExport?.diag?.audioTrack),'offline');

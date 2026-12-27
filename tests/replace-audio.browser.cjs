@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Replace selected music and sound effects without duplicating timeline clips.
 const {chromium}=require('playwright');const {spawn,execFileSync}=require('node:child_process');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
@@ -46,7 +47,7 @@ try{
   assert.equal(await page.locator('#selectedTrackOptions label').filter({hasText:'Original video audio'}).locator('input').isChecked(),true);
   assert.equal(await page.locator('#timelineContainer .clip[aria-label*="musicLong."]').getAttribute('data-clip-id'),musicId);
   await page.locator('#tab-export').click();assert.match(await page.locator('#exportSummary').innerText(),/Expected export duration: 00:00:09/);
-  await page.locator('#exportFormat').selectOption('mp4');await page.locator('#btnDoExport').click();
+  await page.locator('#exportFormat').selectOption('mp4');await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:90000});assert.match(await page.locator('#exportStatus').innerText(),/^Export complete/);
   const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();const out=path.join(dir,`out-${trial}.mp4`);await(await pending).saveAs(out);
   const raw=execFileSync('ffmpeg',['-v','error','-i',out,'-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:4*1024*1024}),pcm=new Float32Array(raw.buffer,raw.byteOffset,raw.length/4);

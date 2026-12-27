@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Repeat a real 2x-range WebM export, inspecting video and audio packet PTS.
 // Captures decoder and recorder timing to distinguish an early playhead from
 // truncated recorder output. Injects modest main-thread work on odd trials.
@@ -45,7 +46,7 @@ function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-se
       };
       if(load)setInterval(()=>{const t=performance.now();while(performance.now()-t<25){}},130);
     },{load:n%2===1,mode});
-    await page.locator('#btnDoExport').click();
+    await allowLegacyExport(page); await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent)||document.querySelector('#statusText').textContent.includes('Export failed'),{}, {timeout:60000});
     const data=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,trace:window.__trace,chunks:window.__chunks,previewDuration:document.querySelector('#exportedVideo').duration}));
     if(!data.status.startsWith('Export complete'))throw Error(`export failed: ${data.status}`);
@@ -80,7 +81,7 @@ function packets(file,track){const out=execFileSync('ffprobe',['-v','error','-se
     await page.waitForFunction(()=>document.querySelector('#mainVideo').duration>2,{}, {timeout:30000});
     await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption('webm');
     await page.evaluate(()=>{const native=MediaRecorder.isTypeSupported.bind(MediaRecorder);MediaRecorder.isTypeSupported=mime=>!mime.includes('vp9')&&native(mime);});
-    await page.locator('#btnDoExport').click();
+    await allowLegacyExport(page); await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{}, {timeout:60000});
     await page.waitForFunction(()=>document.querySelector('#aria-live-assertive').textContent.includes('picture may stop early'),{}, {timeout:5000});
     const messages=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,announced:document.querySelector('#aria-live-assertive').textContent}));

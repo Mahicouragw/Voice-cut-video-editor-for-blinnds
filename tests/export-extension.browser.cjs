@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // End-to-end encoded media checks. These exercise the real export paths with
 // synthetic files; they do not emulate Android audio focus or TalkBack.
 const {chromium} = require('playwright');
@@ -124,7 +125,8 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
         };
       },videoSeconds);
       await page.evaluate(()=>{window.extensionReads=0; const timer=setInterval(()=>{const cancel=document.querySelector('#btnCancelExport');if(!cancel.disabled){document.querySelector('#btnReadExportProgress').click();window.extensionReads++;}else if(window.extensionReads)clearInterval(timer);},400);});
-      await page.locator('#btnDoExport').click();
+      if (forceHold || ducking) await page.evaluate(()=>{window.VoiceCutOfflineProjectAudio=null;});
+      if (format === 'webm' || forceHold || ducking) await allowLegacyExport(page); await page.locator('#btnDoExport').click();
       if(suspendContext) {
         await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#exportProgressBar').getAttribute('aria-valuenow')!=='0',{},{timeout:30000});
         await page.evaluate(async()=>{await window.testAudioContext.suspend();window.testSuspended=window.testAudioContext.state==='suspended';});

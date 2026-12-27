@@ -23,6 +23,7 @@
   <div class="header-actions" role="toolbar" aria-label="Project actions">
     <button id="btnSaveExitEditor" type="button">Save &amp; Exit Editor</button>
     <button id="btnSaveProject" aria-label="Save project, button">Save</button>
+    <p id="projectSaveFailure" class="hidden" role="status"></p>
     <button id="btnUndo" aria-label="Undo last action, Control plus Z" disabled>Undo</button>
     <button id="btnRedo" aria-label="Redo last action, Control plus Shift plus Z" disabled>Redo</button>
     <button id="btnExport" class="primary" aria-label="Export video, button">Export</button>
@@ -1863,7 +1864,7 @@
           <label for="exportFormat">Format</label>
           <select id="exportFormat" aria-label="Export format, select">
             <option value="mp4" selected>MP4 (H.264/AAC)</option>
-            <option value="webm">WebM</option>
+            <option value="webm">WebM (legacy recording only)</option>
           </select>
         </div>
         <div>
@@ -1872,6 +1873,15 @@
           <p id="exportBoostHelp">Optional fixed boost of the whole mix. This is not loudness normalization and may cause clipping.</p>
         </div>
       </div>
+      <div id="nativeExportOptions" class="hidden mt-16">
+        <button id="btnNativeExport" type="button">Export Original Picture with Native Audio Mix</button>
+        <button id="btnSaveNativeExport" type="button" class="hidden">Save Native MP4</button>
+        <p>Android only. Keeps the source picture unchanged. Supports whole videos up to two minutes and trimmed audio tracks with fades. When preview ducking is enabled, the native mix ducks music under voiceover.</p>
+      </div>
+      <details class="mt-16"><summary>Legacy export compatibility</summary>
+        <label><input id="exportAllowLiveCapture" type="checkbox"> Allow live audio capture for this export</label>
+        <p>Keep this off to protect the soundtrack from playback interruptions. Some formats and edits are only supported by the legacy recorder.</p>
+      </details>
       <div id="exportSummary" class="mt-16" role="region" aria-live="polite" style="background:var(--bg3); padding:12px; border-radius:8px; font-family:ui-monospace, monospace; font-size:14px;">
         No video loaded.
       </div>

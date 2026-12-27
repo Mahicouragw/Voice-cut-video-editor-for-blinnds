@@ -84,6 +84,7 @@ flutter {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     // FileProvider shares the downloaded update APK with the package installer.
     implementation("androidx.core:core:1.13.1")

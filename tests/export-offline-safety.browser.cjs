@@ -11,7 +11,7 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
  try{
   await new Promise((resolve,reject)=>{server.stdout.on('data',d=>{if(d.toString().includes('preview on port'))resolve();});server.on('error',reject);server.on('exit',c=>reject(Error('server exit '+c)));});
   browser=await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
-  for(const mode of ['cancel-restart','stalled-picture']) {
+  for(const mode of ['decode-failure','cancel-restart','stalled-picture']) {
    const page=await browser.newPage({acceptDownloads:true});await page.goto('http://127.0.0.1:3110');
    await page.setInputFiles('#fileVideo',video);await page.waitForFunction(()=>document.querySelector('#mainVideo').duration>4,{},{timeout:30000});
    await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption('mp4');
@@ -22,8 +22,17 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
       return real(...args);
     };
    });
+   if(mode==='decode-failure') await page.evaluate(()=>{
+    window.VoiceCutOfflineMp4Decoder.decode=async()=>{throw Error('Test offline decode failure');};
+    const original=window.MediaRecorder;
+    window.MediaRecorder=new Proxy(original,{construct(){window.testLiveCapture=true;throw Error('Live capture must not start');}});
+   });
    await page.locator('#btnDoExport').click();
-   if(mode==='cancel-restart') {
+   if(mode==='decode-failure') {
+    await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.includes('No live audio was recorded'),{},{timeout:15000});
+    assert.equal(await page.evaluate(()=>window.testLiveCapture),undefined);
+    assert.equal(await page.locator('#btnDownloadExported').isVisible(),false);
+   } else if(mode==='cancel-restart') {
     await page.waitForFunction(()=>window.testDecoderStarted,{},{timeout:10000});
     await page.locator('#btnCancelExport').click();assert.match(await page.locator('#exportStatus').innerText(),/^Export cancelled/);
     await page.locator('#btnDoExport').click();await page.evaluate(()=>window.releaseOldPreparation());

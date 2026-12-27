@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 const {spawn,spawnSync,execFileSync} = require('node:child_process');
@@ -537,7 +538,7 @@ const path = require('node:path');
   await page.locator('#exportFormat').selectOption('webm');await page.locator('#exportResolution').selectOption('720');
   // Export 0: rotation + freeze + burn-in are honored in the file.
   await showPanel('export');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   // Export progress is not announced any more (it interrupted TalkBack), so
   // the start is signalled by the export panel's own status line.
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Exporting.'),{},{timeout:30000});
@@ -596,7 +597,7 @@ const path = require('node:path');
   await page.locator('#freezeList button').click();
   await page.waitForFunction(()=>document.querySelectorAll('#freezeList li').length===0);
   await showPanel('export');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   {
     const downloadPromise=page.waitForEvent('download');await showPanel('export');await page.locator('#btnDownloadExported').click();const download=await downloadPromise;
@@ -608,7 +609,7 @@ const path = require('node:path');
     assert.ok(white>100,'Export must contain visible burned-in caption glyphs');
   }
   await showPanel('export');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>!document.querySelector('#btnCancelExport').disabled);
   await page.locator('#btnCancelExport').click();
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Export cancelled'));
@@ -811,7 +812,7 @@ const path = require('node:path');
       set(value) { window.audioOnlyAnnouncements.push(String(value)); descriptor.set.call(this, value); },
     });
   });
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>window.audioOnlyAnnouncements.some(text=>text.includes('still background')),{},{timeout:30000});
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   {
@@ -831,7 +832,7 @@ const path = require('node:path');
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Selected range deleted successfully'),{},{timeout:30000});
   await showPanel('export');
   await page.locator('#exportFormat').selectOption('mp4');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   assert.match(await page.locator('#exportStatus').textContent(),/seconds/);
   {
@@ -893,10 +894,10 @@ const path = require('node:path');
   assert.match(await page.locator('#speedRangesList').textContent(),/2x/);
   await showPanel('export');
   await page.locator('#exportFormat').selectOption('webm');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete')||document.querySelector('#statusText').textContent.includes('Export failed'),{},{timeout:90000});
   if ((await page.locator('#statusText').textContent()).includes('Export failed')) {
-    await page.locator('#btnDoExport').click(); // transient media glitch: a user would simply press Export again
+    await allowLegacyExport(page); await page.locator('#btnDoExport').click(); // transient media glitch: a user would simply press Export again
     await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   }
   {
@@ -917,7 +918,7 @@ const path = require('node:path');
   await page.waitForFunction(()=>document.querySelector('#mainVideo').duration > 5,{},{timeout:30000});
   await showPanel('export');
   await page.locator('#exportFormat').selectOption('mp4');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:120000});
   {
     const downloadPromise=page.waitForEvent('download');await showPanel('export');await page.locator('#btnDownloadExported').click();const download=await downloadPromise;
@@ -940,7 +941,7 @@ const path = require('node:path');
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Selected range deleted successfully'),{},{timeout:30000});
   await showPanel('export');
   await page.locator('#exportFormat').selectOption('webm');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:120000});
   {
     const downloadPromise=page.waitForEvent('download');await showPanel('export');await page.locator('#btnDownloadExported').click();const download=await downloadPromise;
@@ -971,7 +972,7 @@ const path = require('node:path');
   await page.locator('#btnMuteOrig').click();
   await showPanel('export');
   await page.locator('#exportFormat').selectOption('webm');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   {
     const downloadPromise=page.waitForEvent('download');await showPanel('export');await page.locator('#btnDownloadExported').click();const download=await downloadPromise;
@@ -992,7 +993,7 @@ const path = require('node:path');
   await page.locator('#btnMuteOrig').click();
   await showPanel('export');
   await page.locator('#exportFormat').selectOption('webm');
-  await page.locator('#btnDoExport').click();
+  await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:90000});
   {
     const downloadPromise=page.waitForEvent('download');await showPanel('export');await page.locator('#btnDownloadExported').click();const download=await downloadPromise;
@@ -1245,7 +1246,7 @@ const path = require('node:path');
   for (const [shape,fmt,w,h] of [['portrait','mp4',1080,1920],['landscape','mp4',1920,1080],['square','webm',1080,1080]]) {
     await page.locator('#exportShape').selectOption(shape);
     await page.locator('#exportFormat').selectOption(fmt);
-    await page.locator('#btnDoExport').click();
+    await allowLegacyExport(page); await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.includes('Exporting'),{},{timeout:30000});
     await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:120000});
     const downloadPromise=page.waitForEvent('download');
@@ -1271,7 +1272,7 @@ const path = require('node:path');
     await showPanel('export');
     await page.locator('#exportShape').selectOption('original');
     await page.locator('#exportFormat').selectOption('webm');
-    await page.locator('#btnDoExport').click();
+    await allowLegacyExport(page); await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:120000});
     const oStatus=await page.locator('#exportStatus').textContent();
     console.log('original portrait status: '+oStatus);
@@ -1292,7 +1293,7 @@ const path = require('node:path');
     await showPanel('export');
     await page.locator('#exportShape').selectOption('original');
     await page.locator('#exportFormat').selectOption('webm');
-    await page.locator('#btnDoExport').click();
+    await allowLegacyExport(page); await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export complete'),{},{timeout:120000});
     const lStatus=await page.locator('#exportStatus').textContent();
     console.log('original landscape status: '+lStatus);

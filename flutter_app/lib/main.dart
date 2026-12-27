@@ -688,6 +688,51 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             if (transfer.nextIndex % 8 == 0) await transfer.sink.flush();
             return transfer.received;
           });
+          controller.addJavaScriptHandler(handlerName: 'nativeExportStart', callback: (args) async {
+            final url = await controller.getUrl();
+            if (url?.origin != siteOrigin || args.length != 4 || args[0] is! String || args[1] is! List || args[2] is! num || args[3] is! num) throw StateError('Invalid native export request');
+            final stems = args[1] as List;
+            if (stems.length > 8) throw StateError('Native export supports up to eight added audio tracks');
+            final adopted = <_ChunkedTransfer>[];
+            Future<String> take(Object? id) async {
+              if (id is! String) throw StateError('Invalid input transfer');
+              final transfer = _transfers.remove(id);
+              if (transfer == null) throw StateError('Missing input transfer');
+              adopted.add(transfer);
+              await transfer.finish();
+              if (!transfer.complete) throw StateError('Input transfer is incomplete');
+              return transfer.file.path;
+            }
+            try {
+              final source = await take(args[0]);
+              final inputs = <Map<String, Object?>>[];
+              for (final value in stems) {
+                if (value is! Map || value['startUs'] is! num || value['gain'] is! num || value['kind'] is! String) throw StateError('Invalid audio track');
+                inputs.add({'file': await take(value['id']), 'startUs': (value['startUs'] as num).toInt(), 'gain': value['gain'], 'kind': value['kind'],
+                  for (final key in ['trimStartUs', 'trimEndUs', 'fadeInUs', 'fadeOutUs']) key: (value[key] as num?)?.toInt() ?? 0});
+              }
+              final id = await exportChannel.invokeMethod<String>('nativeStart', {'source': source, 'stems': inputs, 'originalGain': args[2], 'duckGain': args[3]});
+              if (id == null) throw StateError('Android export did not start');
+              return id;
+            } catch (_) {
+              for (final transfer in adopted) { await transfer.discard(); }
+              rethrow;
+            }
+          });
+          for (final method in ['nativeStatus', 'nativeCancel', 'nativeOutput']) {
+            controller.addJavaScriptHandler(handlerName: method, callback: (args) async {
+              final url = await controller.getUrl();
+              if (url?.origin != siteOrigin || args.length != 1 || args[0] is! String) throw StateError('Invalid native export request');
+              if (method == 'nativeOutput') {
+                final path = await exportChannel.invokeMethod<String>(method, {'id': args[0]});
+                if (path == null) throw StateError('No completed native export');
+                // Retain the completed export if saving fails so the user can retry.
+                await Gal.putVideo(path, album: 'VoiceCut');
+                return true;
+              }
+              return exportChannel.invokeMethod<Object?>(method, {'id': args[0]});
+            });
+          }
           controller.addJavaScriptHandler(handlerName: 'shareExportFinish', callback: (args) async {
             final url = await controller.getUrl();
             if (url?.origin != siteOrigin || args.length != 1 || args[0] is! String) throw StateError('Invalid export request');

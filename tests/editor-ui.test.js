@@ -201,7 +201,7 @@ test('caption languages cover the required list and transcript script is verifie
 });
 
 test('direct MP4 export runs before the recording path for mp4 projects', () => {
-  assert.match(page, /async function doExportWebCodecs\(\)/);
+  assert.match(page, /async function doExportWebCodecs\(allowLiveCapture = false\)/);
   assert.match(page, /if \(exportAttempt === 0 && project\.format === 'mp4'\)/);
   assert.match(page, /await webCodecsExportAvailable\(\)/);
   assert.match(page, /avc1\.42E028/);
@@ -796,3 +796,11 @@ test('fixed boost and clipping risk are announced at export start', () => {
   for (const id of ['homePhotosToVideo','soundLibraryDialog','soundLibraryFiles','soundLibrarySearch','selRepeatVoice','selLoopMusic']) assert.ok(html.includes(`id="${id}"`));
   assert.match(page,/pickAudioInsertPoint\(libraryKind,libraryPosition\)/);
  });
+
+test('offline export cannot enter live capture without explicit per-export opt-in', () => {
+  assert.match(html, /id="exportAllowLiveCapture" type="checkbox"/);
+  assert.doesNotMatch(html, /id="exportAllowLiveCapture"[^>]*checked/);
+  assert.match(page, /if \(!offlinePlan && !allowLiveCapture\)/);
+  assert.match(page, /if \(!allowLiveCapture \|\| e\?\.voiceCutAudioStart\) throw e/);
+  assert.match(page, /await encodeOfflineAudio\(offlinePlan.length \/ audioSampleRate\)/);
+});

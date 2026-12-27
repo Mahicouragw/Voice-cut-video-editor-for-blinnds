@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Continuous three-tone fixture: original audio plus two separate music
 // tracks. Analyze each frequency separately, in many 0.5 second windows.
 // SOAK_TRIALS / SOAK_DURATION allow CI to repeat the 127 second case.
@@ -146,7 +147,7 @@ function frequencyPower(pcm, start, length, hz) {
           },120);
         }
       },{rate:skew,startup,delayedMusicMs,continuous});
-      await page.locator('#btnDoExport').click();
+      if (!offline) await allowLegacyExport(page); await page.locator('#btnDoExport').click();
       if(suspend) {
         await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#mainVideo').currentTime>1,{},{timeout:30000});
         await page.evaluate(async()=>{await window.testAudioContext.suspend();window.testSuspended=window.testAudioContext.state==='suspended';});

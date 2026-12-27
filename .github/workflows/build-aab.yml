@@ -76,6 +76,9 @@ jobs:
             log_output="$(node scripts/summarize-android-build.cjs /tmp/voicecut-flutter-build.log)"
             echo "::error title=Android build output::${log_output}"
           fi
+      - name: Test native offline audio mixer
+        working-directory: flutter_app/android
+        run: ./gradlew :app:testDebugUnitTest
       - uses: actions/upload-artifact@v4
         with:
           name: voicecut-debug-apk-NOT-FOR-PLAY-STORE

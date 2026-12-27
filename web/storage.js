@@ -41,7 +41,9 @@ window.VoiceCutStorage = (() => {
     } finally { db.close(); }
   }
   function sanitize(project) {
-    const data = structuredClone(project);
+    // IndexedDB clones the record itself; avoid cloning the whole project again.
+    const data = {...project, originalAudio: project.originalAudio ? {...project.originalAudio} : project.originalAudio,
+      clips: (project.clips || []).map(clip=>({...clip}))};
     data.videoUrl = null;
     if (data.originalAudio) data.originalAudio.enhancedUrl = null;
     (data.clips || []).forEach(c => { c.url = null; c.originalUrl = null; });

@@ -37,6 +37,15 @@
       if(found.length>1 || (required && found.length!==1)) fail('Missing or duplicate '+name+' box.');
       return found[0];
     }
+    function oneIdentical(list,name) {
+      const found=list.filter(x=>x.type===name), first=found[0];
+      if(!first) fail('Missing '+name+' box.');
+      for(const box of found.slice(1)) {
+        if(box.end-box.start!==first.end-first.start) fail('Conflicting '+name+' boxes.');
+        for(let i=0;i<box.end-box.start;i++) if(b[box.start+i]!==b[first.start+i]) fail('Conflicting '+name+' boxes.');
+      }
+      return first;
+    }
     function timescale(box, kind) {
       requireBytes(box.start,1,box.end);
       const version=b[box.start];
@@ -94,8 +103,8 @@
         }
         if(!Number.isSafeInteger(described) || described!==sampleCount) fail('Audio chunk count does not match.');
       }
-      const edts=one(children,'edts');
-      const elst=one(boxes(edts.start,edts.end),'elst');
+      const edts=oneIdentical(children,'edts');
+      const elst=oneIdentical(boxes(edts.start,edts.end),'elst');
       requireBytes(elst.start,8,elst.end);
       const version=b[elst.start];
       if(version!==0 && version!==1) fail('Unsupported edit-list version.');

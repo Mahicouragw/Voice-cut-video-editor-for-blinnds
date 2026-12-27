@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Real-media regression: separately added continuous music, including a
 // deliberately forced direct-export hold. Inspect the decoded file in short
 // windows, not just its average loudness. Run with ffmpeg and Playwright Chrome.
@@ -68,7 +69,7 @@ const assert = require('node:assert/strict');
       });
       await page.locator('#tab-export').click();
       await page.locator('#exportFormat').selectOption(format);
-      await page.locator('#btnDoExport').click();
+      await allowLegacyExport(page); await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>{const s=window.VoiceCutDebug?.lastExport;return s && (s.audioMode==='live-capture' || s.path==='recording');},{},{timeout:30000});
       await page.locator('#btnReadAudioMethod').click();
       assert.match(await page.locator('#statusText').innerText(), /Export audio method: live recording/);
@@ -116,7 +117,7 @@ const assert = require('node:assert/strict');
     });
     await failed.locator('#tab-export').click();
     await failed.locator('#exportFormat').selectOption('mp4');
-    await failed.locator('#btnDoExport').click();
+    await allowLegacyExport(failed); await failed.locator('#btnDoExport').click();
     await failed.waitForFunction(()=>document.querySelector('#exportStatus').textContent.startsWith('Export failed:'),{}, {timeout:60000});
     assert.match(await failed.locator('#exportStatus').textContent(), /sound stopped coming back/);
     assert.equal(await failed.locator('#btnDownloadExported').isVisible(), false, 'failed export must not offer a damaged file');

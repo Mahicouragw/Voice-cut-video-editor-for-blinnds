@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Actual editor: remove a section, add 5% music and a WAV sound effect,
 // save/reopen, request progress repeatedly and measure the exported tones.
 // This is synthetic Chromium coverage, not physical Android or TalkBack.
@@ -53,7 +54,7 @@ try {
   await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption('mp4');
   await page.evaluate(()=>{window.progressClicks=0;window.progressTimer=setInterval(()=>{if(!document.querySelector('#btnCancelExport').disabled){document.querySelector('#btnReadExportProgress').click();window.progressClicks++;}},300);});
   for(let attempt=1;attempt<=2;attempt++) {
-   await page.locator('#btnDoExport').click();
+   await allowLegacyExport(page); await page.locator('#btnDoExport').click();
    await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode && document.querySelector('#mainVideo').currentTime>.5,{},{timeout:30000});
    const engine=await page.evaluate(()=>window.VoiceCutDebug.lastExport.audioMode);
    assert.equal(engine,'offline',`expected independent audio for ${mode}`);
