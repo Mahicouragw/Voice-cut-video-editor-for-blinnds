@@ -5097,15 +5097,6 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     const fileParts = [];
     const drainMuxer = () => { for (const b of mux.takeBoxes()) fileParts.push(b); };
     let venc = null, aenc = null, offlineEncoderFailure = null;
-    const encodedSound = [];
-    let nextSound = 0;
-    const writeEncodedSound = (untilUs) => {
-      while (nextSound < encodedSound.length && encodedSound[nextSound].ts <= untilUs) {
-        const packet = encodedSound[nextSound];
-        encodedSound[nextSound++] = null;
-        mux.addAudioSample(packet.ts, packet.dur, packet.data);
-      }
-    };
     let audioCodec = null, audioSampleRate = 0, audioChannels = 0;
     let finishAudio = () => {};
     // Everything a bug report needs about the sound, in one object. Missing
@@ -5188,7 +5179,6 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             chunk.copyTo(data);
             const cur = { ts: chunk.timestamp, key: chunk.type === 'key', data };
             if (pendingVideo) {
-              if (offlinePlan) writeEncodedSound(cur.ts);
               mux.addVideoSample(pendingVideo.ts, Math.max(1, cur.ts - pendingVideo.ts), pendingVideo.key, pendingVideo.data);
               drainMuxer();
             }
@@ -5212,8 +5202,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             const data = new Uint8Array(chunk.byteLength);
             chunk.copyTo(data);
             const dur = chunk.duration || Math.round(1024 / audioSampleRate * 1000000);
-            if (offlinePlan) encodedSound.push({ts:chunk.timestamp,dur,data});
-            else mux.addAudioSample(chunk.timestamp, dur, data);
+            mux.addAudioSample(chunk.timestamp, dur, data);
             drainMuxer();
           } catch (e) { if (offlinePlan) offlineEncoderFailure = e; else console.warn('VoiceCut export: an audio sample could not be written.', e); }
         },
@@ -5400,6 +5389,18 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       await seekTo(ranges[0].start);
       lastCt = null;
       if (exportCancelled) { exportCleanup?.(); return; }
+      if (!offlinePlan) await prepareOpeningExportAudio();
+      if (exportCancelled || !isExporting) return;
+      $('#exportStatus').textContent = 'Exporting. Video and audio are being saved. Keep the app open.';
+      video.playbackRate = project.playbackSpeed;
+      // A deadline based on video duration is not a progress test: a slow
+      // device can legitimately take longer. Never cancel the user's export
+      // simply because that budget elapsed; the Cancel button remains available.
+      await video.play();
+      syncDirectAudio();
+      // Independent audio has no playback/worklet startup to wait for.
+      if (offlinePlan) { diag.audioTrack = 'offline'; clockStarted = true; clockStart(1); }
+      else startAudioPump();
       let offlineFrame = 0;
       const encodeOfflineAudio = async (untilSeconds) => {
         if (!offlinePlan) return;
@@ -5407,6 +5408,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         while (offlineFrame < wanted && isExporting && !exportCancelled) {
           if (offlineEncoderFailure) throw new Error('Audio or video encoding failed.');
           if (aenc.encodeQueueSize > 48) await aenc.flush();
+          if (exportCleanup !== activeSessionCleanup || exportCancelled) return;
           const n = Math.min(BLOCK, offlinePlan.length - offlineFrame);
           const mixed = window.VoiceCutOfflineAudio.renderBlock(offlinePlan, offlineFrame, n);
           const planes = new Float32Array(n * 2); planes.set(mixed.left); planes.set(mixed.right, n);
@@ -5414,32 +5416,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             timestamp:Math.round(offlineFrame * 1000000 / audioSampleRate),data:planes.buffer});
           try { aenc.encode(ad); } finally { ad.close(); }
           offlineFrame += n; nextBlockKept = offlineFrame; capturedFrames = offlineFrame; audioBlocksEncoded++;
-          if (audioBlocksEncoded % 64 === 0) await new Promise(resolve=>setTimeout(resolve,0));
         }
       };
-      if (offlinePlan) {
-        $('#exportStatus').textContent = 'Rendering soundtrack before picture. No live audio is being recorded.';
-        await encodeOfflineAudio(offlinePlan.length / audioSampleRate);
-        if (exportCancelled || !isExporting) return;
-        await aenc.flush();
-        if (exportCancelled || !isExporting || exportCleanup !== activeSessionCleanup) return;
-        if (offlineEncoderFailure) throw offlineEncoderFailure;
-        diag.audioTrack = 'offline'; clockStarted = true;
-        drawFrame();
-        if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
-        if (window.VoiceCutTextOverlays && project.textOverlays?.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, video.currentTime), exportCanvas.width, exportCanvas.height);
-        emitVideo(false);
-      } else {
-        await prepareOpeningExportAudio();
-      }
-      if (exportCancelled || !isExporting) return;
-      $('#exportStatus').textContent = 'Exporting picture and audio. Keep the app open.';
-      video.playbackRate = project.playbackSpeed;
-      await video.play();
-      syncDirectAudio();
-      if (offlinePlan) clockStart(1);
-      else startAudioPump();
-
       // Declared next to frame(): a function declared inside this block is not
       // visible from the function body above it, so the scheduler lives here.
       const scheduleFrame = () => {
@@ -5457,6 +5435,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if (frameBusy) { scheduleFrame(); return; }
         frameBusy = true;
         try {
+          // Encode bounded chunks of offline PCM as the muxer needs them.
+          // The samples are independent of the playback/audio output clock.
+          if (offlinePlan) await encodeOfflineAudio(clockNowUs() / 1000000 + 0.05);
           // Never let the picture run ahead of sound that has not arrived yet.
           // Hiding the app slows the page down; the clock used to keep running
           // and the missing time was written as silence. Now the export waits
@@ -5674,7 +5655,6 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         try { if (pendingVideo) { mux.addVideoSample(pendingVideo.ts, frameIntervalUs, pendingVideo.key, pendingVideo.data); pendingVideo = null; } } catch (e) { if (offlinePlan) throw e; }
         drainMuxer();
         if (exportCancelled || !isExporting) { exportCleanup?.(); return; }
-        if (offlinePlan) writeEncodedSound(Infinity);
         let boxes = [];
         try { boxes = mux.finish(); } catch (e) { failover('Direct recording produced no file.'); }
         for (const b of boxes) fileParts.push(b);
@@ -9712,7 +9692,13 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#exportFormat').addEventListener('change', (e)=>{ project.format=e.target.value; updateExportSummary(); });
     $('#exportShape').addEventListener('change', (e)=>{ project.exportShape=e.target.value; applyExportShapePreview(); updateExportSummary(); });
     $('#exportNormalize').addEventListener('change', (e)=>{ project.exportNormalize = e.target.checked === true; updateExportSummary(); announce(project.exportNormalize ? 'Export audio boost on. The whole mix is increased one point five times and may clip; this is not normalization.' : 'Export audio boost off.'); });
-    const showNativeExport = () => $('#nativeExportOptions').classList.toggle('hidden', !window.flutter_inappwebview);
+    const showNativeExport = async () => {
+      const bridge = window.flutter_inappwebview;
+      if (!bridge) return;
+      try {
+        if (await bridge.callHandler('nativeExportAvailable') === true) $('#nativeExportOptions').classList.remove('hidden');
+      } catch { /* Browser or older Android app: leave native controls hidden. */ }
+    };
     showNativeExport();
     window.addEventListener('flutterInAppWebViewPlatformReady',showNativeExport,{once:true});
     $('#btnNativeExport').addEventListener('click',runNativeOfflineExport);

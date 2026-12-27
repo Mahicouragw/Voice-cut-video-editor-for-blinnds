@@ -688,6 +688,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             if (transfer.nextIndex % 8 == 0) await transfer.sink.flush();
             return transfer.received;
           });
+          controller.addJavaScriptHandler(handlerName: 'nativeExportAvailable', callback: (args) async {
+            final url = await controller.getUrl();
+            if (url?.origin != siteOrigin || args.isNotEmpty) return false;
+            return await exportChannel.invokeMethod<bool>('nativeAvailable') ?? false;
+          });
           controller.addJavaScriptHandler(handlerName: 'nativeExportStart', callback: (args) async {
             final url = await controller.getUrl();
             if (url?.origin != siteOrigin || args.length != 4 || args[0] is! String || args[1] is! List || args[2] is! num || args[3] is! num) throw StateError('Invalid native export request');

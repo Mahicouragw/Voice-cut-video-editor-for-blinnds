@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "start" -> result.success(startExportService())
                     "stop" -> result.success(stopExportService())
+                    "nativeAvailable" -> result.success(Build.VERSION.SDK_INT >= 28)
                     "nativeStart" -> try {
                         @Suppress("UNCHECKED_CAST")
                         result.success(startNativeExport(call.arguments as Map<String, Any?>))

@@ -802,5 +802,5 @@ test('offline export cannot enter live capture without explicit per-export opt-i
   assert.doesNotMatch(html, /id="exportAllowLiveCapture"[^>]*checked/);
   assert.match(page, /if \(!offlinePlan && !allowLiveCapture\)/);
   assert.match(page, /if \(!allowLiveCapture \|\| e\?\.voiceCutAudioStart\) throw e/);
-  assert.match(page, /await encodeOfflineAudio\(offlinePlan.length \/ audioSampleRate\)/);
+  assert.match(page, /VoiceCutOfflineAudio\.renderBlock\(offlinePlan, offlineFrame, n\)/);
 });

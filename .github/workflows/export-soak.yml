@@ -226,11 +226,11 @@ jobs:
           SOAK_PROGRESS_CONTINUOUS: '1'
           SOAK_DURATION: '15'
           SOAK_TRIALS: '2'
-        run: node tests/export-multitrack-soak.browser.cjs
+        run: bash scripts/run-export-ci-check.sh node tests/export-multitrack-soak.browser.cjs
       - name: Check source offset survives actual exports twice
         run: node tests/export-offline-offset.browser.cjs
       - name: Reject a stalled picture and test cancellation during preparation
-        run: node tests/export-offline-safety.browser.cjs
+        run: bash scripts/run-export-ci-check.sh node tests/export-offline-safety.browser.cjs
       - name: Check finishing, cancellation and a real short-file fallback
         run: node tests/export-finish.browser.cjs
       - name: Check 1080p extended export with eight overlay tracks
@@ -265,7 +265,7 @@ jobs:
           SOAK_PROGRESS_CONTINUOUS: '1'
           SOAK_DURATION: '127'
           SOAK_TRIALS: '2'
-        run: node tests/export-multitrack-soak.browser.cjs
+        run: bash scripts/run-export-ci-check.sh node tests/export-multitrack-soak.browser.cjs
   audio-extension:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -417,7 +417,7 @@ jobs:
           SOAK_REOPEN: '1'
           SOAK_DURATION: '127'
           SOAK_TRIALS: '2'
-        run: node tests/export-multitrack-soak.browser.cjs
+        run: bash scripts/run-export-ci-check.sh node tests/export-multitrack-soak.browser.cjs
 
   mixed-format-edited-export:
     runs-on: ubuntu-latest
@@ -444,4 +444,4 @@ jobs:
           SOAK_SECOND_SFX: '1'
           SOAK_DURATION: '127'
           SOAK_TRIALS: '2'
-        run: node tests/export-multitrack-soak.browser.cjs
+        run: bash scripts/run-export-ci-check.sh node tests/export-multitrack-soak.browser.cjs

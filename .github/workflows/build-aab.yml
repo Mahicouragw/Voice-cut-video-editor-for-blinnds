@@ -157,11 +157,18 @@ jobs:
             adb shell dumpsys package com.mahicouragw.voicecut_studio | grep "versionName=$VERSION_NAME"
             adb shell am start -W -n com.mahicouragw.voicecut_studio/.MainActivity | grep 'Status: ok'
             adb shell pidof com.mahicouragw.voicecut_studio
-            adb uninstall com.mahicouragw.voicecut_studio
-            mkdir -p flutter_app/android/app/src/androidTest/assets
-            cp tests/fixtures/merge-demux-clip1.mp4 flutter_app/android/app/src/androidTest/assets/native-codec-source.mp4
-            cd flutter_app/android
-            ./gradlew :app:connectedDebugAndroidTest
+            bash scripts/test-android-native-export.sh
+      - name: Summarize codec instrumentation failure
+        if: failure()
+        shell: bash
+        run: |
+          dir=flutter_app/build/app/outputs/androidTest-results
+          if [ -d "$dir" ]; then
+            while IFS= read -r file; do
+              detail=$(grep -A 35 '<failure' "$file" | head -36 | sed ':a;N;$!ba;s/\r//g;s/\n/%0A/g' || true)
+              if [ -n "$detail" ]; then echo "::error title=Native codec test::$detail"; fi
+            done < <(find "$dir" -name 'TEST-*.xml')
+          fi
       - name: Build signed Play Store bundle only when requested
         if: github.event_name == 'workflow_dispatch' && inputs.signed_release
         env:
