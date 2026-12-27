@@ -66,7 +66,7 @@ function difference(a,b) {assert.ok(a.length && a.length===b.length);let sum=0;f
       await page.setInputFiles('#fileVoiceover',paths.voice);
       await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Voice-over Track 1 added'),{},{timeout:30000});
       await page.locator('#tab-audio').click(); await page.locator('#subSfx').click();
-      const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);
+      const [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);
       await chooser.setFiles(paths.effect);
       await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Sound effect Track 1 added'),{},{timeout:30000});
       await page.locator('#tab-clips').click();

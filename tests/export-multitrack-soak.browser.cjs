@@ -62,7 +62,7 @@ function frequencyPower(pcm, start, length, hz) {
       for (const [idx,file] of [[1,music1],[2,music2]]) {
         if (idx===2 && secondIsSfx) {
           await page.locator('#tab-audio').click();await page.locator('#subSfx').click();
-          const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(file);
+          const [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(file);
           await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Sound effect Track 1 added'),{},{timeout:30000});
         } else {
           await page.setInputFiles('#fileAudio',file);

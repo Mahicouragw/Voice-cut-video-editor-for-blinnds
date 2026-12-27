@@ -33,7 +33,7 @@ try {
   await page.locator('#tab-clips').click();await page.locator('#timelineContainer .clip[aria-label*="music."]').press('Enter');
   await page.locator('#selVolumeSlider').evaluate(el=>{el.value='5';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));});
   await page.locator('#tab-audio').click();await page.locator('#subSfx').click();
-  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(sfx);
+  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(sfx);
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Sound effect Track 1 added'),{},{timeout:30000});
   await page.locator('#tab-clips').click();await page.locator('#timelineContainer .clip[aria-label*="effect."]').press('Enter');
   await page.locator('#selStartTime').fill('00:00:01');await page.locator('#selStartTime').press('Tab');

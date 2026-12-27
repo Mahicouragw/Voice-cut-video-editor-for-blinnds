@@ -26,7 +26,7 @@ const time=t=>`${String(Math.floor(t/60)).padStart(2,'0')}:${String(Math.floor(t
   }
   await page.locator('#tab-audio').click();await page.locator('#subSfx').click();
   for(let i=1;i<=4;i++){
-   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(effect);
+   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(effect);
    await page.waitForFunction(i=>document.querySelector('#statusText').textContent.includes(`Sound effect Track ${i} added`),i,{timeout:30000});
   }
   await page.locator('#tab-clips').click();

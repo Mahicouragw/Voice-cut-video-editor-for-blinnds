@@ -16,7 +16,7 @@ try{
   await page.setInputFiles('#fileAudio',files.music);await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Music Track 1 added'),{},{timeout:30000});
   for(const [i,name] of [[1,'effectA'],[2,'effectB']]){
    await page.locator('#tab-audio').click();await page.locator('#subSfx').click();
-   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(files[name]);
+   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(files[name]);
    await page.waitForFunction(n=>document.querySelector('#statusText').textContent.includes(`Sound effect Track ${n} added`),i,{timeout:30000});
    assert.equal(await page.locator('#sfxTracksList [data-track-option="replace"]').nth(i-1).isChecked(),false,'new effect replacement defaults off');
    assert.equal(await page.locator('#sfxTracksList [data-track-option="replace"]').nth(i-1).evaluate(el=>document.activeElement===el),true,'new effect option receives focus');

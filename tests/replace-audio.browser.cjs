@@ -25,7 +25,7 @@ try{
   assert.equal(await page.locator('#selectedTrackOptions [data-track-option="extend"]').isVisible(),true);assert.equal(await page.locator('#selectedTrackOptions [data-track-option="extend"]').isChecked(),false);
   assert.equal(await page.locator('#selStartTime').inputValue(),'00:00:02');assert.equal(await page.locator('#selVolumeSlider').inputValue(),'20');
   assert.equal(await page.locator('#timelineContainer .clip[aria-label^="Music Track"]').count(),1);assert.equal(await page.locator('#timelineContainer .clip[aria-label*="musicLong."]').getAttribute('data-clip-id'),musicId);
-  await page.locator('#tab-audio').click();await page.locator('#subSfx').click();let [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(files.effectOld);
+  await page.locator('#tab-audio').click();await page.locator('#subSfx').click();let [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(files.effectOld);
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Sound effect Track 1 added'),{},{timeout:30000});
   await page.locator('#tab-clips').click();const effect=page.locator('#timelineContainer .clip[aria-label*="effectOld."]'),effectId=await effect.getAttribute('data-clip-id');await effect.press('Enter');
   await page.locator('#selStartTime').fill('00:00:04');await page.locator('#selStartTime').press('Tab');
