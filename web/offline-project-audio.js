@@ -21,6 +21,44 @@
       value: Math.min(1, Math.max(0, (end - start - frame / rate) / fade)),
     }));
   }
+  // Pitch-preserving waveform overlap-add. Search around the expected source
+  // position and align the incoming grain to the previous stereo grain.
+  function stretch(channels, first, last, frames, rate, speed, cancelled) {
+    const out=channels.map(()=>new Float32Array(frames));
+    const hop=Math.max(1,Math.round(rate*.02)), search=Math.round(rate*.008);
+    if(last-first<2*hop || frames<hop) {
+      for(let i=0;i<frames;i++) for(let c=0;c<out.length;c++) {
+        const pos=Math.min(last-1,first+i*speed), a=Math.floor(pos);
+        out[c][i]=channels[c][a]+(channels[c][Math.min(a+1,last-1)]-channels[c][a])*(pos-a);
+      }
+      return out;
+    }
+    let pos=first;
+    for(let off=0;off<frames;off+=hop) {
+      checkCancelled(cancelled);
+      const count=Math.min(hop,frames-off);
+      const expected=Math.min(last-hop,first+Math.round(off*speed));
+      let next=expected;
+      if(off && search) {
+        let best=-Infinity;
+        for(let candidate=Math.max(first,expected-search);candidate<=Math.min(last-count,expected+search);candidate+=8) {
+          let dot=0,aa=0,bb=0;
+          for(let c=0;c<out.length;c++) for(let i=0;i<count;i+=8) {
+            const a=channels[c][Math.min(last-1,pos+hop+i)], b=channels[c][candidate+i];
+            dot+=a*b; aa+=a*a; bb+=b*b;
+          }
+          const score=dot/Math.sqrt(aa*bb+1e-12)-.025*Math.abs(candidate-expected)/search;
+          if(score>best){best=score;next=candidate;}
+        }
+      }
+      for(let c=0;c<out.length;c++) for(let i=0;i<count;i++) {
+        const mix=off ? i/hop : 1;
+        out[c][off+i]=channels[c][next+i]*mix+channels[c][Math.min(last-1,pos+hop+i)]*(1-mix);
+      }
+      pos=next;
+    }
+    return out;
+  }
   async function prepareProject(project, options) {
     options = options || {};
     const core = options.core || root.VoiceCutCore;
@@ -36,8 +74,9 @@
     // must inspect each file's edit/timestamp metadata and map it separately.
     // Assume nothing about alignment: a wrong assumption shifts real speech.
     if (options.sourceTimelineAlignmentVerified !== true) unsupported('Source audio timeline alignment has not been verified.');
-    if (project.playbackSpeed != null && project.playbackSpeed !== 1) unsupported('Playback speed needs an offline time-stretch renderer.');
-    if (core.speedRangesOf(project).length) unsupported('Speed edits need an offline time-stretch renderer.');
+    const globalSpeed = project.playbackSpeed ?? 1;
+    const speeds = core.speedRangesOf(project);
+    if (![globalSpeed, ...speeds.map(s=>s.rate*globalSpeed)].every(x=>Number.isFinite(x) && x>=.0625 && x<=16)) unsupported('Playback speed is outside the supported range.');
     if ((project.freezes || []).length) unsupported('Freeze edits need offline timeline mapping.');
     if (project.ducking?.enabled) unsupported('Voice ducking needs offline speech analysis.');
     const allowNormalize = options.allowNormalize === true;
@@ -62,9 +101,17 @@
     const ranges = core.ranges(project);
     // Round each retained boundary once on the sample grid, so cut positions
     // and fades do not drift across many separate mix blocks.
-    const windows = ranges.map(r=>({first:Math.round(r.start*rate), last:Math.round(r.end*rate)}));
-    if (windows.some(r => !Number.isSafeInteger(r.first) || !Number.isSafeInteger(r.last) || r.last <= r.first)) unsupported('A kept part is shorter than one audio sample.');
-    const videoFrames = windows.reduce((n,r)=>n+r.last-r.first,0);
+    let elapsed=0;
+    const windows=ranges.flatMap(r=>{
+      const points=[r.start,...new Set(speeds.flatMap(s=>[s.start,s.end]).filter(t=>t>r.start && t<r.end)),r.end].sort((a,b)=>a-b);
+      return points.slice(1).map((end,i)=>{
+        const start=points[i], speed=globalSpeed*core.speedAt(project,(start+end)/2);
+        const cursor=Math.round(elapsed*rate);
+        elapsed+=(end-start)/speed;
+        return {first:Math.round(start*rate),last:Math.round(end*rate),speed,cursor,frames:Math.round(elapsed*rate)-cursor};
+      });
+    });
+    const videoFrames=Math.round(elapsed*rate);
     if (!Number.isSafeInteger(videoFrames) || videoFrames <= 0) unsupported('Invalid retained duration.');
     const videoDuration = videoFrames / rate;
     const durationPlan = core.individualAudioDurationPlan(videoDuration, project.clips.filter(c=>!c.isEnhancedOriginal), project.extendVideo === true);
@@ -153,21 +200,31 @@
       const origFadeOut = enhancedOriginalClip && original.enhancedUsesOriginalFades !== true
         ? finite(enhancedOriginalClip.fadeOut)
         : finite(original.fadeOut);
-      let cursor=0;
       const originalIndexes=[];
       for(const w of windows) {
         // A video may legitimately outlast its own audio track. No invented
         // samples are added; natural absence remains absent in the mix.
         const from=Math.min(w.first,audio.length),to=Math.min(w.last,audio.length), count=to-from;
-        if (count>0) {
+        if (count>0 && w.frames>0) {
+          const cursor=w.cursor;
+          let channels=origChannels, trimStart=from, trimEnd=audio.length-to;
+          if(w.speed!==1) {
+            const frames=Math.min(w.frames,Math.round(count/w.speed));
+            if(!frames) continue;
+            const bytes=frames*origChannels.length*4;
+            if(usedPcm+bytes>maxDecoded) unsupported('Time-stretched audio exceeds the offline memory limit.');
+            channels=stretch(origChannels,from,to,frames,rate,w.speed,options.isCancelled);
+            if(!streamMix) usedPcm+=bytes;
+            trimStart=trimEnd=0;
+          }
           originalIndexes.push(trackCount++);
-          const track={channels:origChannels,sampleRate:rate,start:cursor/rate,trimStart:from/rate,trimEnd:(audio.length-to)/rate,
+          const track={channels,sampleRate:rate,start:cursor/rate,trimStart:trimStart/rate,trimEnd:trimEnd/rate,
             gain:origGainVal,fadeIn:origFadeIn,fadeOut:origFadeOut,fadeOffset:cursor/rate,fadeLength:videoDuration,
             silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)};
           if (streamMix) accumulateTrack(mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:[track]}));
           else tracks.push(track);
         }
-        cursor += w.last-w.first;
+
       }
       if (originalIndexes.length) trackGroups.push({role:'original',indexes:originalIndexes});
     }

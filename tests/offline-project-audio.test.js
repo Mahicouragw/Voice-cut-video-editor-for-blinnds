@@ -27,7 +27,7 @@ test('music auto-fade uses the extended output endpoint, not the old picture end
   near(mixer.renderBlock(plan,6,4).left,[1.75,1.75,.75,.625]);
 });
 test('unsupported processing is refused before files are decoded',async()=>{
-  for(const settings of [{ducking:{enabled:true}},{speedRanges:[{start:0,end:1,rate:2}]},{freezes:[{at:1,hold:2}]},{playbackSpeed:2},{exportNormalize:true},{originalAudio:{noiseReduction:'medium'}},{clips:[{type:'music',noiseReduction:'medium'}]}]) {
+  for(const settings of [{ducking:{enabled:true}},{freezes:[{at:1,hold:2}]},{exportNormalize:true},{originalAudio:{noiseReduction:'medium'}},{clips:[{type:'music',noiseReduction:'medium'}]}]) {
     await assert.rejects(prepareProject(project(settings),{...opts,decode:()=>{throw Error('must not decode');}}),{name:'UnsupportedProject'});
   }
 });
@@ -46,4 +46,23 @@ test('decoder distinguishes original movie timing from overlay timing',async()=>
   const seen=[];
   await prepareProject(project(),{...opts,decode:async (f,s,context)=>{seen.push([f.name,context.role]);return decode(f);}});
   assert.deepEqual(seen,[['video','original'],['music','overlay'],['voice','overlay']]);
+});
+
+test('global and marked speeds retime source without shifting overlays',async()=>{
+  const p=project({playbackSpeed:.5,speedRanges:[{start:0,end:1,rate:4}],originalAudio:{volume:100}});
+  const {plan,videoDuration}=await prepareProject(p,opts);
+  assert.equal(videoDuration,2.5);
+  near(mixer.renderBlock(plan,0,10).left,[1,1,1,1,1,1,2,2,2,2]);
+});
+test('offline stretch preserves pitch at half and double speed',async()=>{
+  const sr=48000, pcm=Float32Array.from({length:sr},(_,i)=>Math.sin(2*Math.PI*440*i/sr));
+  for(const speed of [.5,2]) {
+    const p=project({duration:1,segments:[{start:0,end:1}],trimEnd:1,clips:[],playbackSpeed:speed,originalAudio:{volume:100}});
+    const {plan}=await prepareProject(p,{...opts,sampleRate:sr,decode:async()=>({length:sr,sampleRate:sr,numberOfChannels:1,getChannelData:()=>pcm})});
+    assert.equal(plan.length,sr/speed);
+    const out=mixer.renderBlock(plan,4800,12000).left;
+    let crossings=0;
+    for(let i=1;i<out.length;i++) if(out[i-1]<0 && out[i]>=0) crossings++;
+    assert.ok(Math.abs(crossings-110)<=4,`speed ${speed}: ${crossings} crossings`);
+  }
 });

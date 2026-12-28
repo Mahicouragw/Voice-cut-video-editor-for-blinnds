@@ -4884,9 +4884,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     exportedVideoEl.removeAttribute('src');
     for (const id of ['exportedVideo', 'btnPlayExported', 'btnDownloadExported', 'btnShareExported']) $('#' + id).classList.add('hidden');
     const ranges = VoiceCutCore.ranges(project);
-    const duration = VoiceCutCore.keptRangesDuration(ranges, VoiceCutCore.speedRangesOf(project));
+    const speedRanges = VoiceCutCore.speedRangesOf(project);
+    const globalSpeed = project.playbackSpeed || 1;
+    const duration = VoiceCutCore.keptRangesDuration(ranges, speedRanges) / globalSpeed;
     const freezes = [...(project.freezes || [])].filter(f => Number.isFinite(f.at) && Number.isFinite(f.hold)).sort((a, b) => a.at - b.at);
-    const tailPlan = projectAudioDurationPlan();
+    const tailPlan = VoiceCutCore.individualAudioDurationPlan(duration, project.clips.filter(c=>!c.isEnhancedOriginal), project.extendVideo === true);
     const tailLength = tailPlan?.extension || 0;
     const exportDuration = duration + tailLength + freezes.reduce((sum, f) => sum + f.hold, 0);
     if (!(video.videoWidth > 0 && video.videoHeight > 0) || video.readyState < 2) {
@@ -4941,7 +4943,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true; exportCleanup = null;
     };
     if (window.VoiceCutOfflineProjectAudio && window.VoiceCutOfflineMp4Decoder &&
-        !freezes.length && !project.clipAudioRanges?.length && !VoiceCutCore.speedRangesOf(project).length && project.playbackSpeed === 1) {
+        !freezes.length && !project.clipAudioRanges?.length) {
       $('#exportStatus').textContent = 'Preparing audio for export.';
       try {
         const rate = 48000;
@@ -5004,8 +5006,6 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       }
     } else if (freezes.length) {
       offlineFallbackReason = 'Offline export does not yet support freeze frames.';
-    } else if (VoiceCutCore.speedRangesOf(project).length || project.playbackSpeed !== 1) {
-      offlineFallbackReason = 'Offline export does not yet support playback speed edits.';
     } else if (project.clipAudioRanges?.length) {
       offlineFallbackReason = 'Offline export does not yet support audio effects applied to marked ranges.';
     }
@@ -5392,7 +5392,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (!offlinePlan) await prepareOpeningExportAudio();
       if (exportCancelled || !isExporting) return;
       $('#exportStatus').textContent = 'Exporting. Video and audio are being saved. Keep the app open.';
-      video.playbackRate = project.playbackSpeed;
+      video.playbackRate = globalSpeed * VoiceCutCore.speedAt(project, video.currentTime);
       // A deadline based on video duration is not a progress test: a slow
       // device can legitimately take longer. Never cancel the user's export
       // simply because that budget elapsed; the Cancel button remains available.
@@ -5495,7 +5495,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
                 syncDirectAudio();
                 openAudioHold.end = Math.max(openAudioHold.start, audioFrameNow());
                 openAudioHold = null;
-                clockStart(project.playbackSpeed);
+                clockStart(offlinePlan ? 1 : project.playbackSpeed);
               }
             }
           }
@@ -5520,7 +5520,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               return;
             }
             holdsDone += currentHold; freezeHoldUntil = 0;
-            clockStart(project.playbackSpeed);
+            clockStart(offlinePlan ? 1 : project.playbackSpeed);
             await video.play();
             syncDirectAudio();
           }
@@ -5534,8 +5534,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               const maxRate = Math.max(4, (project.playbackSpeed || 1) * VoiceCutCore.speedAt(project, ctNow) * 1.5);
               if (ctNow - lastCt > maxRate * dtWall + 0.75 || lastCt - ctNow > 0.75) throw new Error('Video playback jumped during export. Please try again.');
             }
-            if (offlinePlan && Math.abs(clockNowUs() / 1000000 - (completed + ctNow - range.start)) > 0.35) {
+            if (offlinePlan && Math.abs(clockNowUs() / 1000000 - (completed + VoiceCutCore.keptRangeLen({start:range.start,end:Math.min(range.end,ctNow)},speedRanges)/globalSpeed)) > 0.35) {
               throw new Error('The picture stopped or lost sync during export. Please keep the app open and try again.');
+            }
+            if (offlinePlan) {
+              const wantRate=globalSpeed*VoiceCutCore.speedAt(project,ctNow);
+              if(video.playbackRate!==wantRate) video.playbackRate=wantRate;
             }
             lastCt = ctNow; lastCtWall = wallNow;
           }
@@ -5554,7 +5558,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             // playhead, not the flag: fail loudly instead of handing back a
             // cut-short file with an "Export complete" smile.
             if (video.currentTime < range.end - 0.6) throw new Error('Video playback stopped too early. Please try exporting again.');
-            completed += VoiceCutCore.keptRangeLen(range, VoiceCutCore.speedRangesOf(project));
+            completed += VoiceCutCore.keptRangeLen(range, speedRanges) / (offlinePlan ? globalSpeed : 1);
             rangeIndex++;
             if (rangeIndex === ranges.length) {
               if (!tailLength) { await finishExport(); return; }
@@ -5605,10 +5609,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             if (!isExporting || exportCancelled) { exportCutHold = false; return; }
             requestKey = true;
             syncDirectAudio();
+            if (offlinePlan) video.playbackRate=globalSpeed*VoiceCutCore.speedAt(project, ranges[rangeIndex].start);
             await video.play();
             exportCutHold = false;
             cuttingAway = false;
-            clockStart(project.playbackSpeed);
+            clockStart(offlinePlan ? 1 : project.playbackSpeed);
           }
           drawFrame();
           if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height);
