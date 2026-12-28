@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Replace selected music and sound effects without duplicating timeline clips.
 const {chromium}=require('playwright');const {spawn,execFileSync}=require('node:child_process');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
@@ -24,7 +25,7 @@ try{
   assert.equal(await page.locator('#selectedTrackOptions [data-track-option="extend"]').isVisible(),true);assert.equal(await page.locator('#selectedTrackOptions [data-track-option="extend"]').isChecked(),false);
   assert.equal(await page.locator('#selStartTime').inputValue(),'00:00:02');assert.equal(await page.locator('#selVolumeSlider').inputValue(),'20');
   assert.equal(await page.locator('#timelineContainer .clip[aria-label^="Music Track"]').count(),1);assert.equal(await page.locator('#timelineContainer .clip[aria-label*="musicLong."]').getAttribute('data-clip-id'),musicId);
-  await page.locator('#tab-audio').click();await page.locator('#subSfx').click();let [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(files.effectOld);
+  await page.locator('#tab-audio').click();await page.locator('#subSfx').click();let [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(files.effectOld);
   await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Sound effect Track 1 added'),{},{timeout:30000});
   await page.locator('#tab-clips').click();const effect=page.locator('#timelineContainer .clip[aria-label*="effectOld."]'),effectId=await effect.getAttribute('data-clip-id');await effect.press('Enter');
   await page.locator('#selStartTime').fill('00:00:04');await page.locator('#selStartTime').press('Tab');
@@ -46,7 +47,7 @@ try{
   assert.equal(await page.locator('#selectedTrackOptions label').filter({hasText:'Original video audio'}).locator('input').isChecked(),true);
   assert.equal(await page.locator('#timelineContainer .clip[aria-label*="musicLong."]').getAttribute('data-clip-id'),musicId);
   await page.locator('#tab-export').click();assert.match(await page.locator('#exportSummary').innerText(),/Expected export duration: 00:00:09/);
-  await page.locator('#exportFormat').selectOption('mp4');await page.locator('#btnDoExport').click();
+  await page.locator('#exportFormat').selectOption('mp4');await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:90000});assert.match(await page.locator('#exportStatus').innerText(),/^Export complete/);
   const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();const out=path.join(dir,`out-${trial}.mp4`);await(await pending).saveAs(out);
   const raw=execFileSync('ffmpeg',['-v','error','-i',out,'-ac','1','-ar','48000','-f','f32le','-'],{maxBuffer:4*1024*1024}),pcm=new Float32Array(raw.buffer,raw.byteOffset,raw.length/4);

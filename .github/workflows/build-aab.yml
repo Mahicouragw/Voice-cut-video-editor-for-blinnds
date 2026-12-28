@@ -76,6 +76,9 @@ jobs:
             log_output="$(node scripts/summarize-android-build.cjs /tmp/voicecut-flutter-build.log)"
             echo "::error title=Android build output::${log_output}"
           fi
+      - name: Test native offline audio mixer
+        working-directory: flutter_app/android
+        run: ./gradlew :app:testDebugUnitTest
       - uses: actions/upload-artifact@v4
         with:
           name: voicecut-debug-apk-NOT-FOR-PLAY-STORE
@@ -132,7 +135,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Install, upgrade, and launch on Android emulator
+      - name: Install, upgrade, launch, and test native codecs on Android emulator
         if: github.event_name == 'pull_request' || inputs.release_candidate
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -154,6 +157,18 @@ jobs:
             adb shell dumpsys package com.mahicouragw.voicecut_studio | grep "versionName=$VERSION_NAME"
             adb shell am start -W -n com.mahicouragw.voicecut_studio/.MainActivity | grep 'Status: ok'
             adb shell pidof com.mahicouragw.voicecut_studio
+            bash scripts/test-android-native-export.sh
+      - name: Summarize codec instrumentation failure
+        if: failure()
+        shell: bash
+        run: |
+          dir=flutter_app/build/app/outputs/androidTest-results
+          if [ -d "$dir" ]; then
+            while IFS= read -r file; do
+              detail=$(grep -A 35 '<failure' "$file" | head -36 | sed ':a;N;$!ba;s/\r//g;s/\n/%0A/g' || true)
+              if [ -n "$detail" ]; then echo "::error title=Native codec test::$detail"; fi
+            done < <(find "$dir" -name 'TEST-*.xml')
+          fi
       - name: Build signed Play Store bundle only when requested
         if: github.event_name == 'workflow_dispatch' && inputs.signed_release
         env:

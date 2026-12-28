@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Non-destructive SFX replacement, tested in actual MP4 and WebM exports.
 const {chromium}=require('playwright');const {spawn,execFileSync}=require('node:child_process');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
@@ -15,7 +16,7 @@ try{
   await page.setInputFiles('#fileAudio',files.music);await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Music Track 1 added'),{},{timeout:30000});
   for(const [i,name] of [[1,'effectA'],[2,'effectB']]){
    await page.locator('#tab-audio').click();await page.locator('#subSfx').click();
-   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(files[name]);
+   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(files[name]);
    await page.waitForFunction(n=>document.querySelector('#statusText').textContent.includes(`Sound effect Track ${n} added`),i,{timeout:30000});
    assert.equal(await page.locator('#sfxTracksList [data-track-option="replace"]').nth(i-1).isChecked(),false,'new effect replacement defaults off');
    assert.equal(await page.locator('#sfxTracksList [data-track-option="replace"]').nth(i-1).evaluate(el=>document.activeElement===el),true,'new effect option receives focus');
@@ -31,7 +32,7 @@ try{
   }
   await page.locator('#tab-export').click();
   assert.equal(await page.locator('#section-export [data-track-option]').count(),0,'track options are not in export');
-  await page.locator('#exportFormat').selectOption(format);await page.locator('#btnDoExport').click();
+  await page.locator('#exportFormat').selectOption(format);await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:90000});
   assert.match(await page.locator('#exportStatus').innerText(),/^Export complete/);
   if(format==='mp4')assert.equal(await page.evaluate(()=>window.VoiceCutDebug?.lastExport?.diag?.audioTrack),'offline');

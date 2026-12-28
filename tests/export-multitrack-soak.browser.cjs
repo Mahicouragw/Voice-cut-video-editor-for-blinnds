@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Continuous three-tone fixture: original audio plus two separate music
 // tracks. Analyze each frequency separately, in many 0.5 second windows.
 // SOAK_TRIALS / SOAK_DURATION allow CI to repeat the 127 second case.
@@ -61,7 +62,7 @@ function frequencyPower(pcm, start, length, hz) {
       for (const [idx,file] of [[1,music1],[2,music2]]) {
         if (idx===2 && secondIsSfx) {
           await page.locator('#tab-audio').click();await page.locator('#subSfx').click();
-          const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(file);
+          const [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(file);
           await page.waitForFunction(()=>document.querySelector('#statusText').textContent.includes('Sound effect Track 1 added'),{},{timeout:30000});
         } else {
           await page.setInputFiles('#fileAudio',file);
@@ -146,7 +147,7 @@ function frequencyPower(pcm, start, length, hz) {
           },120);
         }
       },{rate:skew,startup,delayedMusicMs,continuous});
-      await page.locator('#btnDoExport').click();
+      if (!offline) await allowLegacyExport(page); await page.locator('#btnDoExport').click();
       if(suspend) {
         await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#mainVideo').currentTime>1,{},{timeout:30000});
         await page.evaluate(async()=>{await window.testAudioContext.suspend();window.testSuspended=window.testAudioContext.state==='suspended';});

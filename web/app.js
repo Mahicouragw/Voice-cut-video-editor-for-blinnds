@@ -1862,6 +1862,7 @@
     auxiliary.forEach(el => el?.classList.add('hidden'));
     setStatus('Director Orchestrator is planning your edit…');
 
+    let applyingAgentPlan = false;
     const runLocalFallback = async (prefixNote = '') => {
       if (!window.VoiceCutEditorAgents) { setStatus('Multi-agent planner module is unavailable.'); return; }
       const plan = VoiceCutEditorAgents.planLocalMultiAgent(message, {
@@ -1883,6 +1884,7 @@
         state: 'done',
         text: (prefixNote ? prefixNote + '\n' : '') + plan.reply,
       });
+      applyingAgentPlan = true;
       const summary = await executeChatActions(plan.actions, plan.agentPlan, editorChatAbort.signal, 'Built-in Planner');
       editorChatAbort.signal.throwIfAborted();
       report(summary.join(' '));
@@ -1891,6 +1893,7 @@
     try {
       const quickPlan = window.VoiceCutEditorAgents?.planLocalMultiAgent(message);
       if (!attMeta.length && quickPlan?.actions.length === 1 && quickPlan.actions[0].type === 'generateCaptions') {
+        applyingAgentPlan = true;
         const summary = await executeChatActions(quickPlan.actions, quickPlan.agentPlan, editorChatAbort.signal);
         editorChatAbort.signal.throwIfAborted();
         report(summary.join(' '));
@@ -1919,6 +1922,7 @@
         report(reply);
         return;
       }
+      applyingAgentPlan = true;
       const summary = await executeChatActions(actions, result?.agentPlan || null, editorChatAbort.signal, provider);
       editorChatAbort.signal.throwIfAborted();
       report(summary.join(' '));
@@ -1928,9 +1932,10 @@
         announce('Agent workflow stopped.');
         return;
       }
+      if (applyingAgentPlan) { report('Editing stopped: ' + (e?.message || 'An edit failed.') + ' Earlier edits may already be applied. Use Undo to review them.'); return; }
       const note = 'Cloud editing is unavailable. Trying built-in editing.';
       try { await runLocalFallback(note); } catch (fallbackError) {
-        if (!editorChatAbort?.signal.aborted) throw fallbackError;
+        if (!editorChatAbort?.signal.aborted) { report('Built-in editing stopped: ' + (fallbackError?.message || 'An edit failed.') + ' Earlier edits may already be applied.'); return; }
         setStatus('Agent workflow stopped.');
         announce('Agent workflow stopped.');
       }
@@ -4742,13 +4747,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         bitrate: 6000000, framerate: Number(project.fps),
       });
       if (!v.supported) return false;
-      ensureAudioContext();
       const aac = await AudioEncoder.isConfigSupported({
-        codec: 'mp4a.40.2', sampleRate: audioContext.sampleRate, numberOfChannels: 2, bitrate: 128000,
+        codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000,
       });
       if (aac.supported) return true;
       const opus = await AudioEncoder.isConfigSupported({
-        codec: 'opus', sampleRate: audioContext.sampleRate, numberOfChannels: 2, bitrate: 128000,
+        codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000,
       });
       return !!opus.supported;
     } catch (e) { return false; }
@@ -4787,7 +4791,93 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     const tr = !types.length ? 'no extra tracks' : types.length + ' extra track' + (types.length === 1 ? '' : 's') + ': ' + types.join(', ');
     return `Noise reduction ${nr}. Ducking ${dk}.${nz} ${tr}.`;
   }
-  async function doExportWebCodecs() {
+  let readyNativeExport = null;
+  async function runNativeOfflineExport() {
+    const bridge = window.flutter_inappwebview, status = $('#exportStatus');
+    if (!bridge || isExporting || editorAgentBusy || cleanupBusy || dialogueBusy || captionRequestBusy) return;
+    const reject = message => { status.textContent = message; announce(message,true); };
+    const ranges = VoiceCutCore.ranges(project), original = project.originalAudio || {};
+    if (!project.videoFile || !(project.duration > 0 && project.duration <= 120)) return reject('Native export needs a whole video up to two minutes long.');
+    if (ranges.length !== 1 || ranges[0].start > 0.001 || Math.abs(ranges[0].end-project.duration)>0.005 ||
+        project.freezes?.length || project.clipAudioRanges?.length || VoiceCutCore.speedRangesOf(project).length || project.playbackSpeed !== 1 ||
+        project.rotation || (project.videoFilter && project.videoFilter !== 'normal') || project.exportShape !== 'original' ||
+        (project.crop && (project.crop.x || project.crop.y || project.crop.w !== 100 || project.crop.h !== 100)) ||
+        (project.captionSettings?.burnIn && project.captions?.length) || project.textOverlays?.length ||
+        original.enhanced || original.fadeIn || original.fadeOut || (original.noiseReduction && original.noiseReduction !== 'off') ||
+        window.VoiceCutReverb?.isActive?.(original.reverb) || project.exportNormalize) {
+      return reject('Native export cannot preserve these picture or audio edits. Use the editor export for this project.');
+    }
+    const clips = project.clips.filter(c=>!c.muted && !c.isEnhancedOriginal);
+    if (clips.length > 8 || clips.some(c=>!c.file || !['voiceover','music','sfx'].includes(c.type) ||
+        [c.trimStart,c.trimEnd,c.fadeIn,c.fadeOut].some(n=>n != null && (!Number.isFinite(n) || n < 0)) || c.replaceAudio || c.extendVideo ||
+        (c.noiseReduction && c.noiseReduction !== 'off') || window.VoiceCutReverb?.isActive?.(c.reverb) ||
+        !Number.isFinite(c.startTime) || c.startTime < 0 || c.startTime >= project.duration ||
+        !(c.duration-(c.trimStart||0)-(c.trimEnd||0)>0))) {
+      return reject('Native export supports up to eight audio tracks starting within the video, without effects or replacement.');
+    }
+    if ([project.videoFile,...clips.map(c=>c.file)].some(f=>!f.size || f.size>256*1024*1024)) return reject('A media file exceeds the native export size limit.');
+    video.pause();
+    for (const node of audioNodes.values()) node.element.pause();
+    isExporting = true; exportCancelled = false;
+    lockExportControls(true);
+    $('#btnCancelExport').disabled = false;
+    $('#btnSaveNativeExport').classList.add('hidden');
+    readyNativeExport = null;
+    const tokens = [];
+    let jobId = null;
+    const cancelled = () => { if (exportCancelled) throw new DOMException('Cancelled','AbortError'); };
+    exportCleanup = () => { if (jobId) bridge.callHandler('nativeCancel',jobId).catch(()=>{}); };
+    try {
+      const stage = async (file) => {
+        const token = await bridge.callHandler('shareExportStart','mp4','native',file.size);
+        if (!token) throw new Error('Update the Android app to use native export.');
+        tokens.push(token);
+        const chunk = 512*1024;
+        for (let at=0; at<file.size; at+=chunk) {
+          cancelled();
+          const part = await blobToBase64(file.slice(at,at+chunk));
+          await bridge.callHandler('shareExportChunk',token,at/chunk,part);
+        }
+        return token;
+      };
+      status.textContent = 'Preparing local media. Keep VoiceCut open until Android export starts.';
+      const source = await stage(project.videoFile), stems=[];
+      const us = value => Math.round((value || 0)*1e6);
+      for (const c of clips) stems.push({id:await stage(c.file),startUs:us(c.startTime),gain:Math.max(0,Math.min(2,(c.volume ?? 100)/100)),kind:c.type,
+        trimStartUs:us(c.trimStart),trimEndUs:us(c.trimEnd),fadeInUs:us(c.fadeIn),fadeOutUs:us(c.fadeOut)});
+      cancelled();
+      const gain = original.muted ? 0 : Math.max(0,Math.min(2,(original.volume ?? 100)/100));
+      const duck = project.ducking?.enabled ? Math.max(0,Math.min(1,1-(project.ducking.level ?? 30)/100)) : 1;
+      jobId = await bridge.callHandler('nativeExportStart',source,stems,gain,duck);
+      if (typeof jobId !== 'string' || !jobId) throw new Error('The installed Android app does not support native export.');
+      tokens.length = 0;
+      if (exportCancelled) await bridge.callHandler('nativeCancel',jobId);
+      let previous = -1;
+      while (true) {
+        const update = await bridge.callHandler('nativeStatus',jobId);
+        if (!update) throw new Error('Android no longer has this export job.');
+        if (update.state === 'complete') break;
+        if (update.state === 'failed') throw new Error(update.message || 'Android could not finish the export.');
+        if (update.state === 'cancelled') throw new DOMException('Cancelled','AbortError');
+        if (!exportCancelled && update.percent !== previous) { previous=update.percent; status.textContent=`Android export: ${previous}%. No playback capture.`; }
+        await new Promise(resolve=>setTimeout(resolve,600));
+      }
+      cancelled();
+      readyNativeExport = jobId;
+      $('#btnSaveNativeExport').classList.remove('hidden');
+      status.textContent = 'Native export complete. Choose Save Native MP4.';
+      announce(status.textContent,true);
+    } catch (e) {
+      if (jobId) await bridge.callHandler('nativeCancel',jobId).catch(()=>{});
+      reject(exportCancelled ? 'Native export cancelled. No partial file was saved.' : 'Native export failed: ' + e.message);
+    } finally {
+      for (const token of tokens) await bridge.callHandler('shareExportAbort',token).catch(()=>{});
+      exportCleanup = null; isExporting = false; lockExportControls(false);
+      $('#btnCancelExport').disabled = true;
+    }
+  }
+
+  async function doExportWebCodecs(allowLiveCapture = false) {
     const failover = (why) => { const error = new Error(why || 'WebCodecs export failed.'); error.retryRecording = true; throw error; };
     // Clear any older file behind the Save button before starting.
     exportedBlob = null;
@@ -4827,7 +4917,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     // holds the main thread, and a stale music level is exactly what the
     // exported file must never keep.
     let offlinePlan = null, offlineFallbackReason = '', preparingOffline = true;
-    const syncDirectAudio = () => { if (!offlinePlan && !preparingOffline) syncAudioPlayback(true); };
+    const syncDirectAudio = () => { if (allowLiveCapture && !offlinePlan && !preparingOffline) syncAudioPlayback(true); };
     const audioTick = setInterval(() => { if (isExporting && !exportCancelled) { try { syncDirectAudio(); } catch (e) {} } }, 40);
     exportRecorder = null;
     $('#btnDoExport').disabled = true;
@@ -4854,13 +4944,14 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         !freezes.length && !project.clipAudioRanges?.length && !VoiceCutCore.speedRangesOf(project).length && project.playbackSpeed === 1) {
       $('#exportStatus').textContent = 'Preparing audio for export.';
       try {
-        const rate = ensureAudioContext().sampleRate;
+        const rate = 48000;
         const detectedAudio = window.VoiceCutOfflineMp4Timeline?.hasAudioTrack
           ? await window.VoiceCutOfflineMp4Timeline.hasAudioTrack(project.videoFile).catch(() => null)
           : null;
         const hasOriginalAudio = detectedAudio === null ? true : detectedAudio;
         const totalInputBytes = (project.videoFile?.size || 0) + (project.clips || []).reduce((sum, c) => sum + (c.file?.size || 0), 0);
-        const prepared = await window.VoiceCutOfflineProjectAudio.prepareProject(project, {
+        const exportProject = {...project, ducking: {...project.ducking, enabled: false}};
+        const prepared = await window.VoiceCutOfflineProjectAudio.prepareProject(exportProject, {
           core: VoiceCutCore, mixer: window.VoiceCutOfflineAudio, sampleRate: rate,
           hasOriginalAudio, sourceTimelineAlignmentVerified: true, streamMix: totalInputBytes > 64 * 1024 * 1024,
           allowNormalize: true, softLimit: true, reverb: window.VoiceCutReverb || null,
@@ -4909,15 +5000,22 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       } catch (e) {
         if (preparationCancelled || exportCancelled || !isExporting || e.cancelled) return;
         offlineFallbackReason = (e && e.message) ? String(e.message) : 'Offline audio unavailable for this project.';
-        console.warn('VoiceCut: offline audio unavailable for this project; using existing recording path.', e);
+        console.warn('VoiceCut: offline audio preparation failed.', e);
       }
     } else if (freezes.length) {
-      offlineFallbackReason = 'Freeze frames require live audio capture.';
+      offlineFallbackReason = 'Offline export does not yet support freeze frames.';
     } else if (VoiceCutCore.speedRangesOf(project).length || project.playbackSpeed !== 1) {
-      offlineFallbackReason = 'Playback speed edits require live audio capture.';
+      offlineFallbackReason = 'Offline export does not yet support playback speed edits.';
+    } else if (project.clipAudioRanges?.length) {
+      offlineFallbackReason = 'Offline export does not yet support audio effects applied to marked ranges.';
     }
     preparingOffline = false;
     if (preparationCancelled || exportCancelled || !isExporting) return;
+    if (!offlinePlan && !allowLiveCapture) {
+      const reason = offlineFallbackReason || 'An audio effect or source is not supported by offline export.';
+      exportCleanup?.();
+      throw new Error(reason + ' No live audio was recorded.');
+    }
     let tap = null, exportMixGain = null;
     if (window.VoiceCutDebug?.lastExport) {
       window.VoiceCutDebug.lastExport.audioMode = offlinePlan ? 'offline' : 'live-capture';
@@ -4925,7 +5023,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     }
     if (offlinePlan) {
       video.muted = true;
-      $('#exportStatus').textContent = 'Exporting with independently mixed audio. Keep the app open if possible.';
+      $('#exportStatus').textContent = 'Exporting with independently mixed audio. Preview ducking does not affect the file.';
     } else {
       const liveWhy = offlineFallbackReason ? ' Reason: ' + offlineFallbackReason : '';
       const liveMsg = 'This export runs on your device (does not use internet) and uses live audio recording.' + liveWhy + ' Keep the app open during export.';
@@ -5061,7 +5159,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     };
     const activeSessionCleanup = exportCleanup;
     try {
-      audioSampleRate = audioContext.sampleRate;
+      audioSampleRate = offlinePlan ? 48000 : audioContext.sampleRate;
       audioChannels = 2;
       const tryCodecs = ['mp4a.40.2', 'opus'];
       for (const c of tryCodecs) {
@@ -5103,7 +5201,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             }
             const data = new Uint8Array(chunk.byteLength);
             chunk.copyTo(data);
-            mux.addAudioSample(chunk.timestamp, chunk.duration || Math.round(1024 / audioSampleRate * 1000000), data);
+            const dur = chunk.duration || Math.round(1024 / audioSampleRate * 1000000);
+            mux.addAudioSample(chunk.timestamp, dur, data);
             drainMuxer();
           } catch (e) { if (offlinePlan) offlineEncoderFailure = e; else console.warn('VoiceCut export: an audio sample could not be written.', e); }
         },
@@ -5309,6 +5408,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         while (offlineFrame < wanted && isExporting && !exportCancelled) {
           if (offlineEncoderFailure) throw new Error('Audio or video encoding failed.');
           if (aenc.encodeQueueSize > 48) await aenc.flush();
+          if (exportCleanup !== activeSessionCleanup || exportCancelled) return;
           const n = Math.min(BLOCK, offlinePlan.length - offlineFrame);
           const mixed = window.VoiceCutOfflineAudio.renderBlock(offlinePlan, offlineFrame, n);
           const planes = new Float32Array(n * 2); planes.set(mixed.left); planes.set(mixed.right, n);
@@ -5335,6 +5435,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if (frameBusy) { scheduleFrame(); return; }
         frameBusy = true;
         try {
+          // Encode bounded chunks of offline PCM as the muxer needs them.
+          // The samples are independent of the playback/audio output clock.
           if (offlinePlan) await encodeOfflineAudio(clockNowUs() / 1000000 + 0.05);
           // Never let the picture run ahead of sound that has not arrived yet.
           // Hiding the app slows the page down; the clock used to keep running
@@ -5572,8 +5674,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         // The direct file must prove itself measurable before being offered.
         const cameOutShort = !completedBlob.size || !Number.isFinite(measuredLength) || VoiceCutCore.exportLooksShort(measuredLength, exportDuration);
         if (cameOutShort) {
-          $('#exportStatus').textContent = 'That recording came out short. Trying another way.';
-          announce('That recording came out short. Trying another way.');
+          $('#exportStatus').textContent = 'Export came out short. No file was saved.';
           failover('WebCodecs file came out short.');
         }
         const lengthWords = Number.isFinite(measuredLength) ? ' ' + formatExportLength(measuredLength) + '.' : '';
@@ -5611,7 +5712,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       throw e;
     }
   }
-  async function doExport(exportAttempt = 0) {
+  async function doExport(exportAttempt = 0, compatibilityRetry = false) {
     exportAttempt = Number.isInteger(exportAttempt) && exportAttempt >= 0 ? exportAttempt : 0;
     if (captionRequestBusy || cleanupBusy || editorAgentBusy || dialogueBusy) { announce('Wait for audio or caption processing to finish.',true); return; }
     if (VoiceCutCore.openingRanges(project).length && project.freezes?.length) { announce('Remove freeze frames or opening copies before exporting.', true); return; }
@@ -5628,6 +5729,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       window.VoiceCutDebug.lastExport = null;
       window.VoiceCutDebug.lastFailover = '';
     }
+    const allowLiveCapture = compatibilityRetry || Boolean($('#exportAllowLiveCapture')?.checked);
+    if (exportAttempt === 0 && $('#exportAllowLiveCapture')) $('#exportAllowLiveCapture').checked = false;
+    exportedBlob = null;
+    exportedVideoEl.removeAttribute('src');
+    for (const id of ['exportedVideo','btnPlayExported','btnDownloadExported','btnShareExported']) $('#'+id).classList.add('hidden');
     let recorder;
     try {
       // Direct MP4 first: deterministic H.264 + AAC that plays everywhere,
@@ -5640,7 +5746,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           try { window.VoiceCutDebug = window.VoiceCutDebug || {}; window.VoiceCutDebug.lastFailover = 'Direct MP4 encoder is unavailable on this browser.'; } catch (err) {}
         }
         if (directAvailable) {
-          try { await doExportWebCodecs(); return; }
+          try { await doExportWebCodecs(allowLiveCapture); return; }
           catch (e) {
             const priorReason = (window.VoiceCutDebug?.lastExport?.audioFallbackReason) || '';
             const failMsg = String((e && e.message) || e);
@@ -5649,13 +5755,14 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             isExporting = false; lockExportControls(false);
             $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true;
             if (exportCancelled) { $('#exportStatus').textContent = 'Export cancelled. No partial file saved.'; return; }
-            if (e && e.voiceCutAudioStart) throw e;
+            if (!allowLiveCapture || e?.voiceCutAudioStart) throw e;
             announce('Direct recording did not work. Trying another way.');
           }
         }
       } else if (exportAttempt === 0 && project.format !== 'mp4') {
         try { window.VoiceCutDebug = window.VoiceCutDebug || {}; window.VoiceCutDebug.lastFailover = `${String(project.format || 'webm').toUpperCase()} export uses live recording.`; } catch (err) {}
       }
+      if (!allowLiveCapture) throw new Error(project.format === 'mp4' ? 'Offline MP4 encoding is unavailable in this browser. Try a current browser or a lower export resolution. No live audio was recorded.' : 'Choose MP4 for offline export. WebM requires legacy live capture. No live audio was recorded.');
       if (!window.MediaRecorder || !exportCanvas.captureStream) throw new Error('This browser cannot record video. Try current Chrome.');
       // A failed export must never leave an older file behind the Save
       // button: clear it before every attempt.
@@ -5805,7 +5912,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         if (cameOutShort && exportAttempt + 1 < mimeCandidates.length) {
           $('#exportStatus').textContent = 'That recording came out short. Trying another way.';
           announce('That recording came out short. Trying another way, attempt ' + (exportAttempt + 2) + ' of ' + mimeCandidates.length + '.');
-          return doExport(exportAttempt + 1);
+          return doExport(exportAttempt + 1, true);
         }
         if (cameOutShort) {
           exportedBlob = null;
@@ -8794,16 +8901,23 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     if (!project.videoFile && !project.clips?.some(clip => clip.file)) return saveQueue;
     const snapshot = cloneProjectForSave();
     saveQueue = saveQueue.catch(() => {}).then(() => VoiceCutStorage.save(snapshot)).then(()=>{
+      if (project.id !== snapshot.id) return;
       if (!quietStatus) {
         const st = $('#statusText'); if (st) st.textContent = 'Project saved.';
       }
+      $('#projectSaveFailure')?.classList.add('hidden');
       const badge = $('#projectSavedStatus');
       if (badge) { badge.classList.remove('hidden'); clearTimeout(badge._hideT); badge._hideT = setTimeout(() => badge.classList.add('hidden'), 2000); }
     }).catch(e => {
+      if (project.id !== snapshot.id) throw e;
       dirty = true;
-      const errMsg = 'Could not save project: ' + (e?.message || e) + '. Storage may be full; keep this app open.';
-      const st = $('#statusText'); if (st) st.textContent = errMsg;
-      announce(errMsg, true);
+      const quota = e?.name === 'QuotaExceededError' || /quota exceeded/i.test(e?.message || '');
+      const errMsg = quota
+        ? 'Project not saved: this browser is out of storage. Keep the editor open. Download an export, or free space in your Library and press Save again. Do not clear site data.'
+        : 'Project not saved: ' + (e?.message || 'browser storage did not respond') + '. Edits are still open. Keep this tab open and press Save to retry.';
+      const notice = $('#projectSaveFailure');
+      if (notice) { notice.textContent = errMsg; notice.classList.remove('hidden'); }
+      if (!quietStatus && e?.name !== 'AbortError') announce(errMsg, true);
       throw e;
     });
     return saveQueue;
@@ -8824,7 +8938,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
   async function saveProject() {
     dirty = true;
     try { await silentSave(); announce('Project saved.'); }
-    catch (e) { announce('Save failed. Storage may be full. ' + e.message, true); }
+    catch { /* silentSave already reported the exact failure and kept edits dirty. */ }
   }
   async function reloadApplication() {
     if (isExporting || captionRequestBusy || cleanupBusy || isRecording || videoRecording || videoRecorder?.state === 'recording' || $('#recordDialog').open || $('#videoRecordDialog').open) {
@@ -9578,6 +9692,21 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#exportFormat').addEventListener('change', (e)=>{ project.format=e.target.value; updateExportSummary(); });
     $('#exportShape').addEventListener('change', (e)=>{ project.exportShape=e.target.value; applyExportShapePreview(); updateExportSummary(); });
     $('#exportNormalize').addEventListener('change', (e)=>{ project.exportNormalize = e.target.checked === true; updateExportSummary(); announce(project.exportNormalize ? 'Export audio boost on. The whole mix is increased one point five times and may clip; this is not normalization.' : 'Export audio boost off.'); });
+    const showNativeExport = async () => {
+      const bridge = window.flutter_inappwebview;
+      if (!bridge) return;
+      try {
+        if (await bridge.callHandler('nativeExportAvailable') === true) $('#nativeExportOptions').classList.remove('hidden');
+      } catch { /* Browser or older Android app: leave native controls hidden. */ }
+    };
+    showNativeExport();
+    window.addEventListener('flutterInAppWebViewPlatformReady',showNativeExport,{once:true});
+    $('#btnNativeExport').addEventListener('click',runNativeOfflineExport);
+    $('#btnSaveNativeExport').addEventListener('click',async()=>{
+      if (!readyNativeExport || isExporting) return;
+      try { if (await window.flutter_inappwebview.callHandler('nativeOutput',readyNativeExport)) announce('Native MP4 saved.',true); }
+      catch (e) { announce('Could not save native MP4: '+e.message,true); }
+    });
     $('#btnDoExport').addEventListener('click', ()=>doExport(0));
     $('#btnExport').addEventListener('click', ()=>{ if(!hasProject()){ showView('none'); return; } openEditor(); showEditorPanel('export',true); doExport(); });
     $('#btnCancelExport').addEventListener('click', cancelExport);

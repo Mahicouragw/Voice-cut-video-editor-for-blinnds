@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Regression for end-of-export status, cancellation and actual short-file retry.
 const {chromium}=require('playwright');
 const {spawn,execFileSync}=require('node:child_process');
@@ -29,7 +30,7 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
       VoiceCutCore.exportLooksShort=(...args)=>{if(first){first=false;window.shortDetected=true;return true;}return real(...args);};
     }
    },mode);
-   await page.locator('#btnDoExport').click();
+   if (mode === 'short-retry') await allowLegacyExport(page); await page.locator('#btnDoExport').click();
    await page.waitForFunction(()=>document.querySelector('#btnCancelExport').disabled===false,{},{timeout:30000});
    const initial=await page.locator('#exportProgressBar').getAttribute('aria-valuenow');assert.ok(Number(initial)<99,'new attempt must not retain 99 percent');
    if(mode==='cancel-finishing'){
@@ -40,7 +41,7 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
     await page.locator('#btnCancelExport').click();
     assert.match(await page.locator('#exportStatus').innerText(),/^Export cancelled/);
     assert.equal(await page.locator('#btnDownloadExported').isVisible(),false);
-    await page.locator('#btnDoExport').click();
+    if (mode === 'short-retry') await allowLegacyExport(page); await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>!document.querySelector('#btnCancelExport').disabled,{},{timeout:30000});
     // The old encoder rejects after the second export has already started.
     await page.evaluate(()=>window.releaseFlush());

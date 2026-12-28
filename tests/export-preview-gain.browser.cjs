@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Regression for a reproduced bug: export normalization changed only the
 // original track's persistent gain, so later previews were 3.5 dB louder.
 // Capture the real editor's preview graph and inspect exported audio; this is
@@ -35,7 +36,7 @@ function power(file,hz){const raw=execFileSync('ffmpeg',['-v','error','-i',file,
    const results=[];
    for(const [i,normalize] of [false,true,false].entries()) {
     if(normalize)await page.locator('#exportNormalize').check();else await page.locator('#exportNormalize').uncheck();
-    await page.locator('#btnDoExport').click();
+    await allowLegacyExport(page); await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:60000});
     assert.match(await page.locator('#exportStatus').innerText(),/^Export complete/);
     const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();const output=path.join(dir,`${format}-export-${i}`);await(await pending).saveAs(output);

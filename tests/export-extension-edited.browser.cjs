@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Verify an extended real-media export after a cut, per-range speed edit and
 // existing freeze frame. This is not an Android or TalkBack device test.
 const {chromium}=require('playwright');
@@ -36,7 +37,7 @@ function power(pcm,time,hz){const start=Math.round(time*48000),n=12000,w=2*Math.
       await page.locator('#tab-clips').click();await page.locator('#selectedTrackOptions [data-track-option="extend"]').check();
       await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption(format);
       assert.match(await page.locator('#exportSummary').innerText(),/Expected export duration: 00:00:06/);
-      await page.locator('#btnDoExport').click();
+      await allowLegacyExport(page); await page.locator('#btnDoExport').click();
       await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:90000});
       assert.match(await page.locator('#exportStatus').innerText(),/^Export complete/);
       if(format==='mp4') assert.equal(await page.evaluate(()=>window.VoiceCutDebug?.lastExport?.diag?.engine),'direct');

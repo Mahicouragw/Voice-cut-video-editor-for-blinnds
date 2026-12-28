@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Synthetic 1080p test for an extended export with four music and four SFX
 // tracks. Duration can be set to 146 for a roughly 2:29 output. This is not an
 // Android or TalkBack test, and does not contain the user's media.
@@ -25,7 +26,7 @@ const time=t=>`${String(Math.floor(t/60)).padStart(2,'0')}:${String(Math.floor(t
   }
   await page.locator('#tab-audio').click();await page.locator('#subSfx').click();
   for(let i=1;i<=4;i++){
-   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#btnAddSfx').click()]);await chooser.setFiles(effect);
+   const [chooser]=await Promise.all([page.waitForEvent('filechooser'),(async()=>{await page.locator('#btnAddSfx').click();await page.locator('#soundLibraryFiles').click();})()]);await chooser.setFiles(effect);
    await page.waitForFunction(i=>document.querySelector('#statusText').textContent.includes(`Sound effect Track ${i} added`),i,{timeout:30000});
   }
   await page.locator('#tab-clips').click();
@@ -33,7 +34,7 @@ const time=t=>`${String(Math.floor(t/60)).padStart(2,'0')}:${String(Math.floor(t
   await page.locator('#selectedTrackOptions [data-track-option="extend"]').check();
   await page.locator('#tab-export').click();await page.locator('#exportResolution').selectOption('1080');await page.locator('#exportFps').selectOption('30');await page.locator('#exportFormat').selectOption('mp4');
   assert.match(await page.locator('#exportSummary').innerText(),/4 music \+ 0 voice-over \+ 4 sound effects/);
-  await page.locator('#btnDoExport').click();
+  if (process.env.MANY_LIVE === '1') await allowLegacyExport(page); await page.locator('#btnDoExport').click();
   await page.waitForFunction(()=>/^(Export complete|Export failed|Export cancelled)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:(n+120)*1000});
   const result=await page.evaluate(()=>({status:document.querySelector('#exportStatus').textContent,diag:window.VoiceCutDebug?.lastExport?.diag,audioMode:window.VoiceCutDebug?.lastExport?.audioMode}));
   assert.match(result.status,/^Export complete/,JSON.stringify(result));

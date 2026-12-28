@@ -1,3 +1,4 @@
+const {allowLegacyExport} = require('./legacy-export.cjs');
 // Test-only injection of experimental hall preview and export routes into the
 // real editor. Production has no hall controls. Synthetic Chromium playback
 // cannot prove persistent settings, physical Android or TalkBack behavior.
@@ -65,7 +66,7 @@ function measure(pcm,start){const n=14400,o=Math.round(start*48000),w=2*Math.PI*
   await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption('mp4');const results={};
   await page.evaluate(()=>{window.hallProgressRequests=0;window.hallProgressTimer=setInterval(()=>{if(!document.querySelector('#btnCancelExport').disabled){document.querySelector('#btnReadExportProgress').click();window.hallProgressRequests++;}},300);});
   for(const [name,mode] of [['dry','dry'],['original','original'],['originalRepeat','original'],['voice','voice']]){
-    await page.evaluate(m=>{window.testHallMode=m;window.testHallPrepared=null;},mode);await page.locator('#btnDoExport').click();
+    await page.evaluate(m=>{window.testHallMode=m;window.testHallPrepared=null;},mode);await allowLegacyExport(page); await page.locator('#btnDoExport').click();
     await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#mainVideo').currentTime>.3 && document.querySelector('#mainVideo').currentTime<3.9,{},{timeout:60000});
     await page.evaluate(async()=>window.testAudioContext.suspend());
     await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:120000});

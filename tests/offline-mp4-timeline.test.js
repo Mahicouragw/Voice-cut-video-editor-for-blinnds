@@ -44,3 +44,11 @@ test('strict decoder preflight verifies audio sample descriptions and table coun
    assert.throws(()=>timeline.inspect(checked(opts),{requireSampleTable:true}),{name:'UnsupportedTimeline'});
  assert.throws(()=>timeline.inspect(movie([track([[10,0]])]),{requireSampleTable:true}),{name:'UnsupportedTimeline'});
 });
+
+test('identical duplicate edit boxes are read once but disagreements fail closed',()=>{
+ const media=box('mdia',box('mdhd',header(48000)),handler('soun'));
+ const edit=editList([[1000,1024]]);
+ const normal=timeline.inspect(movie([box('trak',media,edit)]));
+ assert.deepEqual(timeline.inspect(movie([box('trak',media,edit,edit)])),normal);
+ assert.throws(()=>timeline.inspect(movie([box('trak',media,edit,editList([[1000,2048]]))])),/Conflicting edts/);
+});

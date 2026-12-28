@@ -29,6 +29,23 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "start" -> result.success(startExportService())
                     "stop" -> result.success(stopExportService())
+                    "nativeAvailable" -> result.success(Build.VERSION.SDK_INT >= 28)
+                    "nativeStart" -> try {
+                        @Suppress("UNCHECKED_CAST")
+                        result.success(startNativeExport(call.arguments as Map<String, Any?>))
+                    } catch (e: Exception) { result.error("NATIVE_EXPORT", e.message, null) }
+                    "nativeStatus" -> {
+                        val job = NativeExportJob.current?.takeIf { it.id == call.argument<String>("id") }
+                        result.success(job?.snapshot())
+                    }
+                    "nativeCancel" -> {
+                        val job = NativeExportJob.current?.takeIf { it.id == call.argument<String>("id") }
+                        result.success(job?.cancelled?.compareAndSet(false, true) ?: false)
+                    }
+                    "nativeOutput" -> {
+                        val job = NativeExportJob.current?.takeIf { it.id == call.argument<String>("id") && it.state == "complete" }
+                        result.success(job?.output?.path)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -92,6 +109,34 @@ class MainActivity : FlutterActivity() {
         return null
     }
 
+    private fun startNativeExport(args: Map<String, Any?>): String {
+        require(Build.VERSION.SDK_INT >= 28) { "Native export requires Android 9 or later." }
+        val previous = NativeExportJob.current
+        check(previous?.state !in listOf("queued", "running")) { "An export is already running." }
+        fun staged(value: Any?): File {
+            val file = File(value as? String ?: error("Missing staged file.")).canonicalFile
+            require(file.parentFile == cacheDir.canonicalFile && file.name.startsWith("voicecut_") && file.isFile && file.length() in 1L..256L*1024*1024) { "Invalid staged media file." }
+            return file
+        }
+        val source = staged(args["source"])
+        val list = args["stems"] as? List<*> ?: emptyList<Any>()
+        require(list.size <= 8)
+        val stems = list.map {
+            val item = it as Map<*, *>
+            fun time(key: String) = (item[key] as? Number)?.toLong() ?: 0L
+            NativeOfflineExport.Stem(staged(item["file"]), (item["gain"] as Number).toFloat(), item["kind"] as String,
+                OfflineStemWindow(time("startUs"), time("trimStartUs"), time("trimEndUs"), time("fadeInUs"), time("fadeOutUs")))
+        }
+        val id = java.util.UUID.randomUUID().toString()
+        val job = NativeExportJob(id, source, stems, (args["originalGain"] as Number).toFloat(), (args["duckGain"] as Number).toFloat(), File(cacheDir,"voicecut_native_$id.mp4"))
+        previous?.output?.delete()
+        NativeExportJob.current = job
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, ExportService::class.java).setAction(ExportService.NATIVE_ACTION).putExtra("job",id))
+        } catch (e: Exception) { NativeExportJob.current = null; throw e }
+        return id
+    }
+
     private fun startExportService(): Boolean = try {
         val intent = Intent(this, ExportService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -105,8 +150,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun stopExportService(): Boolean = try {
-        stopService(Intent(this, ExportService::class.java))
-        true
+        if (NativeExportJob.current?.state in listOf("queued", "running")) false else stopService(Intent(this, ExportService::class.java))
     } catch (e: Exception) {
         false
     }
