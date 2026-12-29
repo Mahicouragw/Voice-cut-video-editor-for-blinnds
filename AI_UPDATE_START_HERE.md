@@ -88,8 +88,8 @@ Open [Create AI update pull request](https://github.com/Mahicouragw/Voice-cut-vi
 6. Check provider usage dashboards. If something fails, share the error text and failing feature, **not the key**.
 
 ## 7. Verification included
-- 13 Node unit tests.
-- 19 backend/provider-contract tests, including real local FFmpeg work and a shortened deadline test for abort/cleanup. External provider responses are simulated.
+- 355 root Node unit and source-contract tests.
+- 41 backend/provider-contract tests, including real local FFmpeg work and a shortened deadline test for abort/cleanup. External provider responses are simulated.
 - Chromium workflow: router and no-project guard, library rename/reopen, prefs, saved media, recording, delete/undo, Voice Focus NR, on-device cleanup, mocked cloud captions with consent and friendly Retry, mocked isolation then neural-denoise auto-selection, reviewed SRT/VTT, caption overlay, crop/rotate/freeze export verification, plain export with burn-in, cancel, keyboard, filename escaping and delete storage.
 - Flutter static analysis with no issues. Android APK/AAB build and physical TalkBack/VoiceOver tests are still needed.
 

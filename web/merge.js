@@ -44,11 +44,17 @@
     let sampleRate = 0;
     if (freqIndex === 0x0f) {
       if (asc.length < 5) throw new Error('bad-audio-config');
-      sampleRate = (asc[1] << 17) | (asc[2] << 9) | (asc[3] << 1) | (asc[4] >> 7);
+      // The explicit rate is the next 24 bits AFTER the 4-bit frequency index:
+      // the top bit of asc[1] already belongs to the index, so masking it out
+      // keeps the rate accurate instead of adding 2^24 Hz to it.
+      sampleRate = ((asc[1] & 0x7f) << 17) | (asc[2] << 9) | (asc[3] << 1) | (asc[4] >> 7);
     } else {
       sampleRate = AAC_RATES[freqIndex] || 0;
     }
-    const chanCfg = (asc[1] >> 3) & 0x0f;
+    // Channel configuration follows the rate in the bit stream: directly after
+    // the 4-bit index, or after the 24 explicit rate bits. Reading it from the
+    // indexed position in both cases turned mono explicit-rate files stereo.
+    const chanCfg = freqIndex === 0x0f ? ((asc[4] >> 3) & 0x0f) : ((asc[1] >> 3) & 0x0f);
     const channels = [0, 1, 2, 3, 4, 5, 6, 8][chanCfg] || 2;
     if (!sampleRate) throw new Error('bad-audio-config');
     return { objectType: objectType || 2, sampleRate, channels };
@@ -75,43 +81,68 @@
     return asc;
   }
 
-  function readStts(content) {
+  // Sample tables are run-length lists. Their declared run lengths multiply
+  // out to the real sample count, so a damaged or hostile file could otherwise
+  // ask for billions of array entries and freeze the tab while merging.
+  // Every table is bounded by the bytes it actually contains, and the expanded
+  // sample count is capped far above any real recording.
+  const MAX_TABLE_SAMPLES = 4000000;
+  function tableEntries(content, entryBytes) {
     const count = readU32(content, 4);
+    // count === 0 is legal (for example a disabled track with empty tables);
+    // every other count must match the bytes that are really present.
+    if (!Number.isSafeInteger(count) || 8 + count * entryBytes > content.length)
+      throw new Error('This file has an unreadable sample table.');
+    return count;
+  }
+  function readStts(content) {
+    const count = tableEntries(content, 8);
     const deltas = [];
-    let o = 8;
-    for (let i = 0; i < count; i++, o += 8) {
+    let total = 0;
+    for (let i = 0, o = 8; i < count; i++, o += 8) {
       const n = readU32(content, o), d = readU32(content, o + 4);
+      if (!n || !d) throw new Error('This file has an unreadable sample table.');
+      total += n;
+      if (!Number.isSafeInteger(total) || total > MAX_TABLE_SAMPLES)
+        throw new Error('This file has an unreadable sample table.');
       for (let k = 0; k < n; k++) deltas.push(d);
     }
     return deltas;
   }
   function readCtts(content) {
     const version = content[0];
-    const count = readU32(content, 4);
+    const count = tableEntries(content, 8);
     const offs = [];
-    let o = 8;
-    for (let i = 0; i < count; i++, o += 8) {
+    let total = 0;
+    for (let i = 0, o = 8; i < count; i++, o += 8) {
       const n = readU32(content, o);
       const v = version === 1 ? readI32(content, o + 4) : readU32(content, o + 4);
+      if (!n) throw new Error('This file has an unreadable sample table.');
+      total += n;
+      if (!Number.isSafeInteger(total) || total > MAX_TABLE_SAMPLES)
+        throw new Error('This file has an unreadable sample table.');
       for (let k = 0; k < n; k++) offs.push(v);
     }
     return offs;
   }
   function readStss(content) {
-    const count = readU32(content, 4);
+    const count = tableEntries(content, 4);
     const set = new Set();
     for (let i = 0; i < count; i++) set.add(readU32(content, 8 + i * 4));
     return set;
   }
   function readStsz(content) {
     const size = readU32(content, 4), count = readU32(content, 8);
+    if (!Number.isSafeInteger(count) || count > MAX_TABLE_SAMPLES) throw new Error('This file has an unreadable sample table.');
+    if (!count) return [];
     if (size !== 0) return new Array(count).fill(size);
+    if (12 + count * 4 > content.length) throw new Error('This file has an unreadable sample table.');
     const out = new Array(count);
     for (let i = 0; i < count; i++) out[i] = readU32(content, 12 + i * 4);
     return out;
   }
   function readStsc(content) {
-    const count = readU32(content, 4);
+    const count = tableEntries(content, 12);
     const entries = [];
     for (let i = 0; i < count; i++) {
       entries.push({ first: readU32(content, 8 + i * 12), per: readU32(content, 12 + i * 12) });
@@ -119,7 +150,7 @@
     return entries;
   }
   function readChunkOffsets(content, wide) {
-    const count = readU32(content, 4);
+    const count = tableEntries(content, wide ? 8 : 4);
     const out = new Array(count);
     for (let i = 0; i < count; i++) out[i] = wide ? readU64(content, 8 + i * 8) : readU32(content, 8 + i * 4);
     return out;
@@ -480,6 +511,48 @@
       out[i] = Math.max(-1, Math.min(1, out[i] + (idx < left.length ? left[idx] : 0)));
       out[blockSize + i] = Math.max(-1, Math.min(1, out[blockSize + i] + (idx < right.length ? right[idx] : 0)));
     }
+  }
+
+  // Streaming linear resampler with a CONTINUOUS fractional read position.
+  // Decoded audio arrives in blocks (1024-frame AAC frames), and the read
+  // position is carried across those blocks, so:
+  //   * every block joins without a phase restart (no periodic 21 ms artefact),
+  //   * the total length follows the true ratio instead of flooring each block
+  //     (44.1 kHz -> 48 kHz used to gain or lose samples on every block, which
+  //     drifts audio against the picture on long merges).
+  // push() returns the output samples for one input block; the last input
+  // sample is kept so the next block interpolates across the seam.
+  function createStreamResampler(inputRate, outputRate) {
+    const inRate = Number(inputRate), outRate = Number(outputRate);
+    if (!(inRate > 0) || !(outRate > 0)) throw new Error('bad-resample-rate');
+    const ratio = outRate / inRate;
+    let position = 0;   // fractional read position, relative to the next block
+    let previous = null; // last input sample of the previous block
+    return {
+      ratio,
+      reset() { position = 0; previous = null; },
+      push(plane) {
+        if (!plane || !plane.length) return new Float32Array(0);
+        const n = plane.length;
+        const last = plane[n - 1];
+        if (inRate === outRate) { previous = last; position = 0; return plane; }
+        const first = previous === null || previous === undefined ? plane[0] : previous;
+        const estimate = Math.max(0, Math.ceil((n - position) * ratio) + 2);
+        const out = new Float32Array(estimate);
+        let written = 0, pos = position;
+        const step = 1 / ratio; // source samples advanced per output sample
+        while (pos < n) {
+          const i0 = Math.floor(pos), frac = pos - i0;
+          const a = i0 < 0 ? first : plane[i0];
+          const b = i0 + 1 >= n ? last : plane[i0 + 1];
+          if (written < out.length) out[written++] = a + (b - a) * frac;
+          pos += step;
+        }
+        position = pos - n;
+        previous = last;
+        return written === out.length ? out : out.subarray(0, written);
+      },
+    };
   }
 
   async function mergeMp4Files(files, opts) {
@@ -897,26 +970,23 @@
             validOut = Math.min(validOut, Math.max(0, decodedTotal - Math.round(trim.tailSec * outRate)));
           }
           let skipped = 0, emitted = 0;
-          let resPrevL = null, resPrevR = null;
+          let resL = null, resR = null, resRate = 0;
           let currentInRate = at.sampleRate;
           // Linear resample to the output rate (streaming, bounded state).
-          // Upsampling (44.1k to 48k) is clean; rare downmix input only.
-          const resample = (plane, prev) => {
-            if (currentInRate === outRate || !plane.length) {
-              return { data: plane, prev: plane.length ? plane[plane.length - 1] : prev };
+          // The fractional read position is carried across decoded blocks by
+          // createStreamResampler, so the sound neither drifts against the
+          // picture nor restarts its phase at every block boundary.
+          const resampleBoth = (L, R) => {
+            const rate = currentInRate || at.sampleRate;
+            if (!L.length) return { left: L, right: R || L };
+            if (!resL || resRate !== rate) {
+              resRate = rate;
+              resL = createStreamResampler(rate, outRate);
+              resR = createStreamResampler(rate, outRate);
             }
-            const ratio = outRate / currentInRate;
-            const outLen = Math.max(0, Math.floor(plane.length * ratio));
-            const out = new Float32Array(outLen);
-            const p = (prev === null || prev === undefined) ? plane[0] : prev;
-            const last = plane[plane.length - 1];
-            const at = (i) => i < 0 ? p : (i >= plane.length ? last : plane[i]);
-            for (let i = 0; i < outLen; i++) {
-              const src = i / ratio;
-              const i0 = Math.floor(src), frac = src - i0;
-              out[i] = at(i0) + (at(i0 + 1) - at(i0)) * frac;
-            }
-            return { data: out, prev: last };
+            const left = resL.push(L);
+            const right = R ? resR.push(R) : left;
+            return { left, right };
           };
           let fed = 0, got = 0;
           const adec = new root.AudioDecoder({
@@ -932,11 +1002,11 @@
                   ad.copyTo(plane, { planeIndex: c, frameCount: n, format: 'f32-planar' });
                   planes.push(plane);
                 }
-                let L = planes[0] || new Float32Array(n);
-                let R = inCh > 1 ? (planes[1] || new Float32Array(n)) : null;
-                const rl = resample(L, resPrevL); resPrevL = rl.prev; L = rl.data;
-                if (R) { const rr = resample(R, resPrevR); resPrevR = rr.prev; R = rr.data; }
-                else { R = L.slice(); resPrevR = resPrevL; }
+                const inL = planes[0] || new Float32Array(n);
+                const inR = inCh > 1 ? (planes[1] || new Float32Array(n)) : null;
+                const resampled = resampleBoth(inL, inR);
+                let L = resampled.left;
+                let R = resampled.right;
                 let start = 0;
                 if (skipped < skipOut) { start = Math.min(L.length, skipOut - skipped); skipped += start; }
                 let end = L.length;
@@ -966,7 +1036,7 @@
           try { adec.close(); } catch (e) {}
           checkEncoder();
           audioAdvancedSec = emitted / outRate;
-          resPrevL = resPrevR = null;
+          resL = resR = null; resRate = 0;
         } else {
           // No sound: silent stretch matching this clip's picture length.
           const fillSec = videoAdvancedUs / 1000000;
@@ -1085,7 +1155,7 @@
     }
   }
 
-  const api = { mixMasterAudio, demuxMp4, mergeMp4Files, parseAsc, displaySize, normaliseGapSeconds, normaliseSilenceMode, silenceEdgeSamples, createSilenceScanner, audioTrimPlan };
+  const api = { mixMasterAudio, demuxMp4, mergeMp4Files, parseAsc, displaySize, normaliseGapSeconds, normaliseSilenceMode, silenceEdgeSamples, createSilenceScanner, createStreamResampler, audioTrimPlan };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VoiceCutMerge = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -81,7 +81,7 @@ npm --prefix server test
 npx playwright install --with-deps chromium
 npm run test:browser
 ```
-The root Node suite has 48 unit tests. The Chromium workflow also exercises the router, library, preferences, microphone and camera capture, reload/project restore, local and mocked cloud AI, captions/SRT/VTT, video/audio editing and export. Server/provider tests run separately. The current workspace verification and what still needs a device build/test are documented in [the report](docs/REPAIR_REPORT.md).
+The root Node suite has 355 unit and source-contract tests. The Chromium workflow also exercises the router, library, preferences, microphone and camera capture, reload/project restore, local and mocked cloud AI, captions/SRT/VTT, video/audio editing and export. Server/provider tests run separately. The current workspace verification and what still needs a device build/test are documented in [the report](docs/REPAIR_REPORT.md).
 
 ## Limits and honest feature status
 - Sources for server processing: maximum **10 minutes and 100 MB**; larger inputs rejected before provider processing. A timeline trim alone does not shorten the uploaded source file.

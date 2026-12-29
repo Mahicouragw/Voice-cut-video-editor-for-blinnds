@@ -5,6 +5,11 @@ const fs=require('node:fs');
 const path=require('node:path');
 const os=require('node:os');
 const REPO='Mahicouragw/Voice-cut-video-editor-for-blinnds';
+// Publish text follows version.json so the commit message and pull request
+// never name an old release again.
+let appVersion='';
+try { appVersion=String((v=>v.version_name||v.version||'')(JSON.parse(fs.readFileSync(path.join(__dirname,'..','version.json'),'utf8')))).trim(); } catch {}
+const versionTag=appVersion?' '+appVersion:'';
 const ROOT=path.resolve(__dirname,'..');
 process.chdir(ROOT);
 const gh=process.env.VOICECUT_GH_BIN||'gh';
@@ -88,12 +93,12 @@ async function publish(){
   await git(['add','.github','.gitignore','.dockerignore','Dockerfile','render.yaml','README.md','START_HERE.md','AI_UPDATE_START_HERE.md','PUSH_TO_GITHUB.md','REAL_AI_SETUP_CLICKABLE.md','docs','index.html','package.json','package-lock.json','web','server','scripts','tests','flutter_app']);
   const names=(await git(['diff','--cached','--name-only'],{capture:true})).stdout.split('\n');
   const blockedStaged=names.filter(name=>/(^|\/)\.env$|\.(jks|keystore|pem|base64)$|(^|\/)key\.properties$/.test(name)&&name!=='flutter_app/android/app/voicecut-debug.keystore');if(blockedStaged.length)throw new Error('A credential-related file was staged. Refusing to commit.');
-  await git(['-c','user.name=VoiceCut deployment automation','-c','user.email=voicecut-deployment@users.noreply.github.com','commit','-m','VoiceCut app 2.19: busy-mic retry and plain recording guidance']);
+  await git(['-c','user.name=VoiceCut deployment automation','-c','user.email=voicecut-deployment@users.noreply.github.com','commit','-m','VoiceCut app'+versionTag+': accessibility, audio and export fixes']);
   const sha=(await git(['rev-parse','HEAD'],{capture:true})).stdout;
   await git(['-c','credential.helper=','-c','credential.helper=!'+gh+' auth git-credential','push','-u','origin',branch]);
   const body=path.join(authDir,'pull-request.md');
-  fs.writeFileSync(body,'User-authorized VoiceCut app 2.19 update. Voice-over recording now retries a busy microphone once by itself, checks the mic exists before starting, silences playback first for audio focus, and replaces raw errors like Could not start audio source with plain guidance (close mic-using apps, allow permission, unmute). Camera recording gets the same plain errors. No API keys are included. Merges only after the website and Android workflows succeed.');
-  await run(gh,['pr','create','--repo',REPO,'--base','main','--head',branch,'--title','VoiceCut app 2.19: recording rescue + plain mic errors','--body-file',body]);
+  fs.writeFileSync(body,'User-authorized VoiceCut app'+versionTag+' update. Screen-reader fixes, steadier audio joining, safer file names and guarded clip timing. No API keys are included. Merges only after the website and Android workflows succeed.');
+  await run(gh,['pr','create','--repo',REPO,'--base','main','--head',branch,'--title','VoiceCut app'+versionTag+': accessibility, audio and export fixes','--body-file',body]);
   const pr=await api(['pr','view',branch,'--repo',REPO,'--json','number,url']);console.log('Pull request: '+pr.url);
   await waitForRuns(branch,'pull_request',sha,['Test and deploy website','Android test APK and optional signed AAB'],40);
 
