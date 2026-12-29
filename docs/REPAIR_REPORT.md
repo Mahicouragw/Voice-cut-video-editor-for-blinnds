@@ -1,4 +1,12 @@
-# VoiceCut 1.2 — AI update verification
+# VoiceCut — verification reports
+
+## Latest refresh: full-repository audit (version 2.43.4)
+- Root verification: `npm test` passes **355/355** tests, including new regression coverage for MP4 audio joining (`tests/merge-audio-regression.test.js`) and editor input handling (`tests/editor-robustness.test.js`).
+- Server verification: `npm --prefix server test` passes **41/41** tests against a current FFmpeg build. The numbers quoted further down belong to the version 1.2 refresh and are kept as history.
+- Fixed in this audit: audio join drift and wrong sample-rate/channel parsing of explicit-rate MP4 audio, unbounded sample-table expansion, Safari crash from an unprefixed `OfflineAudioContext` lookup, NaN clip volume and clip times, HTML-escaped export file names, a delete-project confirmation that spoke escaped text, a plain-HTTP APK update path, and preference writes that could throw in private mode.
+- Still outstanding: Chromium integration and Flutter/Android builds run in GitHub Actions, not in this workspace; physical Android/TalkBack testing remains outstanding.
+
+## Version 1.2 report
 
 ## Current APK update: VoiceCut 2.10.0+12
 - The current web editor includes user-started camera video capture with preview/discard/use actions and a 500 MB recording safety limit. The accessible Reload control now flushes the open project to IndexedDB and restores both project and view after a real page reload.

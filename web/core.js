@@ -166,6 +166,20 @@
     }
     return merged;
   }
+  // A file name is not HTML. Downloads and the share sheet need a name that
+  // devices accept: no entity escaping ("Tom &amp; Jerry"), no path separators
+  // or reserved characters, no control codes, and never an empty stem.
+  function safeFileName(name, fallback = 'VoiceCut video', maxLength = 80) {
+    const cleaned = String(name ?? '')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/[\\/:*?"<>|]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^\.+/, '')
+      .slice(0, Math.max(1, Number(maxLength) || 80))
+      .trim();
+    return cleaned || String(fallback || 'VoiceCut video');
+  }
   function extension(mime) { return mime.startsWith('video/mp4') ? 'mp4' : 'webm'; }
   function expired(createdAt, now = Date.now()) { return now - createdAt >= TTL_MS; }
   // Crop rectangle in source pixels. Presets are centered; custom uses percentages 0-100.
@@ -750,7 +764,7 @@
     if (left >= fade) return 1;
     return left / fade;
   }
-  const api = { TTL_MS, searchLibraryProjects, ranges, mainRanges, openingRanges, validMarkedRange, clipAudioAt, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, audioDurationPlan, clipExtendsVideo, individualAudioDurationPlan, replacementIntervals, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
+  const api = { TTL_MS, safeFileName, searchLibraryProjects, ranges, mainRanges, openingRanges, validMarkedRange, clipAudioAt, autoMusicFadeGain, mimeFor, mimeOptions, exportLooksShort, webmFallbackWarning, audioDurationPlan, clipExtendsVideo, individualAudioDurationPlan, replacementIntervals, extension, expired, cropRect, deleteRange, splitAt, findGaps, retainedDuration, keptPositionAt, playerTimeAtKept, keptSeekAt, splitChunks, chooseCutPoint, computeVoiceCurve, voiceActiveAt, selectRanges, expandRanges, recordErrorHint, duckedGain, detectCaptionScript, captionScriptGroup, captionScriptMismatch, VIDEO_FILTERS, VOICE_FILTERS, needsAutoProcessingMigration, applyAutoProcessingMigration, speedRangesOf, speedAt, keptRangeLen, keptRangesDuration, addSpeedRange, keptWindowOffset, audioBlockTimestamp, audioCaptureDeficitSec, audioCatchUpAction, audioRenderBacklogSec, audioSlicesOutsideHolds, applyCutMicroFade, nextTrackIndex, exportShapeSize, exportShapeCover, exportShapeVerdict };
   root.VoiceCutCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

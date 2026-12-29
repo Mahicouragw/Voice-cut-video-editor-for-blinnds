@@ -54,12 +54,14 @@ class UpdateInfo {
     if (raw is! String) return null;
     final uri = Uri.tryParse(raw.trim());
     if (uri == null || !uri.hasAuthority) return null;
-    if (uri.scheme != 'https' && uri.scheme != 'http') return null;
+    // HTTPS only: an APK is installed with the app's own permissions, so a
+    // plain-HTTP download link could be replaced in transit by a hostile build.
+    if (uri.scheme != 'https') return null;
     return uri;
   }
 
   /// The update described by [manifest], or null when the manifest is
-  /// unreadable, incomplete, not http(s), or not newer than [installedVersionCode].
+  /// unreadable, incomplete, not https, or not newer than [installedVersionCode].
   /// Nothing here can throw: a broken manifest just means "no update".
   static UpdateInfo? fromManifest(String manifest, int installedVersionCode) {
     try {

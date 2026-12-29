@@ -5,6 +5,11 @@
   const $$ = (s) => Array.from(document.querySelectorAll(s));
 
   const escapeHTML = value => String(value).replace(/[&<>"\']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","\'":"&#39;"}[c]));
+  // File names for downloads and the share sheet come from web/core.js so the
+  // same rules (no HTML escaping, no reserved characters) are unit tested.
+  // Downloads keep the historic underscore form for the project name.
+  const safeFileName = (name, fallback) => VoiceCutCore.safeFileName(name, fallback);
+  const downloadFileName = (name, fallback) => safeFileName(name, fallback).replace(/\s+/g, '_');
 
   // State
   let project = {
@@ -4105,7 +4110,12 @@
     if (!selectedClipId) return;
     const clip = project.clips.find(c=>c.id===selectedClipId);
     if (!clip) return;
-    clip.volume = Math.max(0,Math.min(100, vol));
+    // A cleared number box sends NaN; Math.max/Math.min pass NaN through, which
+    // used to store NaN as the clip volume and then throw when it was written
+    // to the gain AudioParam. Keep the previous volume and re-render instead.
+    const value = Number(vol);
+    if (!Number.isFinite(value)) { renderSelectedClip(); announce('Type a volume from 0 to 100.', true); return; }
+    clip.volume = Math.max(0,Math.min(100, Math.round(value)));
     if (clip.isEnhancedOriginal) setOriginalTrackVolume(clip.volume);
     const node = audioNodes.get(clip.id);
     if (node) node.gain.gain.value = clip.muted || (clip.isEnhancedOriginal && originalTrackMuted()) ? 0 : originalClipVolume(clip)/100;
@@ -4979,8 +4989,11 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               try {
                 return await window.VoiceCutOfflineMp4Decoder.decode(file, sampleRate, options);
               } catch (mp4Err) {
-                if (typeof OfflineAudioContext !== 'function' && typeof webkitOfflineAudioContext !== 'function') throw mp4Err;
-                const DecCtx = OfflineAudioContext || webkitOfflineAudioContext;
+                // Look both up on window: an unprefixed OfflineAudioContext is a
+                // ReferenceError in Safari, where only the webkit-prefixed one
+                // exists, so the plain-or-prefixed fallback used to crash here.
+                const DecCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+                if (typeof DecCtx !== 'function') throw mp4Err;
                 const decCtx = new DecCtx(2, 1, sampleRate);
                 const rawBuf = await decCtx.decodeAudioData(await file.arrayBuffer());
                 if (rawBuf.sampleRate === sampleRate && rawBuf.numberOfChannels <= 2) return rawBuf;
@@ -7057,7 +7070,12 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     document.documentElement.style.zoom = z;
     const sel=$('#settingTextSize'); if(sel) sel.value=(size==='large'||size==='extra')?size:'normal';
   }
-  function savePrefs(patch){localStorage.setItem('voicecut_prefs',JSON.stringify({...userPrefs(),...patch}));}
+  function savePrefs(patch){
+    // Private mode, blocked cookies and a full quota all make setItem throw.
+    // A preference is never worth breaking the editor over.
+    try { localStorage.setItem('voicecut_prefs',JSON.stringify({...userPrefs(),...patch})); }
+    catch (e) { console.warn('VoiceCut preferences were not saved:', e?.message || e); }
+  }
   function loadPrefs(){
     const p=userPrefs();
     if(p.playbackSpeed)$('#settingPlaybackSpeed').value=p.playbackSpeed;
@@ -9610,14 +9628,29 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     });
     $('#selStartTime').addEventListener('change', (e)=>{
       const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip) return;
-      clip.startTime=parseTime(e.target.value); pushHistory(); renderAll(); announce(`Start time set to ${formatTimeVerbose(clip.startTime)}.`);
+      // Letters stored NaN as the clip position, which silently hid the track
+      // and poisoned saved projects; a blank box parsed as 0 and jumped the
+      // clip to the start. Reject both and show the stored value again.
+      const blank = !String(e.target.value || '').trim();
+      const value=parseTime(e.target.value);
+      if (blank || !Number.isFinite(value) || value < 0) {
+        announce('Enter a start time such as 1:05 or 65.', true);
+        renderSelectedClip();
+        return;
+      }
+      clip.startTime=value; pushHistory(); renderAll(); announce(`Start time set to ${formatTimeVerbose(clip.startTime)}.`);
     });
     $('#selEndTime').addEventListener('change', (e)=>{
       const clip=project.clips.find(c=>c.id===selectedClipId); if(!clip) return;
       const newEnd=parseTime(e.target.value);
       const newDur=newEnd - clip.startTime;
       const maxDur=Math.max(0.05, clip.duration - clip.trimStart);
-      if(newDur>0.05) { clip.trimEnd = Math.max(0, clip.duration - clip.trimStart - Math.min(maxDur, newDur)); pushHistory(); renderAll(); }
+      if(!Number.isFinite(newEnd) || newDur<=0.05) {
+        announce('Enter an end time later than the start time, for example 1:20 or 80.', true);
+        renderSelectedClip();
+        return;
+      }
+      clip.trimEnd = Math.max(0, clip.duration - clip.trimStart - Math.min(maxDur, newDur)); pushHistory(); renderAll();
     });
     $('#selVolumeSlider').addEventListener('input', (e)=>{ $('#selVolumeNumber').value=e.target.value; $('#selVolumeText').textContent=e.target.value+'%'; e.target.setAttribute('aria-valuetext', `Volume ${e.target.value} percent`); if(selectedClipId){ const clip=project.clips.find(c=>c.id===selectedClipId); if(clip){ const val=parseInt(e.target.value); if(clip.isEnhancedOriginal) setOriginalTrackVolume(val); else clip.volume=val; const muted=clip.muted || (clip.isEnhancedOriginal && originalTrackMuted()); const n=audioNodes.get(clip.id); if(n){ if(audioContext) n.gain.gain.cancelScheduledValues(audioContext.currentTime); n.gain.gain.value=muted?0:originalClipVolume(clip)/100; } } } });
     $('#selVolumeSlider').addEventListener('change', (e)=>{ updateSelectedClipVolume(parseInt(e.target.value)); pushHistory(); });
@@ -9750,7 +9783,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       }
       const a=document.createElement('a');
       a.href=URL.createObjectURL(exportedBlob);
-      a.download=`${project.name.replace(/\s+/g,'_')}_export.${VoiceCutCore.extension(exportedBlob.type)}`;
+      a.download=`${downloadFileName(project.name, 'VoiceCut video')}_export.${VoiceCutCore.extension(exportedBlob.type)}`;
       a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
       announce('Download started.');
     });
@@ -9767,7 +9800,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       }
       if(navigator.share && navigator.canShare && navigator.canShare({files:[new File([exportedBlob], 'video.' + VoiceCutCore.extension(exportedBlob.type), {type:exportedBlob.type})]})) {
         try {
-          await navigator.share({files:[new File([exportedBlob], `${escapeHTML(project.name)}.${VoiceCutCore.extension(exportedBlob.type)}`, {type:exportedBlob.type})], title:project.name});
+          await navigator.share({files:[new File([exportedBlob], `${safeFileName(project.name, 'VoiceCut video')}.${VoiceCutCore.extension(exportedBlob.type)}`, {type:exportedBlob.type})], title:project.name});
           announce('Video shared.');
         } catch(e) { announce('Share canceled.'); }
       } else {
@@ -9784,7 +9817,9 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if(name){ project.name=name; project.id='proj_'+Date.now(); saveProject(); renderAll(); announce(`Project saved as ${name}.`); }
     });
     $('#btnDeleteProject').addEventListener('click', ()=>{
-      showConfirm(`Delete project ${escapeHTML(project.name)}? This cannot be undone.`, async ()=>{
+      // showConfirm writes with textContent, so the name must NOT be HTML-escaped
+      // here; doing both displayed (and spoke) "Tom &amp; Jerry".
+      showConfirm(`Delete project ${project.name}? This cannot be undone.`, async ()=>{
         currentRequest?.abort(); mediaEpoch++; lastTranscriptWords = []; openingIndex = null; markedPreviewEnd = null; activeClipSound = null;
         clearTimeout(autoSaveTimeout); dirty = false; pauseAllAudio();
         await saveQueue.catch(() => {});
