@@ -838,6 +838,7 @@
           <option value="vintage">Vintage</option>
           <option value="vivid">Vivid</option>
           <option value="overflow">Overflow glow</option>
+          <option value="film">Soft cinema</option><option value="noir">High contrast noir</option>
         </select>
       </div>
 
@@ -1299,6 +1300,8 @@
       <button id="btnCancelCaptions" disabled>Cancel caption request</button>
       <p id="captionStatus" role="status" aria-live="polite">No captions yet. Generate captions or add one manually.</p>
       <label><input type="checkbox" id="captionPreview" checked> Show captions on preview</label>
+      <label for="captionStyle">Caption style</label>
+      <select id="captionStyle"><option value="classic">Classic</option><option value="gold">Gold on navy</option><option value="paper">Black on white</option></select>
       <label><input type="checkbox" id="captionBurn" checked> Include captions permanently in exported video</label>
       <p id="currentCaption">Current caption: none</p>
       <button id="btnReadCaption">Announce current caption</button>
@@ -1344,6 +1347,13 @@
         <button id="btnPrependMarked" type="button">Duplicate to Start</button>
         <button id="btnRemoveOpening" type="button">Remove Opening Copies</button>
       </div>
+      <label for="markedHallAmount">Clip hall amount (%)</label>
+      <input id="markedHallAmount" type="number" min="0" max="100" value="25">
+      <label for="markedHallDecay">Clip hall decay (seconds)</label>
+      <input id="markedHallDecay" type="number" min="0.3" max="10" step="0.1" value="4.8">
+      <label for="markedEchoMs">Clip echo delay (milliseconds)</label><input id="markedEchoMs" type="number" min="0" max="500" value="220">
+      <label for="markedEchoMix">Clip echo level (%)</label><input id="markedEchoMix" type="number" min="0" max="100" value="0">
+      <button id="btnAdjustMarkedHall" type="button">Apply Clip Hall and Echo</button>
       <label for="markedClipVolume">Original speech volume for this clip (%)</label>
       <input id="markedClipVolume" type="number" min="0" max="100" value="100">
       <button id="btnApplyMarkedVolume" type="button">Apply Clip Volume</button>
@@ -1868,6 +1878,15 @@
           </select>
         </div>
         <div>
+          <label for="exportCutFade">Fade through black at cuts (seconds per side; 0 off)</label>
+          <input id="exportCutFade" type="number" min="0" max="1" step="0.05" value="0">
+          <label for="exportPanStart">Stereo position at start (−100 left, 0 center, 100 right)</label>
+          <input id="exportPanStart" type="number" min="-100" max="100" value="0">
+          <label for="exportPanEnd">Stereo position at end (−100 left, 0 center, 100 right)</label>
+          <input id="exportPanEnd" type="number" min="-100" max="100" value="0">
+          <label for="exportPanPoints">Stereo keyframes (one seconds, position pair per line)</label>
+          <textarea id="exportPanPoints" rows="3" placeholder="2, -80&#10;5, 80&#10;8, -80"></textarea>
+          <p>Offline MP4 smoothly moves the entire soundtrack between these positions.</p>
           <label for="exportNormalize">Boost exported audio (1.5×)</label>
           <input id="exportNormalize" type="checkbox" aria-describedby="exportBoostHelp">
           <p id="exportBoostHelp">Optional fixed boost of the whole mix. This is not loudness normalization and may cause clipping.</p>

@@ -78,7 +78,8 @@
     });
     const masterGain = number(options.masterGain ?? 1, 'master gain');
     const softLimit = options.softLimit === true;
-    return {sampleRate: rate, length, tracks, masterGain, softLimit};
+    const panPoints = (options.panPoints || []).map(p=>({frame:Math.round(p.time*rate),pan:p.position/100})).filter(p=>p.frame>0 && p.frame<length-1).sort((a,b)=>a.frame-b.frame);
+    return {sampleRate: rate, length, tracks, panPoints, masterGain, softLimit, panStart:Math.max(-1,Math.min(1,Number(options.panStart)||0)), panEnd:Math.max(-1,Math.min(1,Number(options.panEnd)||0))};
   }
   // Transparent soft knee above 0.95 prevents harsh digital clipping when
   // overlapping loud tracks sum > 1.0, while remaining bit-exact below 0.95.
@@ -119,10 +120,17 @@
       }
     }
     const mg = plan.masterGain == null ? 1 : plan.masterGain;
-    if (mg !== 1 || plan.softLimit) {
+    if (mg !== 1 || plan.softLimit || plan.panStart || plan.panEnd || plan.panPoints?.length) {
+      const points=[{frame:0,pan:plan.panStart||0},...(plan.panPoints||[]),{frame:Math.max(1,plan.length-1),pan:plan.panEnd||0}];
+      let segment=0;
       for (let i = 0; i < count; i++) {
-        const l = left[i] * mg;
-        const r = right[i] * mg;
+        const frame=firstFrame+i;
+        while(segment<points.length-2 && frame>=points[segment+1].frame) segment++;
+        const a=points[segment], b=points[segment+1];
+        const t=Math.min(1,Math.max(0,(frame-a.frame)/Math.max(1,b.frame-a.frame)));
+        const ease=t*t*(3-2*t), pan=a.pan*(1-ease)+b.pan*ease;
+        const l = left[i] * mg * Math.cos(Math.max(0,pan)*Math.PI/2);
+        const r = right[i] * mg * Math.cos(Math.max(0,-pan)*Math.PI/2);
         left[i] = plan.softLimit ? softClipSample(l) : l;
         right[i] = plan.softLimit ? softClipSample(r) : r;
       }

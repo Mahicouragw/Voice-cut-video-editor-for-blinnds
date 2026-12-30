@@ -66,3 +66,30 @@ test('offline stretch preserves pitch at half and double speed',async()=>{
     assert.ok(Math.abs(crossings-110)<=4,`speed ${speed}: ${crossings} crossings`);
   }
 });
+
+test('exports opening duplicate, retained cuts, speed and scoped adjustable hall without overlays',async()=>{
+  const p=project({clips:[],originalAudio:{volume:100},openingClips:[{start:0,end:1}],speedRanges:[{start:0,end:1,rate:2}],clipAudioRanges:[{start:0,end:1,volume:50,reverb:{enabled:true,amount:42}}]});
+  const calls=[];
+  const {plan,videoDuration}=await prepareProject(p,{...opts,reverb:{applyStereo(channels,rate,params){calls.push(params.amount);return {channels:channels.map(c=>c.map(x=>x*2))};}}});
+  assert.deepEqual(calls,[42,42]);
+  assert.equal(videoDuration,2);
+  near(mixer.renderBlock(plan,0,8).left,[1,1,1,1,1,1,1,1]);
+});
+
+test('whole soundtrack pans smoothly across independently rendered blocks',async()=>{
+  const {plan}=await prepareProject(project({clips:[],originalAudio:{volume:100,exportPanStart:-100,exportPanEnd:100}}),opts);
+  const all=mixer.renderBlock(plan,0,8), part=mixer.renderBlock(plan,3,3);
+  near(part.left,all.left.slice(3,6));near(part.right,all.right.slice(3,6));
+  assert.ok(all.right[0]<1e-6 && all.left[0]===1);
+  assert.ok(all.left[7]<1e-6 && all.right[7]===1);
+  assert.ok(all.left[3]>.9 && all.right[3]>.7);
+});
+
+test('multiple stereo keyframes reverse direction at their exact edited times',async()=>{
+  const p=project({clips:[],originalAudio:{volume:100,exportPanPoints:[{time:.5,position:-100},{time:1,position:100},{time:1.5,position:-100}]}});
+  const {plan}=await prepareProject(p,opts);
+  const {left,right}=mixer.renderBlock(plan,0,8);
+  assert.ok(right[2]<1e-6 && left[2]===1);
+  assert.ok(left[4]<1e-6 && right[4]===1);
+  assert.ok(right[6]<1e-6 && left[6]===1);
+});

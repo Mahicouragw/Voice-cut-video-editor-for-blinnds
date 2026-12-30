@@ -600,7 +600,7 @@
     if (found && captionScriptGroup(found) === want) return '';
     return found || 'latin';
   }
-  const VIDEO_FILTERS = { normal:'', bright:'brightness(1.25)', warm:'sepia(0.35) saturate(1.4)', cool:'brightness(1.05) contrast(1.08) saturate(1.2) hue-rotate(-12deg)', bw:'grayscale(1)', vintage:'sepia(0.5) contrast(1.1) brightness(0.95)', vivid:'saturate(1.8) contrast(1.15)', overflow:'brightness(1.15) saturate(1.35) contrast(1.05)' };
+  const VIDEO_FILTERS = { film:'contrast(.88) saturate(.78) sepia(.12)', noir:'grayscale(1) contrast(1.42)', normal:'', bright:'brightness(1.25)', warm:'sepia(0.35) saturate(1.4)', cool:'brightness(1.05) contrast(1.08) saturate(1.2) hue-rotate(-12deg)', bw:'grayscale(1)', vintage:'sepia(0.5) contrast(1.1) brightness(0.95)', vivid:'saturate(1.8) contrast(1.15)', overflow:'brightness(1.15) saturate(1.35) contrast(1.05)' };
   const VOICE_FILTERS = { none:1, high:1.335, low:0.749, chipmunk:1.782, alien:1.5, robot:0.9, echo:1 };
   // 2.31: automatic sound processing is opt-in. Projects saved while noise
   // reduction defaulted to Medium and ducking defaulted to On carry those
