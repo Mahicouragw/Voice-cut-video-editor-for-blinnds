@@ -11,7 +11,7 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
  try{
   await new Promise((resolve,reject)=>{server.stdout.on('data',d=>{if(d.toString().includes('preview on port'))resolve();});server.on('error',reject);server.on('exit',c=>reject(Error('server exit '+c)));});
   browser=await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
-  for(const mode of ['plain-no-overlays','cuts-no-overlays','decode-failure','cancel-restart','stalled-picture','speed-edits','speed-with-deleted-range']) {
+  for(const mode of ['plain-no-overlays','cuts-no-overlays','decode-failure','cancel-restart','stalled-picture','speed-edits','speed-with-deleted-range','speed-with-effects']) {
    const page=await browser.newPage({acceptDownloads:true});await page.goto('http://127.0.0.1:3110');
    await page.setInputFiles('#fileVideo',video);await page.waitForFunction(()=>document.querySelector('#mainVideo').duration>4,{},{timeout:30000});
    if(mode==='cuts-no-overlays') {
@@ -25,7 +25,7 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
     AudioContext.prototype.createMediaStreamDestination=()=>{window.testLiveCapture=true;throw Error('Live audio graph invoked');};
    });
    if(mode.startsWith('speed-')) {
-    if(mode==='speed-with-deleted-range') {
+    if(mode!=='speed-edits') {
      await page.locator('#delRangeStart').fill('00:03');await page.locator('#delRangeEnd').fill('00:04');
      await page.locator('#btnDeleteRange').click();
     }
@@ -36,7 +36,25 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
      AudioContext.prototype.createMediaStreamDestination=()=>{window.testLiveCapture=true;throw Error('Live audio graph invoked');};
     });
    }
+   if(mode==='speed-with-effects') {
+    await page.locator('#tab-captions').click();
+    await page.locator('#btnAddCaption').click();
+    await page.locator('#captionStart').fill('0');await page.locator('#captionEnd').fill('2');
+    await page.locator('#captionText').fill('Export verification');await page.locator('#btnSaveCaption').click();
+    await page.locator('#captionStyle').selectOption('gold');
+    await page.evaluate(()=>{
+     const real=VoiceCutCaptions.draw;
+     VoiceCutCaptions.draw=(ctx,text,w,h,style)=>{
+      if(text==='Export verification' && style==='gold') window.testStyledCaption=true;
+      return real(ctx,text,w,h,style);
+     };
+    });
+   }
    await page.locator('#tab-export').click();await page.locator('#exportFormat').selectOption('mp4');
+   if(mode==='speed-with-effects') {
+    await page.locator('#exportPanPoints').fill('0.5, -100\n1.5, 100\n2.5, -100');
+    await page.locator('#exportCutFade').fill('0.15');await page.locator('#exportCutFade').press('Tab');
+   }
    if(mode==='cancel-restart') await page.evaluate(()=>{
     const real=window.VoiceCutOfflineMp4Decoder.decode;let first=true;
     window.VoiceCutOfflineMp4Decoder.decode=async(...args)=>{
@@ -72,8 +90,17 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
     const download=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
     const out=path.join(dir,'speed.mp4');await(await download).saveAs(out);
     const tracks=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,duration','-of','json',out],{encoding:'utf8'})).streams;
-    const expected={'plain-no-overlays':5,'cuts-no-overlays':2,'speed-with-deleted-range':3.5,'speed-edits':4.5}[mode];
+    const expected={'plain-no-overlays':5,'cuts-no-overlays':2,'speed-with-deleted-range':3.5,'speed-edits':4.5,'speed-with-effects':3.5}[mode];
     for(const type of ['audio','video']) assert.ok(Math.abs(Number(tracks.find(t=>t.codec_type===type)?.duration)-expected)<.25,JSON.stringify(tracks));
+    if(mode==='speed-with-effects') {
+     assert.equal(await page.evaluate(()=>window.testStyledCaption),true);
+     const raw=execFileSync('ffmpeg',['-v','error','-i',out,'-map','0:a:0','-ac','2','-ar','48000','-f','f32le','-']);
+     function energy(time,c) {
+      let sum=0;for(let i=Math.round((time-.06)*48000);i<Math.round((time+.06)*48000);i++) sum+=raw.readFloatLE((i*2+c)*4)**2;
+      return sum;
+     }
+     for(const [time,ch] of [[.5,0],[1.5,1],[2.5,0]]) assert.ok(energy(time,ch)>8*energy(time,1-ch),`stereo energy at ${time}s`);
+    }
    }else{
     await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#mainVideo').currentTime>1,{},{timeout:30000});
     await page.evaluate(()=>document.querySelector('#mainVideo').pause());
