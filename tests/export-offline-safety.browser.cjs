@@ -94,7 +94,7 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
     for(const type of ['audio','video']) assert.ok(Math.abs(Number(tracks.find(t=>t.codec_type===type)?.duration)-expected)<.25,JSON.stringify(tracks));
     if(mode==='speed-with-effects') {
      assert.equal(await page.evaluate(()=>window.testStyledCaption),true);
-     const raw=execFileSync('ffmpeg',['-v','error','-i',out,'-map','0:a:0','-ac','2','-ar','48000','-f','f32le','-']);
+     const raw=execFileSync('ffmpeg',['-v','error','-i',out,'-map','0:a:0','-ac','2','-ar','48000','-f','f32le','-'],{maxBuffer:4*1024*1024});
      function energy(time,c) {
       let sum=0;for(let i=Math.round((time-.06)*48000);i<Math.round((time+.06)*48000);i++) sum+=raw.readFloatLE((i*2+c)*4)**2;
       return sum;
