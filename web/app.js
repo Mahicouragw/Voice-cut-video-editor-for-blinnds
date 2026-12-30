@@ -2241,6 +2241,8 @@
     $('#exportFormat').value = project.format;
     project.exportShape ||= 'original';
     $('#exportShape').value = project.exportShape;
+    $('#exportPanStart').value = project.originalAudio?.exportPanStart ?? 0;
+    $('#exportPanEnd').value = project.originalAudio?.exportPanEnd ?? 0;
     $('#exportNormalize').checked = project.exportNormalize === true;
     applyExportShapePreview();
     if (typeof refreshReverbTrackList === 'function') refreshReverbTrackList();
@@ -4022,12 +4024,15 @@
       if (!Number.isFinite(value) || value < 0 || value > 100) throw new Error('Enter a volume from 0 to 100%.');
       settings.volume = value;
     } else if (command === 'hall') settings.reverb = {...VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN};
-    else if (command === 'dry') settings.reverb = null;
+    else if (command === 'hall-settings') {
+      if (!Number.isFinite(value.amount) || value.amount < 0 || value.amount > 100 || !Number.isFinite(value.decay) || value.decay < .3 || value.decay > 10) throw new Error('Enter hall amount from 0 to 100 and decay from 0.3 to 10 seconds.');
+      settings.reverb = {...VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN, wet:value.amount, dry:100-value.amount, decay:value.decay};
+    } else if (command === 'dry') settings.reverb = null;
     else throw new Error('That clip edit is not supported.');
     const matching = previous?.start === ms && previous.end === me;
     project.clipAudioRanges = [...ranges.filter(r => !(r.start === ms && r.end === me)), {...(matching ? previous : {}), ...settings}];
     syncClipSound(); pushHistory();
-    return command === 'volume' ? `Set only this clip’s volume to ${value}%.` : command === 'hall' ? 'Added Grand Hall Vocal only to this clip.' : 'Removed reverb only from this clip.';
+    return command === 'volume' ? `Set only this clip’s volume to ${value}%.` : command === 'hall' ? 'Added Grand Hall Vocal only to this clip.' : command === 'hall-settings' ? 'Updated hall settings only for this clip.' : 'Removed reverb only from this clip.';
   }
   function initMarkedClipPanel() {
     $('#btnClearOpening').addEventListener('click', () => {
@@ -4038,6 +4043,9 @@
       if (!project.videoFile || !VoiceCutCore.validMarkedRange(project, ms, me)) { announce('Select a continuous part of the loaded video.', true); return; }
       video.pause();
       $('#markedClipSummary').textContent = `Source ${formatTimeVerbose(ms)} to ${formatTimeVerbose(me)}. Opening copies use the same clip edits.`;
+      const hall = VoiceCutCore.clipAudioAt(project, ms)?.reverb || VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN;
+      $('#markedHallAmount').value = hall.wet;
+      $('#markedHallDecay').value = hall.decay;
       $('#markedAgentReply').textContent = '';
       showEditorPanel('marked', true); $('#markedClipHeading').focus();
     });
@@ -4047,6 +4055,7 @@
       catch (e) { $('#markedAgentReply').textContent = e.message; }
     };
     for (const [id, command, getValue] of [
+      ['btnAdjustMarkedHall','hall-settings',()=>({amount:$('#markedHallAmount').valueAsNumber,decay:$('#markedHallDecay').valueAsNumber})],
       ['btnPreviewMarked','preview'], ['btnGrandHallMarked','hall'], ['btnDryMarked','dry'], ['btnKeepOnlyMarked','keep'],
       ['btnPrependMarked','prepend',()=>1], ['btnRepeatMarked','prepend',()=>$('#markedClipRepeats').valueAsNumber],
       ['btnApplyMarkedVolume','volume',()=>$('#markedClipVolume').valueAsNumber], ['btnRemoveOpening','remove-opening'],
@@ -4804,7 +4813,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         (project.crop && (project.crop.x || project.crop.y || project.crop.w !== 100 || project.crop.h !== 100)) ||
         (project.captionSettings?.burnIn && project.captions?.length) || project.textOverlays?.length ||
         original.enhanced || original.fadeIn || original.fadeOut || (original.noiseReduction && original.noiseReduction !== 'off') ||
-        window.VoiceCutReverb?.isActive?.(original.reverb) || project.exportNormalize) {
+        window.VoiceCutReverb?.isActive?.(original.reverb) || project.exportNormalize || original.exportPanStart || original.exportPanEnd) {
       return reject('Native export cannot preserve these picture or audio edits. Use the editor export for this project.');
     }
     const clips = project.clips.filter(c=>!c.muted && !c.isEnhancedOriginal);
@@ -9695,6 +9704,10 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#exportFps').addEventListener('change', (e)=>{ project.fps=parseInt(e.target.value); updateExportSummary(); });
     $('#exportFormat').addEventListener('change', (e)=>{ project.format=e.target.value; updateExportSummary(); });
     $('#exportShape').addEventListener('change', (e)=>{ project.exportShape=e.target.value; applyExportShapePreview(); updateExportSummary(); });
+    for (const id of ['exportPanStart','exportPanEnd']) $('#' + id).addEventListener('change', e => {
+      const v=Math.max(-100,Math.min(100,e.target.valueAsNumber || 0));
+      project.originalAudio[id]=v; e.target.value=v; pushHistory();
+    });
     $('#exportNormalize').addEventListener('change', (e)=>{ project.exportNormalize = e.target.checked === true; updateExportSummary(); announce(project.exportNormalize ? 'Export audio boost on. The whole mix is increased one point five times and may clip; this is not normalization.' : 'Export audio boost off.'); });
     const showNativeExport = async () => {
       const bridge = window.flutter_inappwebview;

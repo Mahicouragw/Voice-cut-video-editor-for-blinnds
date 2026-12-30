@@ -78,7 +78,7 @@
     });
     const masterGain = number(options.masterGain ?? 1, 'master gain');
     const softLimit = options.softLimit === true;
-    return {sampleRate: rate, length, tracks, masterGain, softLimit};
+    return {sampleRate: rate, length, tracks, masterGain, softLimit, panStart:Math.max(-1,Math.min(1,Number(options.panStart)||0)), panEnd:Math.max(-1,Math.min(1,Number(options.panEnd)||0))};
   }
   // Transparent soft knee above 0.95 prevents harsh digital clipping when
   // overlapping loud tracks sum > 1.0, while remaining bit-exact below 0.95.
@@ -119,10 +119,12 @@
       }
     }
     const mg = plan.masterGain == null ? 1 : plan.masterGain;
-    if (mg !== 1 || plan.softLimit) {
+    if (mg !== 1 || plan.softLimit || plan.panStart || plan.panEnd) {
       for (let i = 0; i < count; i++) {
-        const l = left[i] * mg;
-        const r = right[i] * mg;
+        const t=Math.min(1,Math.max(0,(firstFrame+i)/Math.max(1,plan.length-1)));
+        const ease=t*t*(3-2*t), pan=(plan.panStart||0)*(1-ease)+(plan.panEnd||0)*ease;
+        const l = left[i] * mg * Math.cos(Math.max(0,pan)*Math.PI/2);
+        const r = right[i] * mg * Math.cos(Math.max(0,-pan)*Math.PI/2);
         left[i] = plan.softLimit ? softClipSample(l) : l;
         right[i] = plan.softLimit ? softClipSample(r) : r;
       }

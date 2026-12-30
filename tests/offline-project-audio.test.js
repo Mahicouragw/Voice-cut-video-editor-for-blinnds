@@ -75,3 +75,12 @@ test('exports opening duplicate, retained cuts, speed and scoped adjustable hall
   assert.equal(videoDuration,2);
   near(mixer.renderBlock(plan,0,8).left,[1,1,1,1,1,1,1,1]);
 });
+
+test('whole soundtrack pans smoothly across independently rendered blocks',async()=>{
+  const {plan}=await prepareProject(project({clips:[],originalAudio:{volume:100,exportPanStart:-100,exportPanEnd:100}}),opts);
+  const all=mixer.renderBlock(plan,0,8), part=mixer.renderBlock(plan,3,3);
+  near(part.left,all.left.slice(3,6));near(part.right,all.right.slice(3,6));
+  assert.ok(all.right[0]<1e-6 && all.left[0]===1);
+  assert.ok(all.left[7]<1e-6 && all.right[7]===1);
+  assert.ok(all.left[3]>.9 && all.right[3]>.7);
+});
