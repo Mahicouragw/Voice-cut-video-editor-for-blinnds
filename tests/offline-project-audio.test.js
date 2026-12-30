@@ -84,3 +84,12 @@ test('whole soundtrack pans smoothly across independently rendered blocks',async
   assert.ok(all.left[7]<1e-6 && all.right[7]===1);
   assert.ok(all.left[3]>.9 && all.right[3]>.7);
 });
+
+test('multiple stereo keyframes reverse direction at their exact edited times',async()=>{
+  const p=project({clips:[],originalAudio:{volume:100,exportPanPoints:[{time:.5,position:-100},{time:1,position:100},{time:1.5,position:-100}]}});
+  const {plan}=await prepareProject(p,opts);
+  const {left,right}=mixer.renderBlock(plan,0,8);
+  assert.ok(right[2]<1e-6 && left[2]===1);
+  assert.ok(left[4]<1e-6 && right[4]===1);
+  assert.ok(right[6]<1e-6 && left[6]===1);
+});

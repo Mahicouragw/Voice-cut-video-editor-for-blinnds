@@ -272,7 +272,7 @@
     const planTracks=streamMix ? [{channels:[outLeft,outRight],sampleRate:rate,start:0,trimStart:0,trimEnd:0,gain:1,fadeIn:0,fadeOut:0}] : tracks;
     const masterGain = allowNormalize && project.exportNormalize === true ? 1.5 : 1;
     const softLimit = options.softLimit === true;
-    return {plan:mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:planTracks,masterGain,softLimit,panStart:original.exportPanStart/100,panEnd:original.exportPanEnd/100}),trackGroups,videoDuration,durationPlan,usedInputBytes:usedInput,usedPcmBytes:usedPcm};
+    return {plan:mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:planTracks,masterGain,softLimit,panPoints:original.exportPanPoints,panStart:original.exportPanStart/100,panEnd:original.exportPanEnd/100}),trackGroups,videoDuration,durationPlan,usedInputBytes:usedInput,usedPcmBytes:usedPcm};
   }
   // This context is offline: it decodes bytes without creating a live output
   // graph or routing project sound to the Android audio device.

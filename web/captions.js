@@ -314,7 +314,12 @@
     }
     return issues;
   }
-  function draw(ctx,text,width,height) {
+  function styleFor(style) {
+    if(style==='gold') return {color:'#ffe38a',background:'#14233b'};
+    if(style==='paper') return {color:'#111',background:'#fff'};
+    return {color:'#fff',background:'rgba(0,0,0,0.82)'};
+  }
+  function draw(ctx,text,width,height,style) {
     if (!text) return;
     ctx.save();
     const safeWidth=width*0.84;
@@ -341,9 +346,9 @@
     const boxW=Math.min(width*0.88, Math.max(width*0.24, widestLine(ctx,lines)+padX*2));
     const boxH=lines.length*lineHeight+padY*2;
     const bottom=height*0.91, top=Math.max(height*0.06, bottom-boxH);
-    ctx.fillStyle='rgba(0,0,0,0.82)';
+    const colors=styleFor(style);ctx.fillStyle=colors.background;
     ctx.fillRect((width-boxW)/2, top, boxW, boxH);
-    ctx.textAlign='center';ctx.textBaseline='top';ctx.fillStyle='#fff';
+    ctx.textAlign='center';ctx.textBaseline='top';ctx.fillStyle=colors.color;
     lines.forEach((line,i)=>ctx.fillText(line,width/2,top+padY+i*lineHeight,safeWidth));
     ctx.restore();
   }
@@ -569,7 +574,7 @@
     if (!actions.length) return { cues: result, summary: '', matched: false };
     return { cues: result, summary: `Applied: ${actions.join(', ')}. (${result.length} captions total.)`, matched: true };
   }
-  const api={cleanText,graphemeLength,wrapCueText,splitSegmentToCues,inspectCues,linesFor,validate,fromTranscript,wordByWordFromTranscript,wordByWordFromCues,active,forExport,timecode,serialize,draw,parseTimestamp,applyEditInstruction};
+  const api={cleanText,graphemeLength,wrapCueText,splitSegmentToCues,inspectCues,linesFor,validate,fromTranscript,wordByWordFromTranscript,wordByWordFromCues,active,forExport,timecode,serialize,draw,styleFor,parseTimestamp,applyEditInstruction};
   root.VoiceCutCaptions=api;
   if(typeof module!=='undefined') module.exports=api;
 })(globalThis);

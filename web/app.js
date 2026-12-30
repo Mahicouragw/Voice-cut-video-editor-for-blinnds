@@ -336,6 +336,7 @@
       select.append(option);
     });
     captionSelection=Math.min(captionSelection,Math.max(0,project.captions.length-1));select.value=String(captionSelection);
+    $('#captionStyle').value = project.captionSettings.style || 'classic';
     $('#captionPreview').checked=project.captionSettings.preview;
     $('#captionBurn').checked=project.captionSettings.burnIn;
     const cue=project.captions[captionSelection];
@@ -350,6 +351,8 @@
     const raw=VoiceCutCaptions.active(project.captions,video.currentTime);
     const text=raw?raw.split('\n').map(l=>VoiceCutCaptions.wrapCueText(l)).join('\n'):'';
     const overlay=$('#captionOverlay');
+    const style=VoiceCutCaptions.styleFor(project.captionSettings?.style);
+    overlay.style.color=style.color; overlay.style.backgroundColor=style.background;
     // timeupdate fires about four times a second, all through an export.
     // Replacing identical text every time churns the accessibility tree for
     // no visible change, so only a real caption change writes to the page.
@@ -589,6 +592,7 @@
     $('#btnAiEditCaptions')?.addEventListener('click',editCaptionsWithAI);
     $('#btnCancelAiCaptionEdit')?.addEventListener('click',()=>aiCaptionAbort?.abort());
     $('#captionCueSelect').addEventListener('change',e=>{captionSelection=Number(e.target.value);renderCaptions();});
+    $('#captionStyle').addEventListener('change',e=>{captionDefaults();project.captionSettings.style=e.target.value;pushHistory();updateCaptionPreview();});
     $('#captionPreview').addEventListener('change',e=>{captionDefaults();project.captionSettings.preview=e.target.checked;pushHistory();updateCaptionPreview();});
     $('#captionBurn').addEventListener('change',e=>{captionDefaults();project.captionSettings.burnIn=e.target.checked;pushHistory();});
     $('#btnReadCaption').addEventListener('click',()=>announce($('#currentCaption').textContent));
@@ -2241,6 +2245,8 @@
     $('#exportFormat').value = project.format;
     project.exportShape ||= 'original';
     $('#exportShape').value = project.exportShape;
+    $('#exportCutFade').value = project.exportCutFade || 0;
+    $('#exportPanPoints').value = (project.originalAudio?.exportPanPoints || []).map(p=>`${p.time}, ${p.position}`).join('\n');
     $('#exportPanStart').value = project.originalAudio?.exportPanStart ?? 0;
     $('#exportPanEnd').value = project.originalAudio?.exportPanEnd ?? 0;
     $('#exportNormalize').checked = project.exportNormalize === true;
@@ -4026,7 +4032,7 @@
     } else if (command === 'hall') settings.reverb = {...VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN};
     else if (command === 'hall-settings') {
       if (!Number.isFinite(value.amount) || value.amount < 0 || value.amount > 100 || !Number.isFinite(value.decay) || value.decay < .3 || value.decay > 10) throw new Error('Enter hall amount from 0 to 100 and decay from 0.3 to 10 seconds.');
-      settings.reverb = {...VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN, wet:value.amount, dry:100-value.amount, decay:value.decay};
+      settings.reverb = {...VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN, wet:value.amount, dry:100-value.amount, decay:value.decay, delayMs:value.delayMs, delayMix:value.delayMix};
     } else if (command === 'dry') settings.reverb = null;
     else throw new Error('That clip edit is not supported.');
     const matching = previous?.start === ms && previous.end === me;
@@ -4046,6 +4052,8 @@
       const hall = VoiceCutCore.clipAudioAt(project, ms)?.reverb || VoiceCutReverb.GRAND_HALL_VOCAL_CHAIN;
       $('#markedHallAmount').value = hall.wet;
       $('#markedHallDecay').value = hall.decay;
+      $('#markedEchoMs').value = hall.delayMs ?? 220;
+      $('#markedEchoMix').value = hall.delayMix ?? 0;
       $('#markedAgentReply').textContent = '';
       showEditorPanel('marked', true); $('#markedClipHeading').focus();
     });
@@ -4055,7 +4063,7 @@
       catch (e) { $('#markedAgentReply').textContent = e.message; }
     };
     for (const [id, command, getValue] of [
-      ['btnAdjustMarkedHall','hall-settings',()=>({amount:$('#markedHallAmount').valueAsNumber,decay:$('#markedHallDecay').valueAsNumber})],
+      ['btnAdjustMarkedHall','hall-settings',()=>({amount:$('#markedHallAmount').valueAsNumber,decay:$('#markedHallDecay').valueAsNumber,delayMs:Math.max(0,Math.min(500,$('#markedEchoMs').valueAsNumber||0)),delayMix:Math.max(0,Math.min(100,$('#markedEchoMix').valueAsNumber||0))})],
       ['btnPreviewMarked','preview'], ['btnGrandHallMarked','hall'], ['btnDryMarked','dry'], ['btnKeepOnlyMarked','keep'],
       ['btnPrependMarked','prepend',()=>1], ['btnRepeatMarked','prepend',()=>$('#markedClipRepeats').valueAsNumber],
       ['btnApplyMarkedVolume','volume',()=>$('#markedClipVolume').valueAsNumber], ['btnRemoveOpening','remove-opening'],
@@ -4813,7 +4821,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
         (project.crop && (project.crop.x || project.crop.y || project.crop.w !== 100 || project.crop.h !== 100)) ||
         (project.captionSettings?.burnIn && project.captions?.length) || project.textOverlays?.length ||
         original.enhanced || original.fadeIn || original.fadeOut || (original.noiseReduction && original.noiseReduction !== 'off') ||
-        window.VoiceCutReverb?.isActive?.(original.reverb) || project.exportNormalize || original.exportPanStart || original.exportPanEnd) {
+        window.VoiceCutReverb?.isActive?.(original.reverb) || project.exportNormalize || original.exportPanStart || original.exportPanEnd || original.exportPanPoints?.length || project.exportCutFade) {
       return reject('Native export cannot preserve these picture or audio edits. Use the editor export for this project.');
     }
     const clips = project.clips.filter(c=>!c.muted && !c.isEnhancedOriginal);
@@ -5086,6 +5094,15 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       if (rotation === 0) { ctx.drawImage(video, rect.x, rect.y, rect.w, rect.h, (cw - w) / 2, (ch - h) / 2, w, h); ctx.filter = 'none'; return; }
       ctx.save(); ctx.translate(cw / 2, ch / 2); ctx.rotate(rotation * Math.PI / 180);
       ctx.drawImage(video, rect.x, rect.y, rect.w, rect.h, -w / 2, -h / 2, w, h); ctx.restore(); ctx.filter = 'none';
+    };
+    const drawCutFade = (index) => {
+      const r=ranges[index], fade=Number(project.exportCutFade)||0;
+      if(!r || fade<=0 || ranges.length<2 || audioOnly) return;
+      const t=Math.max(r.start,Math.min(r.end,video.currentTime));
+      const before=index>0 ? VoiceCutCore.keptRangeLen({start:r.start,end:t},speedRanges)/globalSpeed : Infinity;
+      const after=index<ranges.length-1 ? VoiceCutCore.keptRangeLen({start:t,end:r.end},speedRanges)/globalSpeed : Infinity;
+      const alpha=Math.max(0,1-Math.min(before,after)/fade);
+      if(alpha>0) {ctx.save();ctx.globalAlpha=alpha;ctx.fillStyle='#000';ctx.fillRect(0,0,exportCanvas.width,exportCanvas.height);ctx.restore();}
     };
     // Live capture follows the audio render clock. Offline mixing uses the
     // monotonic clock instead and verifies it against the playing picture;
@@ -5520,7 +5537,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           if (freezeHoldUntil) {
             if (performance.now() < freezeHoldUntil) {
               drawFrame();
-              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, frozenTime), exportCanvas.width, exportCanvas.height);
+              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, frozenTime), exportCanvas.width, exportCanvas.height,project.captionSettings?.style);
           if (window.VoiceCutTextOverlays && Array.isArray(project.textOverlays) && project.textOverlays.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, frozenTime), exportCanvas.width, exportCanvas.height);
               emitVideo(false);
               reportProgress(clockNowUs() / 1000000);
@@ -5573,7 +5590,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               // Capture the last decoded picture at the endpoint, rather than
               // reusing the previous animation-frame sample.
               drawFrame();
-              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height);
+              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height,project.captionSettings?.style);
           if (window.VoiceCutTextOverlays && Array.isArray(project.textOverlays) && project.textOverlays.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, video.currentTime), exportCanvas.width, exportCanvas.height);
               tailPicture = document.createElement('canvas');
               tailPicture.width = exportCanvas.width; tailPicture.height = exportCanvas.height;
@@ -5624,7 +5641,8 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             clockStart(offlinePlan ? 1 : project.playbackSpeed);
           }
           drawFrame();
-          if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height);
+          drawCutFade(rangeIndex);
+          if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height,project.captionSettings?.style);
           if (window.VoiceCutTextOverlays && Array.isArray(project.textOverlays) && project.textOverlays.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, video.currentTime), exportCanvas.width, exportCanvas.height);
           syncDirectAudio();
           emitVideo(false);
@@ -5963,7 +5981,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       $('#exportStatus').textContent = 'Exporting. Video and audio are being saved. Keep the app open.';
       video.playbackRate = project.playbackSpeed;
       drawFrame();
-      if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
+      if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height,project.captionSettings?.style);
           if (window.VoiceCutTextOverlays && Array.isArray(project.textOverlays) && project.textOverlays.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, video.currentTime), exportCanvas.width, exportCanvas.height);
       syncAudioPlayback(true);
       await video.play();
@@ -6000,7 +6018,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
           if (freezeHoldUntil) {
             if (performance.now() < freezeHoldUntil) {
               drawFrame();
-              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,frozenTime),exportCanvas.width,exportCanvas.height);
+              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,frozenTime),exportCanvas.width,exportCanvas.height,project.captionSettings?.style);
           if (window.VoiceCutTextOverlays && Array.isArray(project.textOverlays) && project.textOverlays.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, frozenTime), exportCanvas.width, exportCanvas.height);
               reportProgress(completed+holdsDone+Math.min(currentHold,(performance.now()-holdStart)/1000));
               scheduleFrame();
@@ -6038,7 +6056,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
               // Capture the last decoded picture at the endpoint, rather than
               // reusing the previous animation-frame sample.
               drawFrame();
-              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height);
+              if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx, VoiceCutCaptions.active(project.captions, video.currentTime), exportCanvas.width, exportCanvas.height,project.captionSettings?.style);
           if (window.VoiceCutTextOverlays && Array.isArray(project.textOverlays) && project.textOverlays.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, video.currentTime), exportCanvas.width, exportCanvas.height);
               tailPicture = document.createElement('canvas');
               tailPicture.width = exportCanvas.width; tailPicture.height = exportCanvas.height;
@@ -6059,7 +6077,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             while (freezeIndex < freezes.length && freezes[freezeIndex].at < ranges[rangeIndex].start) freezeIndex++;
             if (!isExporting || exportCancelled) { exportCutHold = false; return; }
             drawFrame();
-            if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
+            if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height,project.captionSettings?.style);
           if (window.VoiceCutTextOverlays && Array.isArray(project.textOverlays) && project.textOverlays.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, video.currentTime), exportCanvas.width, exportCanvas.height);
             syncAudioPlayback(true);
             await video.play();
@@ -6067,7 +6085,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
             recorder.resume();
           }
           drawFrame();
-          if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height);
+          if (project.captionSettings?.burnIn) VoiceCutCaptions.draw(ctx,VoiceCutCaptions.active(project.captions,video.currentTime),exportCanvas.width,exportCanvas.height,project.captionSettings?.style);
           if (window.VoiceCutTextOverlays && Array.isArray(project.textOverlays) && project.textOverlays.length) VoiceCutTextOverlays.draw(ctx, VoiceCutTextOverlays.activeAt(project.textOverlays, video.currentTime), exportCanvas.width, exportCanvas.height);
           syncAudioPlayback(true);
           reportProgress(completed+holdsDone+VoiceCutCore.keptPositionAt([ranges[rangeIndex]],video.currentTime,VoiceCutCore.speedRangesOf(project)));
@@ -9704,6 +9722,16 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
     $('#exportFps').addEventListener('change', (e)=>{ project.fps=parseInt(e.target.value); updateExportSummary(); });
     $('#exportFormat').addEventListener('change', (e)=>{ project.format=e.target.value; updateExportSummary(); });
     $('#exportShape').addEventListener('change', (e)=>{ project.exportShape=e.target.value; applyExportShapePreview(); updateExportSummary(); });
+    $('#exportCutFade').addEventListener('change',e=>{project.exportCutFade=Math.max(0,Math.min(1,e.target.valueAsNumber||0));e.target.value=project.exportCutFade;pushHistory();});
+    $('#exportPanPoints').addEventListener('change', e=>{
+      const lines=e.target.value.trim().split(/\n/).filter(line=>line.trim());
+      const points=lines.map(line=>line.split(',').map(x=>x.trim()));
+      if(points.length>32 || points.some(p=>p.length!==2 || !p.every(x=>x && Number.isFinite(Number(x))) || +p[0]<=0 || Math.abs(+p[1])>100) || new Set(points.map(p=>+p[0])).size!==points.length) {
+        announce('Enter up to 32 unique positive times, with stereo positions between minus 100 and 100. Previous keyframes kept.',true);
+        e.target.value=(project.originalAudio.exportPanPoints||[]).map(p=>`${p.time}, ${p.position}`).join('\n'); return;
+      }
+      project.originalAudio.exportPanPoints=points.map(([time,position])=>({time:+time,position:+position}));pushHistory();
+    });
     for (const id of ['exportPanStart','exportPanEnd']) $('#' + id).addEventListener('change', e => {
       const v=Math.max(-100,Math.min(100,e.target.valueAsNumber || 0));
       project.originalAudio[id]=v; e.target.value=v; pushHistory();
