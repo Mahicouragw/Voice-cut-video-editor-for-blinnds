@@ -84,6 +84,8 @@
     const reverbEngine = options.reverb || root.VoiceCutReverb || null;
     const isChainActive = (r) => Boolean(r && (r.enabled === true || r.compressorEnabled === true || r.deEsserEnabled === true));
     const original = project.originalAudio || {};
+    const scoped = (project.clipAudioRanges || []).slice(-50);
+    if (scoped.some(r=>isChainActive(r?.reverb)) && !reverbEngine) unsupported('Clip reverb engine is unavailable.');
     if (original.noiseReduction && original.noiseReduction !== 'off') unsupported('Original audio noise reduction needs offline effects.');
     const enhancedClips = project.clips.filter(c => c && c.isEnhancedOriginal);
     const enhancedOriginalClip = original.enhanced === true ? enhancedClips.find(c => c.file && (!c.noiseReduction || c.noiseReduction === 'off')) : null;
@@ -103,12 +105,12 @@
     // and fades do not drift across many separate mix blocks.
     let elapsed=0;
     const windows=ranges.flatMap(r=>{
-      const points=[r.start,...new Set(speeds.flatMap(s=>[s.start,s.end]).filter(t=>t>r.start && t<r.end)),r.end].sort((a,b)=>a-b);
+      const points=[r.start,...new Set([...speeds,...scoped.filter(Boolean)].flatMap(s=>[s.start,s.end]).filter(t=>t>r.start && t<r.end)),r.end].sort((a,b)=>a-b);
       return points.slice(1).map((end,i)=>{
         const start=points[i], speed=globalSpeed*core.speedAt(project,(start+end)/2);
         const cursor=Math.round(elapsed*rate);
         elapsed+=(end-start)/speed;
-        return {first:Math.round(start*rate),last:Math.round(end*rate),speed,cursor,frames:Math.round(elapsed*rate)-cursor};
+        return {first:Math.round(start*rate),last:Math.round(end*rate),speed,cursor,effect:core.clipAudioAt(project,(start+end)/2),frames:Math.round(elapsed*rate)-cursor};
       });
     });
     const videoFrames=Math.round(elapsed*rate);
@@ -188,7 +190,7 @@
       const sourceLabel = enhancedOriginalClip ? 'Processed original audio' : 'Original audio';
       const audio=await read(sourceFile, sourceLabel, enhancedOriginalClip ? (enhancedOriginalClip.duration || project.duration) : project.duration, sourceRole);
       const origReverb = isChainActive(original.reverb) ? original.reverb : (enhancedOriginalClip && isChainActive(enhancedOriginalClip.reverb) ? enhancedOriginalClip.reverb : null);
-      const origChannels = origReverb
+      const origChannels = origReverb && !scoped.length
         ? reverbEngine.applyStereo(audio.channels, rate, origReverb).channels
         : audio.channels;
       const origGainVal = enhancedOriginalClip && original.enhancedUsesOriginalVolume !== true
@@ -208,18 +210,27 @@
         if (count>0 && w.frames>0) {
           const cursor=w.cursor;
           let channels=origChannels, trimStart=from, trimEnd=audio.length-to;
+          const effect=enhancedOriginalClip ? null : w.effect;
+          const reverb=effect && Object.hasOwn(effect,'reverb') ? effect.reverb : origReverb;
+          if(scoped.length && isChainActive(reverb)) {
+            const bytes=count*8;
+            if(usedPcm+bytes*5>maxDecoded) unsupported('Clip reverb exceeds the offline memory limit.');
+            channels=reverbEngine.applyStereo(audio.channels.map(c=>c.subarray(from,to)),rate,reverb).channels;
+            trimStart=trimEnd=0;
+            if(!streamMix) usedPcm+=bytes;
+          }
           if(w.speed!==1) {
             const frames=Math.min(w.frames,Math.round(count/w.speed));
             if(!frames) continue;
-            const bytes=frames*origChannels.length*4;
+            const bytes=frames*channels.length*4;
             if(usedPcm+bytes>maxDecoded) unsupported('Time-stretched audio exceeds the offline memory limit.');
-            channels=stretch(origChannels,from,to,frames,rate,w.speed,options.isCancelled);
+            channels=stretch(channels,trimStart,channels[0].length-trimEnd,frames,rate,w.speed,options.isCancelled);
             if(!streamMix) usedPcm+=bytes;
             trimStart=trimEnd=0;
           }
           originalIndexes.push(trackCount++);
           const track={channels,sampleRate:rate,start:cursor/rate,trimStart:trimStart/rate,trimEnd:trimEnd/rate,
-            gain:origGainVal,fadeIn:origFadeIn,fadeOut:origFadeOut,fadeOffset:cursor/rate,fadeLength:videoDuration,
+            gain:effect?.volume == null ? origGainVal : Math.min(1,Math.max(0,effect.volume/100)),fadeIn:origFadeIn,fadeOut:origFadeOut,fadeOffset:cursor/rate,fadeLength:videoDuration,
             silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)};
           if (streamMix) accumulateTrack(mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:[track]}));
           else tracks.push(track);

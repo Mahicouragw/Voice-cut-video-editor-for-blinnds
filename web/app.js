@@ -4943,7 +4943,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       $('#btnDoExport').disabled = false; $('#btnCancelExport').disabled = true; exportCleanup = null;
     };
     if (window.VoiceCutOfflineProjectAudio && window.VoiceCutOfflineMp4Decoder &&
-        !freezes.length && !project.clipAudioRanges?.length) {
+        !freezes.length) {
       $('#exportStatus').textContent = 'Preparing audio for export.';
       try {
         const rate = 48000;
@@ -5006,8 +5006,7 @@ registerProcessor('voicecut-export-tap', VoiceCutExportTap);
       }
     } else if (freezes.length) {
       offlineFallbackReason = 'Offline export does not yet support freeze frames.';
-    } else if (project.clipAudioRanges?.length) {
-      offlineFallbackReason = 'Offline export does not yet support audio effects applied to marked ranges.';
+
     }
     preparingOffline = false;
     if (preparationCancelled || exportCancelled || !isExporting) return;

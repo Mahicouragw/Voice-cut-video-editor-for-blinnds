@@ -66,3 +66,12 @@ test('offline stretch preserves pitch at half and double speed',async()=>{
     assert.ok(Math.abs(crossings-110)<=4,`speed ${speed}: ${crossings} crossings`);
   }
 });
+
+test('exports opening duplicate, retained cuts, speed and scoped adjustable hall without overlays',async()=>{
+  const p=project({clips:[],originalAudio:{volume:100},openingClips:[{start:0,end:1}],speedRanges:[{start:0,end:1,rate:2}],clipAudioRanges:[{start:0,end:1,volume:50,reverb:{enabled:true,amount:42}}]});
+  const calls=[];
+  const {plan,videoDuration}=await prepareProject(p,{...opts,reverb:{applyStereo(channels,rate,params){calls.push(params.amount);return {channels:channels.map(c=>c.map(x=>x*2))};}}});
+  assert.deepEqual(calls,[42,42]);
+  assert.equal(videoDuration,2);
+  near(mixer.renderBlock(plan,0,8).left,[1,1,1,1,1,1,1,1]);
+});

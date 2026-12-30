@@ -11,9 +11,19 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
  try{
   await new Promise((resolve,reject)=>{server.stdout.on('data',d=>{if(d.toString().includes('preview on port'))resolve();});server.on('error',reject);server.on('exit',c=>reject(Error('server exit '+c)));});
   browser=await chromium.launch({args:['--autoplay-policy=no-user-gesture-required']});
-  for(const mode of ['decode-failure','cancel-restart','stalled-picture','speed-edits','speed-with-deleted-range']) {
+  for(const mode of ['plain-no-overlays','cuts-no-overlays','decode-failure','cancel-restart','stalled-picture','speed-edits','speed-with-deleted-range']) {
    const page=await browser.newPage({acceptDownloads:true});await page.goto('http://127.0.0.1:3110');
    await page.setInputFiles('#fileVideo',video);await page.waitForFunction(()=>document.querySelector('#mainVideo').duration>4,{},{timeout:30000});
+   if(mode==='cuts-no-overlays') {
+    for(const [start,end] of [['00:00','00:01'],['00:02','00:03'],['00:04','00:05']]) {
+     await page.locator('#delRangeStart').fill(start);await page.locator('#delRangeEnd').fill(end);
+     await page.locator('#btnDeleteRange').click();
+    }
+   }
+   if(mode.endsWith('no-overlays')) await page.evaluate(()=>{
+    window.MediaRecorder=new Proxy(window.MediaRecorder,{construct(){window.testLiveCapture=true;throw Error('Live recording invoked');}});
+    AudioContext.prototype.createMediaStreamDestination=()=>{window.testLiveCapture=true;throw Error('Live audio graph invoked');};
+   });
    if(mode.startsWith('speed-')) {
     if(mode==='speed-with-deleted-range') {
      await page.locator('#delRangeStart').fill('00:03');await page.locator('#delRangeEnd').fill('00:04');
@@ -54,7 +64,7 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
     const pending=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();const out=path.join(dir,'restarted.mp4');await(await pending).saveAs(out);
     const duration=Number(execFileSync('ffprobe',['-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',out],{encoding:'utf8'}));
     assert.ok(Math.abs(duration-5)<.3,`restarted export duration ${duration}`);
-   } else if(mode.startsWith('speed-')) {
+   } else if(mode.startsWith('speed-') || mode.endsWith('no-overlays')) {
     await page.waitForFunction(()=>/^(Export complete|Export failed)/.test(document.querySelector('#exportStatus').textContent),{},{timeout:45000});
     assert.match(await page.locator('#exportStatus').innerText(),/^Export complete/);
     assert.equal(await page.evaluate(()=>window.VoiceCutDebug.lastExport.diag.audioTrack),'offline');
@@ -62,7 +72,7 @@ execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rat
     const download=page.waitForEvent('download');await page.locator('#btnDownloadExported').click();
     const out=path.join(dir,'speed.mp4');await(await download).saveAs(out);
     const tracks=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,duration','-of','json',out],{encoding:'utf8'})).streams;
-    const expected=mode==='speed-with-deleted-range'?3.5:4.5;
+    const expected={'plain-no-overlays':5,'cuts-no-overlays':2,'speed-with-deleted-range':3.5,'speed-edits':4.5}[mode];
     for(const type of ['audio','video']) assert.ok(Math.abs(Number(tracks.find(t=>t.codec_type===type)?.duration)-expected)<.25,JSON.stringify(tracks));
    }else{
     await page.waitForFunction(()=>window.VoiceCutDebug?.lastExport?.audioMode==='offline' && document.querySelector('#mainVideo').currentTime>1,{},{timeout:30000});
