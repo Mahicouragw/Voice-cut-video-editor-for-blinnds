@@ -203,7 +203,7 @@
         ? finite(enhancedOriginalClip.fadeOut)
         : finite(original.fadeOut);
       const originalIndexes=[];
-      for(const w of windows) {
+      for(const [index,w] of windows.entries()) {
         // A video may legitimately outlast its own audio track. No invented
         // samples are added; natural absence remains absent in the mix.
         const from=Math.min(w.first,audio.length),to=Math.min(w.last,audio.length), count=to-from;
@@ -229,7 +229,10 @@
             trimStart=trimEnd=0;
           }
           originalIndexes.push(trackCount++);
-          const track={channels,sampleRate:rate,start:cursor/rate,trimStart:trimStart/rate,trimEnd:trimEnd/rate,
+          const joins=(a,b)=>a && b && a.last===b.first && a.speed===1 && b.speed===1 && a.effect===b.effect;
+          const edgeIn=from>0 && !joins(windows[index-1],w) ? .005 : 0;
+          const edgeOut=(to<audio.length || !!windows[index+1]) && !joins(w,windows[index+1]) ? .005 : 0;
+          const track={channels,sampleRate:rate,start:cursor/rate,edgeIn,edgeOut,trimStart:trimStart/rate,trimEnd:trimEnd/rate,
             gain:effect?.volume == null ? origGainVal : Math.min(1,Math.max(0,effect.volume/100)),fadeIn:origFadeIn,fadeOut:origFadeOut,fadeOffset:cursor/rate,fadeLength:videoDuration,
             silenceIntervals:core.replacementIntervals(project.clips,'original',videoDuration,project.extendVideo === true)};
           if (streamMix) accumulateTrack(mixer.makeMixPlan({sampleRate:rate,duration:durationPlan.outputDuration,tracks:[track]}));

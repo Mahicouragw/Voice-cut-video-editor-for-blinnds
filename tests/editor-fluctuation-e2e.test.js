@@ -194,7 +194,7 @@ test('E2E editor mix: cut + 4 music + 4 SFX + SFX replace + extended tail shows 
       const tStart = w * 0.1;
       const tEnd = tStart + 0.1;
       // Skip exact transition boundary windows where a stem turns on/off or cut happens.
-      if (ch.active(tStart) && ch.active(tEnd - 0.001) && Math.abs(tStart - Math.round(tStart)) > -1) {
+      if (ch.active(tStart) && ch.active(tEnd - 0.001) && !(ch.freq === 440 && [10,25].some(cut => tStart < cut + .005 && tEnd > cut - .005))) {
         const amp = windowToneAmp(leftOut, w * winLen, winLen, ch.freq);
         if (amp < minAmp) minAmp = amp;
         if (amp > maxAmp) maxAmp = amp;
@@ -219,9 +219,9 @@ test('E2E editor mix: cut + 4 music + 4 SFX + SFX replace + extended tail shows 
     assert.ok(origInTail < 1e-6, `Original leaked into extended tail at ${(w * 0.1).toFixed(1)}s: ${origInTail}`);
   }
 
-  // Confirm seamless level across the cut seam (9.8s..9.9s vs 10.0s..10.1s).
+  // Confirm seamless level across the cut seam (9.8s..9.9s vs 10.1s..10.2s).
   const preCutOrig = windowToneAmp(leftOut, 98 * winLen, winLen, 440);
-  const postCutOrig = windowToneAmp(leftOut, 100 * winLen, winLen, 440);
+  const postCutOrig = windowToneAmp(leftOut, 101 * winLen, winLen, 440);
   assert.ok(Math.abs(toDb(postCutOrig / preCutOrig)) < 0.01, 'Original volume jumped across cut seam');
 
   // Hot-mix probe: full-scale 0.9 source files at 100% + 20% + 80% linearly sum > 1.0 (no master limiter).

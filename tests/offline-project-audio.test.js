@@ -93,3 +93,20 @@ test('multiple stereo keyframes reverse direction at their exact edited times',a
   assert.ok(left[4]<1e-6 && right[4]===1);
   assert.ok(right[6]<1e-6 && left[6]===1);
 });
+
+test('offline start, middle and end trims de-click original audio without changing duration or overlays',async()=>{
+  const sr=48000;
+  const p=project({segments:[{start:.25,end:1},{start:2,end:2.75}],trimStart:.25,trimEnd:2.75,originalAudio:{volume:100},clips:[{type:'music',file:file('music'),duration:1.5,startTime:0,volume:100}]});
+  const decode=async f=>{
+    const pcm=new Float32Array(sr*(f.name==='video'?3:1.5)).fill(f.name==='video'?.4:.1);
+    if(f.name==='video') pcm.fill(-.4,2*sr);
+    return {length:pcm.length,sampleRate:sr,numberOfChannels:1,getChannelData:()=>pcm};
+  };
+  for(const streamMix of [false,true]) {
+    const {plan}=await prepareProject(p,{...opts,decode,sampleRate:sr,streamMix});
+    assert.equal(plan.length,72000);
+    const {left}=mixer.renderBlock(plan,0,plan.length);
+    near([left[0],left[36000-1],left[36000],left[71999]],[.1,.1,.1,.1]);
+    near([left[240],left[36240]],[.5,-.3]);
+  }
+});

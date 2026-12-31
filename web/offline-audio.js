@@ -74,7 +74,7 @@
       if (track.effectsPending || (track.playbackRate != null && track.playbackRate !== 1)) {
         throw new Error('Track effects or speed must be rendered before mixing.');
       }
-      return {channels: track.channels, start, trimStart, frames, gain, fadeIn, fadeOut, fadeOffset, fadeLength, stopAt, silence, points, muted: track.muted === true};
+      return {channels: track.channels, start, trimStart, frames, gain, edgeIn:Math.min(Math.floor(frames/2),Math.round((track.edgeIn||0)*rate)), edgeOut:Math.min(Math.floor(frames/2),Math.round((track.edgeOut||0)*rate)), fadeIn, fadeOut, fadeOffset, fadeLength, stopAt, silence, points, muted: track.muted === true};
     });
     const masterGain = number(options.masterGain ?? 1, 'master gain');
     const softLimit = options.softLimit === true;
@@ -105,6 +105,9 @@
         const pos = frame - t.start;
         let fade = 1;
         if (t.fadeIn > 0) fade = Math.min(fade, (t.fadeOffset + pos) / t.fadeIn);
+        // Smooth only the source splice, not an overlay crossing the edit.
+        const edge = Math.min(1, t.edgeIn > 0 ? pos/t.edgeIn : 1, t.edgeOut > 0 ? (t.frames-1-pos)/t.edgeOut : 1);
+        fade *= edge*edge*(3-2*edge);
         if (t.fadeOut > 0) fade = Math.min(fade, (t.fadeLength - t.fadeOffset - pos) / t.fadeOut);
         fade = Math.max(0, Math.min(1, fade));
         let automationGain = 1;
